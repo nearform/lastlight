@@ -46,6 +46,8 @@ import {
 } from "./pr-notes.js";
 import { REQUIRES_HUMAN_LABEL } from "../cron/dependabot-discovery.js";
 import { logger } from "../logging/logger.js";
+import { isLockfilePath, verifyLockfileDelta } from "./lockfile-delta.js";
+import { isNeverGeneratedPath } from "./generated-paths.js";
 
 const log = logger("pr-state");
 
@@ -248,6 +250,15 @@ export interface PrState {
    * exclusively generated paths suppresses a review.
    */
   pathsSinceLastBotReview: string[] | null;
+  /**
+   * The lockfile check over {@link pathsSinceLastBotReview}
+   * (`src/engine/lockfile-delta.ts`): may a lockfile change in that delta carry
+   * an APPROVE forward? Filled only when the prior review is an APPROVE and the
+   * delta holds a lockfile and nothing that is never generated; `null`
+   * otherwise. Anything but `{ ok: true }` makes the generated-only gate
+   * dispatch a full review instead of carrying the APPROVE.
+   */
+  lockfileDeltaCheck: { ok: boolean; reason: string } | null;
   /**
    * Is the PR's OWN three-dot diff byte-identical to what it was at
    * {@link lastBotReview}'s SHA?
@@ -645,6 +656,7 @@ export async function resolvePrState(
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     // Both stay at their "not read" values unless `resolveSpecContext` is
@@ -785,6 +797,23 @@ export async function resolvePrState(
         state.pathsSinceLastBotReview = paths;
         state.prDiffUnchangedSinceLastReview =
           priorPrint === null || headPrint === null ? null : priorPrint === headPrint;
+
+        // A lockfile in the delta may only carry an APPROVE forward on a
+        // passing deterministic check. Only worth reading when the delta could
+        // be generated-only at all: a never-generated path dispatches anyway.
+        if (
+          paths &&
+          review.latest.state === "APPROVED" &&
+          paths.some(isLockfilePath) &&
+          !paths.some(isNeverGeneratedPath)
+        ) {
+          state.lockfileDeltaCheck = await verifyLockfileDelta(github, owner, repo, priorSha, state.headSha, paths)
+            .then((v) => (v.ok ? { ok: true, reason: "lockfile delta verified" } : { ok: false, reason: v.reason }))
+            .catch((err: unknown) => {
+              note("verifyLockfileDelta", err);
+              return { ok: false, reason: "lockfile read failed" };
+            });
+        }
       }
 
       // The heavy read (one Actions job-log download per failed check) only

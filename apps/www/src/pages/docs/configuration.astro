@@ -648,12 +648,12 @@ review:
   requestLabel: null           # the label that asks for a review in \`on-request\`
   skipDraft: true              # skip draft PRs
   generatedPaths:              # a push touching only these earns no re-review
-    - "*.lock"
-    - package-lock.json
-    - pnpm-lock.yaml
-    - go.sum
-    - "*.min.js"
-    - "*.generated.*"
+    - "**/*.lock"              # full paths: \`**/\` matches at any depth
+    - "**/package-lock.json"
+    - "**/pnpm-lock.yaml"
+    - "**/go.sum"
+    - "**/*.min.js"
+    - "**/*.generated.*"
     - "**/__generated__/**"
   skipUnchangedDiff: true      # skip a re-review whose own diff did not move
   triage:                      # how much review a RE-review is owed
@@ -827,10 +827,30 @@ dependencies:
 		and never fires when the push also touched a hand-written file — one
 		non-generated path and the review runs. Any read it can't trust (a compare
 		that failed, a diff GitHub truncated) dispatches. Set it to <code>[]</code>
-		to turn it off. Patterns: <code>*</code> stops at a <code>/</code>,
-		<code>**</code> crosses one, and a pattern with no <code>/</code> matches a
-		basename anywhere in the tree — so <code>pnpm-lock.yaml</code> means the lock
-		file in every package of a workspace.
+		to turn it off. Patterns match the <strong>full</strong> repo-relative path:
+		<code>*</code> stops at a <code>/</code>, and a whole <code>**</code> segment
+		matches any number of directories — so <code>**/pnpm-lock.yaml</code> means
+		the lock file in every package of a workspace, and a bare
+		<code>pnpm-lock.yaml</code> means only the one at the root.
+	</p>
+
+	<p>
+		Three limits apply whatever the list says. Some paths are
+		<strong>never</strong> generated: anything under <code>.github/</code>,
+		shell, batch and PowerShell scripts, <code>Dockerfile*</code> and
+		<code>*.Dockerfile</code>, Makefiles, other CI config
+		(<code>.gitlab-ci.yml</code>, <code>Jenkinsfile</code>, …) and install
+		config (<code>.npmrc</code>, <code>.yarnrc.yml</code>,
+		<code>.pnpmfile.cjs</code>). The delta only counts when the commit we
+		reviewed is still an ancestor of the new head; after a force-push that
+		rewrote history, the review runs again. And an <strong>APPROVE</strong>
+		carries over a lockfile change only when a deterministic check of
+		<code>package-lock.json</code>, <code>pnpm-lock.yaml</code> or
+		<code>yarn.lock</code> passes: every changed download URL must use a host
+		the lockfile already used, and every changed package must also have
+		changed in a <code>package.json</code> in the same push. Any other
+		lockfile, or one over 8 MB, gets a full review. A CHANGES_REQUESTED or
+		COMMENT verdict carries over as before.
 	</p>
 
 	<p>

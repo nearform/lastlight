@@ -100,7 +100,7 @@ function startMock(): {
     if (req.method === "GET" && cm) {
       comparedBaseheads.push(decodeURIComponent(cm[3]!));
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ files: compareFiles.map((filename) => ({ filename })) }));
+      res.end(JSON.stringify({ status: "ahead", files: compareFiles.map((filename) => ({ filename })) }));
       return;
     }
     // pulls.get — the GitHub-API fallback for head SHA (JSON) or the PR diff

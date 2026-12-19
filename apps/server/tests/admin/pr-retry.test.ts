@@ -153,6 +153,7 @@ async function recordEscalation(workflowName = "dependabot-ci-fix"): Promise<voi
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],

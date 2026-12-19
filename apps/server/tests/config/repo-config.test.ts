@@ -786,7 +786,7 @@ describe("resolveRepoConfig — review policy", () => {
     );
 
     expect(result.merged.review.generatedPaths).toContain("gen/**");
-    expect(result.merged.review.generatedPaths).toContain("pnpm-lock.yaml");
+    expect(result.merged.review.generatedPaths).toContain("**/pnpm-lock.yaml");
     expect(codes(result.warnings)).toEqual([]);
   });
 

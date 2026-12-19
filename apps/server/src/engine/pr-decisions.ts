@@ -38,6 +38,8 @@ import { ATTEMPT_FREE_CLASSES } from "./fix-markers.js";
 import { renderPrNotes } from "./pr-notes.js";
 import { PR_NOTES_FILE_NAME, VERIFY_SCRIPT_NAME } from "./fix-scratch.js";
 import { buildSpecObligations, type SpecObligationSet } from "./review-spec.js";
+import { allPathsGenerated } from "./generated-paths.js";
+import { isLockfilePath } from "./lockfile-delta.js";
 
 /**
  * A skip that must be ESCALATED on the pull request — labelled `requires-human`
@@ -739,15 +741,10 @@ export function reviewCheckPlacement(
 // Generated-path matching — the input to the generated-only re-review gate
 // ---------------------------------------------------------------------------
 
-/**
- * Compiled `review.generatedPaths` patterns, keyed by the pattern text.
- *
- * The list is config, so it is the same handful of strings for the life of the
- * process; compiling them per dispatch would be pure waste. Unbounded only in
- * the sense that config is — a repo layer can add entries, and the repo-layer
- * bounds cap the file that supplies them.
- */
-const globCache = new Map<string, RegExp>();
+// The matcher and the never-generated list live in `./generated-paths.ts`;
+// re-exported here because every caller has always imported them from this
+// module.
+export { isGeneratedPath, allPathsGenerated, hasMaterialChange } from "./generated-paths.js";
 
 /**
  * Issue #429 — the review ledger's two template keys, derived from the run's
@@ -769,91 +766,6 @@ export function reviewLedgerContext(prState: unknown): { priorReviewJson: string
   const ledger = coerceLedger(raw);
   const prior = priorReviewOf(ledger);
   return { priorReviewJson: prior ? jsonLine(prior) : "", priorLedger: renderLedgerForSelect(ledger) };
-}
-
-/**
- * One glob pattern as a RegExp, with the segment-aware semantics `*` implies
- * everywhere else it appears in this codebase:
- *
- * - `*` matches within one path segment (it stops at a `/`)
- * - `**` crosses segments; `**​/` specifically matches ZERO or more leading
- *   segments, so `**​/__generated__/**` catches `__generated__/api.ts` as well
- *   as `src/__generated__/api.ts`
- * - `?` matches one non-`/` character
- *
- * Everything else is escaped, so a pattern is never accidentally a regex.
- */
-function globToRegExp(pattern: string): RegExp {
-  const cached = globCache.get(pattern);
-  if (cached) return cached;
-  let re = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i]!;
-    if (c === "*") {
-      if (pattern[i + 1] === "*") {
-        if (pattern[i + 2] === "/") {
-          re += "(?:[^/]*/)*";
-          i += 2;
-        } else {
-          re += ".*";
-          i += 1;
-        }
-      } else {
-        re += "[^/]*";
-      }
-    } else if (c === "?") {
-      re += "[^/]";
-    } else {
-      re += c.replace(/[.+^${}()|[\]\\]/, "\\$&");
-    }
-  }
-  const compiled = new RegExp(`^${re}$`);
-  globCache.set(pattern, compiled);
-  return compiled;
-}
-
-/**
- * Is this path DERIVED rather than authored, per `review.generatedPaths`?
- *
- * A pattern containing no `/` is matched against the BASENAME anywhere in the
- * tree — `pnpm-lock.yaml` means the lock file wherever it lives, which is what
- * an operator writing that line means, and a workspace monorepo has one per
- * package. A pattern with a `/` is matched against the whole path.
- */
-export function isGeneratedPath(path: string, patterns: readonly string[]): boolean {
-  const basename = path.slice(path.lastIndexOf("/") + 1);
-  return patterns.some((p) => globToRegExp(p).test(p.includes("/") ? path : basename));
-}
-
-/**
- * Is this delta made ENTIRELY of generated files?
- *
- * `false` for an empty or absent list — the caller is asking "may I suppress a
- * review?", and "nothing changed as far as I can tell" is a degraded read, not
- * evidence. See `PrState.pathsSinceLastBotReview`.
- */
-export function allPathsGenerated(
-  paths: readonly string[] | null,
-  patterns: readonly string[],
-): boolean {
-  if (!paths || paths.length === 0 || patterns.length === 0) return false;
-  return paths.every((p) => isGeneratedPath(p, patterns));
-}
-
-/**
- * Does this delta contain at least one path a human WROTE?
- *
- * The mirror of {@link allPathsGenerated} rather than its negation: both answer
- * `false` for a `null` or empty delta, because both are asked by a caller
- * looking for permission to suppress something and neither may be granted it on
- * a degraded read.
- */
-export function hasMaterialChange(
-  paths: readonly string[] | null,
-  patterns: readonly string[],
-): boolean {
-  if (!paths || paths.length === 0) return false;
-  return paths.some((p) => !isGeneratedPath(p, patterns));
 }
 
 /** Everything `resolveReviewTrigger` needs beyond the snapshot. */
@@ -927,6 +839,7 @@ export function resolveReviewTrigger(
     lastBotReviewSha: state.lastBotReview?.sha ?? null,
     assessedHeadSha: state.assessedHeadShaByWorkflow["pr-review"] ?? null,
     pathsSinceLastBotReview: state.pathsSinceLastBotReview,
+    lockfileDeltaCheck: state.lockfileDeltaCheck ?? null,
     prDiffUnchangedSinceLastReview: state.prDiffUnchangedSinceLastReview,
     generatedPaths: cfg.generatedPaths,
     runInFlight: state.runInFlight,
@@ -1138,7 +1051,19 @@ export function resolveReviewTrigger(
     };
   }
 
-  if (prior && allPathsGenerated(state.pathsSinceLastBotReview, cfg.generatedPaths)) {
+  // An APPROVE carried over a lockfile change is a claim about what the PR
+  // now installs, so it needs the deterministic lockfile check to have passed
+  // (`PrState.lockfileDeltaCheck`). Any other verdict carries over as before:
+  // repeating CHANGES_REQUESTED or COMMENT can never open a gate.
+  const lockfileBlocksApprove =
+    prior?.state === "APPROVED" &&
+    (state.pathsSinceLastBotReview ?? []).some(isLockfilePath) &&
+    state.lockfileDeltaCheck?.ok !== true;
+  if (
+    prior &&
+    !lockfileBlocksApprove &&
+    allPathsGenerated(state.pathsSinceLastBotReview, cfg.generatedPaths)
+  ) {
     const n = state.pathsSinceLastBotReview?.length ?? 0;
     return {
       decision: "skip",

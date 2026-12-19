@@ -11,6 +11,7 @@
  * even when the boolean is unchanged.
  */
 
+import { globMatch, MAX_GENERATED_PATTERN_LENGTH } from "#src/engine/generated-paths.js";
 import { describe, it, expect } from "vitest";
 import type { PrState } from "#src/engine/pr-state.js";
 import {
@@ -62,6 +63,7 @@ function state(over: Partial<PrState> = {}): PrState {
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
@@ -1130,10 +1132,56 @@ describe("resolveReviewTrigger — nothing new to say", () => {
       checksState: "passing",
       lastBotReview: { state: "APPROVED", sha: "0ld5ha0000000000", body: null },
       pathsSinceLastBotReview: paths,
+      // The deterministic lockfile check passed (see the lockfile cases below).
+      lockfileDeltaCheck: { ok: true, reason: "lockfile delta verified" },
       ...over,
     });
 
   const eager = { ...review, trigger: "eager" as const };
+
+  // An APPROVE carried over a lockfile change is a claim about what the PR now
+  // installs, so it needs the lockfile check to have passed. Other verdicts
+  // repeat as before: carrying CHANGES_REQUESTED or COMMENT opens no gate.
+  describe("lockfile changes under an APPROVE", () => {
+    it("dispatches when the lockfile check failed", () => {
+      const d = resolveReviewTrigger(
+        moved(["pnpm-lock.yaml"], { lockfileDeltaCheck: { ok: false, reason: "new host" } }),
+        eager,
+      );
+      expect(d.decision).toBe("dispatch");
+      expect(d.reviewUnchanged).toBeUndefined();
+    });
+
+    it("dispatches when the lockfile check never ran", () => {
+      const d = resolveReviewTrigger(moved(["packages/a/yarn.lock"], { lockfileDeltaCheck: null }), eager);
+      expect(d.decision).toBe("dispatch");
+    });
+
+    it("still carries a CHANGES_REQUESTED forward without the check", () => {
+      const d = resolveReviewTrigger(
+        moved(["pnpm-lock.yaml"], {
+          lockfileDeltaCheck: null,
+          lastBotReview: { state: "CHANGES_REQUESTED", sha: "0ld5ha0000000000", body: null },
+        }),
+        eager,
+      );
+      expect(d.decision).toBe("skip");
+      expect(d.reviewUnchanged).toEqual({ sha: "0ld5ha0000000000", state: "CHANGES_REQUESTED" });
+    });
+
+    it("needs no lockfile check for a delta with no lockfile in it", () => {
+      const d = resolveReviewTrigger(moved(["static/app.min.js"], { lockfileDeltaCheck: null }), eager);
+      expect(d.decision).toBe("skip");
+    });
+  });
+
+  it("dispatches when a CI workflow named like generator output changed", () => {
+    const d = resolveReviewTrigger(moved([".github/workflows/deploy.generated.yml"]), {
+      ...eager,
+      generatedPaths: [...eager.generatedPaths, "**"],
+    });
+    expect(d.decision).toBe("dispatch");
+  });
 
   it("skips a push that only re-derived the lock file", () => {
     const d = resolveReviewTrigger(moved(["pnpm-lock.yaml"]), eager);
@@ -1403,9 +1451,8 @@ describe("isGeneratedPath", () => {
   const patterns = defaultReviewConfig().generatedPaths;
 
   it.each([
-    // A pattern with no `/` matches the BASENAME anywhere — which is what an
-    // operator writing `pnpm-lock.yaml` means, and what a workspace monorepo
-    // with one lock file per package needs.
+    // The shipped defaults say `**/` explicitly, so they still match the lock
+    // file of every package in a workspace monorepo.
     ["pnpm-lock.yaml", true],
     ["packages/cli/pnpm-lock.yaml", true],
     ["deep/nested/dir/yarn.lock", true],
@@ -1431,8 +1478,49 @@ describe("isGeneratedPath", () => {
     expect(isGeneratedPath("go.sum", ["go.sum"])).toBe(true);
   });
 
+  it("matches full paths only — a pattern with no `/` is a root-level name", () => {
+    expect(isGeneratedPath("a/b/c.pb.go", ["*.pb.go"])).toBe(false);
+    expect(isGeneratedPath("c.pb.go", ["*.pb.go"])).toBe(true);
+    expect(isGeneratedPath("packages/a/yarn.lock", ["yarn.lock"])).toBe(false);
+    expect(isGeneratedPath("packages/a/yarn.lock", ["**/yarn.lock"])).toBe(true);
+    expect(isGeneratedPath("deep/a/b/c.pb.go", ["**/*.pb.go"])).toBe(true);
+  });
+
+  it("never treats CI config, scripts or build files as generated, whatever the config", () => {
+    const everything = ["**", "**/*", "**/*.generated.*"];
+    for (const path of [
+      ".github/workflows/x.generated.yml",
+      "pkg/.github/actions/a.generated.yml",
+      "scripts/build.sh",
+      "tools/run.ps1",
+      "win/setup.bat",
+      "Dockerfile",
+      "docker/Dockerfile.dev",
+      "app.Dockerfile",
+      "Makefile",
+      "sub/makefile",
+      ".gitlab-ci.yml",
+      ".npmrc",
+      "action.yml",
+    ]) {
+      expect(isGeneratedPath(path, everything), path).toBe(false);
+    }
+    expect(isGeneratedPath("src/api.generated.ts", everything)).toBe(true);
+  });
+
+  it("matches a pathological pattern without backtracking blow-up", () => {
+    // Under the old regex compilation this became `^.*a.*a.*a…b$`, whose
+    // backtracking on a long non-matching path is exponential in the number
+    // of wildcards. The segment matcher is polynomial; here it simply answers.
+    const evil = "**a**a**a**a**a**a**a**a**a**a**a**a**b";
+    const longPath = "a".repeat(4000);
+    expect(isGeneratedPath(longPath, [evil])).toBe(false);
+    expect(globMatch("*a*a*b", "xaxaxb")).toBe(true);
+    // An over-long pattern is refused outright rather than compiled.
+    expect(globMatch("*".repeat(MAX_GENERATED_PATTERN_LENGTH + 1), "x")).toBe(false);
+  });
+
   it("keeps `*` inside one path segment and lets `**` cross", () => {
-    expect(isGeneratedPath("a/b/c.pb.go", ["*.pb.go"])).toBe(true); // basename rule
     expect(isGeneratedPath("a/b/c.pb.go", ["gen/*.pb.go"])).toBe(false);
     expect(isGeneratedPath("gen/c.pb.go", ["gen/*.pb.go"])).toBe(true);
     expect(isGeneratedPath("gen/deep/c.pb.go", ["gen/*.pb.go"])).toBe(false);

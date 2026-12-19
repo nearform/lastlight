@@ -1097,6 +1097,23 @@ Two consequences worth stating outright:
   on every degraded or truncated read, which dispatches. It is `skip` and not
   `defer` because no future event turns *this* delta into a review. The check
   run is the one place this skip is not silent — see `carried-over` below.
+  Three further limits keep the skip honest. **Ancestry:** the delta counts
+  only when the reviewed SHA is an ancestor of the new head (compare `status`
+  `ahead`, `GitHubClient.getChangedPathsBetween`); a force-push to a diverged
+  history yields `null` and a full review. **Never generated:** patterns match
+  full repo-relative paths only (a linear segment-wise matcher,
+  `src/engine/generated-paths.ts`), and `isNeverGeneratedPath` excludes
+  `.github/`, scripts (`*.sh`, `*.ps1`, `*.bat`, …), `Dockerfile*`,
+  `*.Dockerfile`, Makefiles and other CI/install config whatever the config
+  says. **Lockfiles under an APPROVE:** when the prior review is an APPROVE
+  and the delta holds a lockfile, `resolvePrState` runs the deterministic
+  check in `src/engine/lockfile-delta.ts` (npm v2/v3, pnpm v6+, yarn classic
+  and berry; base and head blobs read through `GitHubClient.getFileAtRef`,
+  8 MiB cap) into `PrState.lockfileDeltaCheck`: every changed resolved URL
+  must use an origin the base lockfile already used, and every changed package
+  must also have changed in a `package.json` in the same delta. Anything else
+  (`null`, a failure, an unsupported lockfile) dispatches. CHANGES_REQUESTED
+  and COMMENT verdicts carry over without the check.
 - **A merge from the base is not a new change** (issue #378). The gate above
   asks whether the delta since our last review is all derived output, and a
   merge push defeats it structurally: the last reviewed SHA is an ancestor of

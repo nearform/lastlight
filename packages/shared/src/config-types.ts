@@ -679,9 +679,11 @@ export interface ReviewConfig {
    * one of these, there is nothing a reviewer could say that it did not already
    * say, and `resolveReviewTrigger` skips.
    *
-   * Empty list = the gate is off (the pre-#271 behaviour). Matched by
-   * `isGeneratedPath` — `*` stops at a `/`, `**` crosses one, and a pattern with
-   * no `/` matches a BASENAME anywhere in the tree.
+   * Empty list = the gate is off (the pre-#271 behaviour). Matched by core's
+   * `isGeneratedPath` against the FULL repo-relative path — `*` stops at a `/`,
+   * a whole `**` segment matches any number of directories, so a pattern meant
+   * to match at any depth starts with `**​/`. CI config, scripts and install
+   * config are never generated whatever the list says.
    *
    * This never suppresses a FIRST review, an explicit `@bot review`, or a push
    * that also touched a hand-written file — see `resolveReviewTrigger`.
@@ -722,7 +724,7 @@ export interface ReviewConfig {
 export const REVIEW_RISK_TIERS = ["low", "medium", "high", "critical"] as const;
 export type ReviewRiskTier = (typeof REVIEW_RISK_TIERS)[number];
 
-/** One rule: a glob (`isGeneratedPath` semantics — no `/` ⇒ a basename anywhere) and its tier. */
+/** One rule: a glob (code-facts `risk.ts` semantics — no `/` ⇒ a basename anywhere) and its tier. */
 export interface ReviewRiskRule {
   glob: string;
   tier: ReviewRiskTier;
@@ -881,17 +883,19 @@ export function defaultReviewPolicy(): ReviewPolicy {
     // the same diff. `dist/` and `build/` are not here — plenty of repos keep
     // hand-written source under those names, and a wrong entry here silently
     // suppresses real reviews. Operators add their own generator output.
+    // Patterns match the FULL repo-relative path, so each one that should
+    // match at any depth says so with `**/`.
     generatedPaths: [
-      "*.lock",
-      "package-lock.json",
-      "npm-shrinkwrap.json",
-      "pnpm-lock.yaml",
-      "yarn.lock",
-      "bun.lockb",
-      "go.sum",
-      "*.min.js",
-      "*.min.css",
-      "*.generated.*",
+      "**/*.lock",
+      "**/package-lock.json",
+      "**/npm-shrinkwrap.json",
+      "**/pnpm-lock.yaml",
+      "**/yarn.lock",
+      "**/bun.lockb",
+      "**/go.sum",
+      "**/*.min.js",
+      "**/*.min.css",
+      "**/*.generated.*",
       "**/__generated__/**",
     ],
     // ON, and it is the conservative direction: the gate fires only where the

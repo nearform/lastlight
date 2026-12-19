@@ -1130,6 +1130,18 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       }
     }
 
+    // Without git data, a seeded `.lastlight/` still needs its branch to
+    // resolve: the real `fetchRepoConfigTree` reads `heads/<default>` to a
+    // commit SHA and then the tree by that SHA (the generic tree route below
+    // serves any SHA). Unseeded, the ref 404s, which also reads as "no layer".
+    if (!gitData && repoConfigTreeSha && method === "GET") {
+      const refRead = path.match(new RegExp(`^${escapeRe(repoBase)}/git/ref/(.+)$`));
+      if (refRead && decodeURIComponent(refRead[1]!) === `heads/${defaultBranch}`) {
+        json(200, { ref: `refs/heads/${defaultBranch}`, object: { sha: "1".repeat(40), type: "commit" } });
+        return true;
+      }
+    }
+
     // The trees and blobs the REAL `GitHubClient.fetchRepoConfigTree` reads
     // (a server booted against this fake, e.g. core's e2e harness; the evals
     // inject `fetchRepoConfigTree` itself instead — see the file header). The

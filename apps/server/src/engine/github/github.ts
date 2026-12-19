@@ -1772,7 +1772,8 @@ export class GitHubClient {
    *
    * Cheap by design, because a cron fanning out over N repos calls this N times:
    *  - `options.etag` (the previous call's root-tree ETag) short-circuits an
-   *    untouched repo at a conditional 304 — 2 requests, no downloads.
+   *    untouched repo at a conditional 304 — 3 requests (repo, branch ref,
+   *    tree), no downloads.
    *  - `options.treeSha` (the previous `.lastlight/` tree SHA) short-circuits a
    *    repo that has committed elsewhere since. A git tree SHA is the content
    *    hash of the whole subtree, so equality means byte-identical.
@@ -1800,6 +1801,20 @@ export class GitHubClient {
     const { data: repoData } = await kit.rest.repos.get({ owner, repo });
     const defaultBranch = repoData.default_branch;
 
+    // Pin the trust ref to the BRANCH: resolve `refs/heads/<default>` to its
+    // commit and read the tree by that SHA. A bare name passed as `tree_sha`
+    // is ambiguous — a tag of the same name could be read instead.
+    let commitSha: string;
+    try {
+      const { data: ref } = await kit.rest.git.getRef({ owner, repo, ref: `heads/${defaultBranch}` });
+      commitSha = ref.object.sha;
+    } catch (err: unknown) {
+      const status = httpStatus(err);
+      // 404 / 409: no commits on the branch yet (an empty repo).
+      if (status === 404 || status === 409) return { status: "absent", defaultBranch };
+      throw err;
+    }
+
     // Conditional read of the branch's root tree. `If-None-Match` is only worth
     // sending when we also hold the previous tree SHA — a 304 tells us "nothing
     // changed", which we can only turn into a useful answer if we can name what
@@ -1810,7 +1825,7 @@ export class GitHubClient {
       rootTree = await kit.rest.git.getTree({
         owner,
         repo,
-        tree_sha: defaultBranch,
+        tree_sha: commitSha,
         ...(conditional ? { headers: { "if-none-match": options.etag! } } : {}),
       });
     } catch (err: unknown) {
@@ -2082,6 +2097,14 @@ export class GitHubClient {
    * review. GitHub's compare endpoint caps `files` at 300 entries, so a
    * truncated response is degraded too; a 300-file push is materially different
    * by any reading anyway.
+   *
+   * ANCESTRY: the delta counts only when `baseSha` is an ancestor of `headSha`
+   * (compare `status === "ahead"`). Then the three-dot diff GitHub computes
+   * from the merge base IS the two-dot diff `baseSha..headSha`, because the
+   * merge base is `baseSha` itself. After a force-push to a history that no
+   * longer contains `baseSha` (`diverged`, `behind`, `identical`), the
+   * three-dot diff would start from an older merge base and leave out commits
+   * the reviewed tree had, so the answer is `null` and a full review runs.
    */
   async getChangedPathsBetween(
     owner: string,
@@ -2095,9 +2118,49 @@ export class GitHubClient {
       repo,
       basehead: `${baseSha}...${headSha}`,
     });
+    if (res.data.status !== "ahead") return null;
     const files = res.data.files;
     if (!files || files.length >= 300) return null;
     return files.map((f) => f.filename);
+  }
+
+  /**
+   * One file's content at a commit, read only when it is at most `maxBytes`.
+   *
+   * `absent` for a path that does not exist at `ref` (or is not a regular
+   * file); `too-large` when the blob is over the cap, before any download of
+   * it. The contents API inlines files up to 1 MB; a larger one under the cap
+   * is read through the blob API by its SHA.
+   */
+  async getFileAtRef(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+    maxBytes: number,
+  ): Promise<{ status: "ok"; content: string } | { status: "absent" } | { status: "too-large" }> {
+    const kit = await this.kit(owner);
+    let data: unknown;
+    try {
+      ({ data } = await kit.rest.repos.getContent({ owner, repo, path, ref }));
+    } catch (err: unknown) {
+      if (httpStatus(err) === 404) return { status: "absent" };
+      throw err;
+    }
+    if (!data || Array.isArray(data) || typeof data !== "object") return { status: "absent" };
+    const file = data as { type?: string; size?: number; content?: string; encoding?: string; sha?: string };
+    if (file.type !== "file") return { status: "absent" };
+    if (typeof file.size !== "number" || file.size > maxBytes) return { status: "too-large" };
+    let buf: Buffer;
+    if (file.encoding === "base64" && typeof file.content === "string" && (file.content.length > 0 || file.size === 0)) {
+      buf = Buffer.from(file.content, "base64");
+    } else {
+      if (!file.sha) return { status: "too-large" };
+      const { data: blob } = await kit.rest.git.getBlob({ owner, repo, file_sha: file.sha });
+      buf = Buffer.from(blob.content ?? "", (blob.encoding as BufferEncoding) ?? "base64");
+    }
+    if (buf.length > maxBytes) return { status: "too-large" };
+    return { status: "ok", content: buf.toString("utf8") };
   }
 
   /**

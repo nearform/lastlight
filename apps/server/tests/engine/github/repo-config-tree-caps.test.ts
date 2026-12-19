@@ -32,9 +32,10 @@ function fakeOctokit(entries: Entry[]) {
         get: async () => ({ data: { default_branch: "main" } }),
       },
       git: {
+        getRef: async () => ({ data: { ref: "refs/heads/main", object: { sha: "main-commit", type: "commit" } } }),
         getTree: async ({ tree_sha }: { tree_sha: string }) => {
           // First call resolves the root tree, second the `.lastlight` subtree.
-          if (tree_sha === "main") {
+          if (tree_sha === "main-commit") {
             return {
               headers: { etag: "etag-1" },
               data: { sha: "root-sha", truncated: false, tree: [{ path: ".lastlight", type: "tree", sha: "ll-sha" }] },
@@ -136,5 +137,57 @@ describe("fetchRepoConfigTree — byte cap", () => {
     // before the network round-trip — the post-check is a backstop, not a replacement.
     expect(blobCalls).toHaveLength(0);
     expect(result.truncated).toBe(true);
+  });
+});
+
+/**
+ * The trust ref is the default BRANCH. A bare branch name handed to the tree
+ * API is ambiguous with a tag of the same name, so the branch is resolved to a
+ * commit SHA through `refs/heads/<branch>` and the tree is read by that SHA.
+ */
+describe("fetchRepoConfigTree — reads the default branch by commit SHA", () => {
+  it("resolves heads/<default> and never passes the bare name as tree_sha", async () => {
+    const refCalls: string[] = [];
+    const treeShas: string[] = [];
+    const octokit = {
+      rest: {
+        repos: { get: async () => ({ data: { default_branch: "main" } }) },
+        git: {
+          getRef: async ({ ref }: { ref: string }) => {
+            refCalls.push(ref);
+            return { data: { ref: `refs/${ref}`, object: { sha: "c0ffee", type: "commit" } } };
+          },
+          getTree: async ({ tree_sha }: { tree_sha: string }) => {
+            treeShas.push(tree_sha);
+            return { headers: {}, data: { sha: "root", truncated: false, tree: [] } };
+          },
+          getBlob: async () => {
+            throw new Error("no blob expected");
+          },
+        },
+      },
+    };
+    const result = await clientWith(octokit).fetchRepoConfigTree("acme", "widget");
+    expect(result.status).toBe("absent");
+    expect(refCalls).toEqual(["heads/main"]);
+    expect(treeShas).toEqual(["c0ffee"]);
+  });
+
+  it("reports an empty repo (no branch ref yet) as absent", async () => {
+    const octokit = {
+      rest: {
+        repos: { get: async () => ({ data: { default_branch: "main" } }) },
+        git: {
+          getRef: async () => {
+            throw Object.assign(new Error("Git Repository is empty."), { status: 409 });
+          },
+          getTree: async () => {
+            throw new Error("tree must not be read");
+          },
+        },
+      },
+    };
+    const result = await clientWith(octokit).fetchRepoConfigTree("acme", "widget");
+    expect(result).toEqual({ status: "absent", defaultBranch: "main" });
   });
 });

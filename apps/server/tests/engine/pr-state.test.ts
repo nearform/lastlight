@@ -52,6 +52,7 @@ function liveState(over: Partial<PrState> = {}): PrState {
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
@@ -699,6 +700,47 @@ describe("resolvePrState — the review-delta compare", () => {
     const state = await resolve(github);
     expect(github.getChangedPathsBetween).not.toHaveBeenCalled();
     expect(state.botReviewAtHead).toEqual({ state: "APPROVED" });
+  });
+
+  // The lockfile check runs only where it can change a decision: an APPROVE
+  // that a lockfile delta might carry. Its reads go to the reviewed SHA and the
+  // head, and a failed read is a failed check, never a pass.
+  describe("the lockfile check", () => {
+    const lock = (v: string) =>
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: { "": {}, "node_modules/a": { version: v, resolved: `https://registry.npmjs.org/a/-/a-${v}.tgz` } },
+      });
+
+    it("records a failed check when a version moved with no package.json change", async () => {
+      const github = githubStub({ latest: { state: "APPROVED", sha: "oldhead" }, paths: ["package-lock.json"] });
+      const reads: string[] = [];
+      github.getFileAtRef = vi.fn(async (_o: string, _r: string, path: string, ref: string) => {
+        reads.push(`${path}@${ref}`);
+        return { status: "ok", content: lock(ref === "oldhead" ? "1.0.0" : "1.0.1") };
+      });
+      const state = await resolve(github);
+      expect(reads).toEqual(["package-lock.json@oldhead", "package-lock.json@newhead"]);
+      expect(state.lockfileDeltaCheck).toMatchObject({ ok: false });
+    });
+
+    it("records a failed check when the read throws", async () => {
+      const github = githubStub({ latest: { state: "APPROVED", sha: "oldhead" }, paths: ["pnpm-lock.yaml"] });
+      github.getFileAtRef = vi.fn(async () => {
+        throw new Error("502");
+      });
+      const state = await resolve(github);
+      expect(state.lockfileDeltaCheck).toEqual({ ok: false, reason: "lockfile read failed" });
+      expect(state.readErrors.join()).toMatch(/verifyLockfileDelta/);
+    });
+
+    it("does not run for a non-APPROVE verdict, which carries over regardless", async () => {
+      const github = githubStub({ latest: { state: "CHANGES_REQUESTED", sha: "oldhead" }, paths: ["pnpm-lock.yaml"] });
+      github.getFileAtRef = vi.fn();
+      const state = await resolve(github);
+      expect(github.getFileAtRef).not.toHaveBeenCalled();
+      expect(state.lockfileDeltaCheck).toBeNull();
+    });
   });
 
   // Never throws, and degrades to the value that cannot cause a skip — the same
