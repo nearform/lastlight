@@ -107,11 +107,14 @@ export async function scanTreeForToken(
 async function fileHolds(abs: string, ns: Buffer[], overlap: number): Promise<"hit" | "clean" | "unreadable"> {
   let fh;
   try {
-    fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: a FIFO swapped in after the walk's lstat must not block the
+    // open; its fstat below then reports it unreadable.
+    fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return "unreadable";
   }
   try {
+    if (!(await fh.stat()).isFile()) return "unreadable";
     const buf = Buffer.alloc(CHUNK_BYTES + overlap);
     let kept = 0;
     for (;;) {

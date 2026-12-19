@@ -1579,9 +1579,23 @@ signing key is held anywhere. Four consequences:
   tree*, so anything the agent committed locally is folded into the one signed
   commit rather than pushed as its own — which is what lets `dependabot-ci-fix`
   complete a base merge with `git add -A && git commit --no-edit` and still
-  publish a signed result. Afterwards the tool `git fetch`es and
-  `git reset --mixed`es the local branch onto the published commit, so the
-  checkout a later phase inherits matches the branch.
+  publish a signed result. Afterwards the tool fetches the published commit
+  and moves the local branch and index onto it (what `git reset --mixed`
+  does), so the checkout a later phase inherits matches the branch.
+- **Its git never reads the checkout's git config.** Under the in-process
+  backends the tool's git runs in the harness process while the agent can
+  write `.git/`, whose config can name filter drivers, `uploadpack`,
+  `include.path` or `insteadOf` under names no `-c` flag can reset. So every
+  command runs against a shadow git directory in a private temp dir
+  (`host-repo.ts`): the tool writes its config (format keys and an `origin`
+  only when the checkout's is a GitHub URL, normalised to https, or a plain
+  local path), its `HEAD` is the checkout's commit, the checkout's objects are
+  a read-only alternate and the checkout is the work tree. The checkout's
+  `HEAD`, refs, config, `info/exclude` and `shallow` are read as plain files
+  (no-follow, non-blocking, regular, capped); the sync writes it only by
+  `index-pack` into `objects/pack` and by renaming a new branch ref and index
+  into place. A `.git` that is not a plain directory, `commondir`, alternates,
+  a reftable store or a symlink under `refs/` / `objects/` is refused.
 - **The change set is scopeable.** `include` restricts the publish to a
   pathspec list — additions *and* deletions — and `exclude` subtracts pathspecs
   from whatever `include` left, so the two compose. The build family's artifact
@@ -1849,9 +1863,10 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
 
    **Host-side git.** Every git command the harness runs on a workspace goes
    through `hostGit` / `hostGitAsync` (`src/sandbox/host-git.ts`): a fixed `-c`
-   prefix (hooks and fsmonitor off, `ext::` off, `file://` only when
-   user-initiated, no credential helpers, no submodule recursion, no signing,
-   explicit bare repositories only) and a minimal environment (`PATH`, `HOME`,
+   prefix (hooks and fsmonitor off, only the https transport plus local paths
+   when user-initiated — `ext::`, ssh, `git://` and plain http refused — no
+   attributes file outside the checkout, no credential helpers, no submodule
+   recursion, no signing, explicit bare repositories only) and a minimal environment (`PATH`, `HOME`,
    proxy and CA variables, plus caller extras) with system config off and global
    config set to `/dev/null` — or to the file `LASTLIGHT_HOST_GIT_CONFIG_GLOBAL`
    names, an operator/test setting. Clones run from the sandboxes root, not the
@@ -1878,7 +1893,15 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    1 MiB (a FIFO is refused before it is opened) — is refused: provisioning
    discards the checkout and re-clones, a checkpoint fails, and `post-review`
    does not use the local checkout. A `.git/info/exclude` that is not a regular,
-   singly-linked file is removed.
+   singly-linked file is removed. Git also writes files by path, so the same
+   refusal covers a `HEAD`, `index`, `packed-refs` or `shallow` that is not a
+   regular, singly-linked file and any symlink or special file at any depth
+   under `.git/refs/` or `.git/objects/` (git creates locks, refs and loose
+   objects inside them); and the sanitizer deletes `FETCH_HEAD` and
+   `ORIG_HEAD` and leaves in `.git/logs/` only regular, singly-linked files in
+   real directories, so a later fetch, `update-ref` or reflog append cannot
+   write through a link the agent left. `post-review`'s base fetches also pass
+   `--no-write-fetch-head`.
 
    **Agent-writable files: `src/sandbox/agent-fs.ts`.** Every other host-side
    read, write, append, copy or delete under a workspace goes through this one
@@ -1890,7 +1913,15 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    `O_NOFOLLOW | O_NONBLOCK` and decides on the fd's `fstat` (a regular file
    with one link, inside the root by realpath), and reads at most a byte cap.
    Writes replace the leaf by temp-file-and-rename, so a planted link is
-   replaced, never written through; copies take regular files and directories
+   replaced, never written through. Writes, creates and removes work inside a
+   pinned parent — opened `O_DIRECTORY | O_NOFOLLOW`, its real path checked
+   from the fd, and on Linux each child addressed as
+   `/proc/self/fd/<fd>/<name>` — because a reused docker container can still
+   run a process from an earlier phase that swaps a checked parent for a link;
+   a recursive remove descends level by level through no-follow fds. Without
+   `/proc` (macOS dev) the parent's inode is re-checked around the operation
+   and a change is refused. Tree walks cap directories (10,000) and depth (64)
+   as well as files and bytes; copies take regular files and directories
    only and skip (and count) everything else. A refusal throws `AgentFsError`
    (with a `code`) and logs a `warn`; the caller decides whether that fails the
    phase. Moved onto it so far: the fix-loop gate and PR journal reads
@@ -1930,9 +1961,15 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    itself never stores or follows a link: harvests copy regular files only,
    `readBuffer` answers a symlinked or non-regular doc as missing, and `write`
    replaces a link at the name. `tests/sandbox/agent-fs-guard.test.ts` fails
-   on a raw `fs` call on a workspace path in those files. A Claude Code phase's published note
+   on a raw `fs` call on a workspace path in those files, and in every workflow
+   port and `workflow-sources/` snapshot (pr-review's site manifest is read
+   with `readAgentText`, exported from `lastlight-core/workflows`, capped at
+   256 KiB). A Claude Code phase's published note
    paths are built from the walked names and must be plain paths under the
-   run's notes dir; a name holding a backslash is refused.
+   run's notes dir; a name holding a backslash is refused. Notes and the token
+   leak scan open each file `O_NONBLOCK` and decide on its `fstat`, so a FIFO
+   renamed in after the walk is refused, not waited on. A checkpoint bundle
+   over 256 MiB is refused before it is read into memory.
 
    For a PR-diff workflow every path also runs `ensureBaseAvailable` — the fresh
    clone, the different-run refresh **and** the same-run preserve — so

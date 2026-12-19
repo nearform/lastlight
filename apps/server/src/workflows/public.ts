@@ -30,6 +30,9 @@ export { z } from "zod";
 // The fan-out manifest parser and the soft-outcome test pr-review's
 // `site-review` lanes use (the engine's root barrel).
 export { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
+// Reading a file the agent wrote into its workspace (no link followed, no FIFO
+// opened, byte-capped): what a port uses on `env.hostAgentCwd`.
+export { AgentFsError, readAgentText } from "../sandbox/agent-fs.js";
 
 // ── `on:` triggers ─────────────────────────────────────────────────────────
 // Guards a workflow's `on:` matchers carry (the router's per-branch policies),

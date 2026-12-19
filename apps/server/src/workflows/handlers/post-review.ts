@@ -1587,8 +1587,11 @@ export class GitHubPostReviewHandler {
     // Materialize origin/<base> as a real remote-tracking ref (a single-branch
     // clone's refspec only covers the PR branch, so a bare `fetch origin <base>`
     // updates FETCH_HEAD but may not create origin/<base>).
+    // `--no-write-fetch-head`: nothing here reads FETCH_HEAD, so the fetch
+    // writes only the ref it names (the checkout's `.git/` was sanitized first).
     tryGit(
       "fetch",
+      "--no-write-fetch-head",
       "origin",
       `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
       "--depth",
@@ -1614,9 +1617,10 @@ export class GitHubPostReviewHandler {
       // finding to the body (recurred on nearform/skillspro#1598, #1599).
       // `--unshallow` no-ops-then-throws on an already-complete repo, so both
       // are best-effort; we only pay the full fetch on this rare failure path.
-      tryGit("fetch", "origin", "--unshallow"); // deepen the PR branch (the single-branch refspec)
+      tryGit("fetch", "--no-write-fetch-head", "origin", "--unshallow"); // deepen the PR branch (the single-branch refspec)
       tryGit(
         "fetch",
+        "--no-write-fetch-head",
         "origin",
         `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
         "--unshallow",

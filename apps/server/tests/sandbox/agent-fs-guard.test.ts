@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync, statSync } from "fs";
+import { readdirSync, readFileSync, statSync } from "fs";
 import { join } from "path";
 
 /**
@@ -45,6 +45,13 @@ import { join } from "path";
  * harness never mounts.
  */
 const SRC = join(__dirname, "..", "..", "src");
+/**
+ * The workflow ports and their byte-copy snapshots (`lastlight fork` copies a
+ * snapshot into an overlay): every file in them is scanned as `mixed`, so a
+ * port that reads the agent's workspace (`hostAgentCwd`, …) must use the
+ * agent-fs helpers `lastlight-core/workflows` exports.
+ */
+const PORT_DIRS = [join(__dirname, "..", "..", "workflows"), join(__dirname, "..", "..", "workflow-sources")];
 
 type Mode = "strict" | "mixed";
 const GUARDED: Record<string, Mode> = {
@@ -73,7 +80,7 @@ const GUARDED: Record<string, Mode> = {
 /** Justified raw calls: file → argument substrings that identify the call, each with why. */
 const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
   "engine/claude-code/publish-notes.ts": [
-    { args: "abs, constants.O_RDONLY | constants.O_NOFOLLOW", why: "no-follow open; the fd is fstat'd (regular, nlink 1, size cap) and its real path checked before the read" },
+    { args: "abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK", why: "no-follow, non-blocking open; the fd is fstat'd (regular, nlink 1, size cap) and its real path checked before the read" },
     { args: "fd", why: "reads the fd opened and checked just above" },
   ],
   "engine/executors/shared.ts": [
@@ -97,6 +104,9 @@ const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
     { args: "info, { recursive: true, force: true }", why: "removes a non-directory info; never followed" },
     { args: 'join(info, "attributes"), { force: true }', why: "rm of a leaf never follows it" },
     { args: "exclude, { force: true }", why: "removes a non-regular exclude; never followed" },
+    { args: "join(gitDir, name), { force: true }", why: "deletes FETCH_HEAD / ORIG_HEAD; rm of a leaf never follows it" },
+    { args: "dir, { recursive: true, force: true }", why: "removes a linked or over-full .git/logs; rm -r never descends a link" },
+    { args: "p, { force: true }", why: "removes a link, special file or hard link inside .git/logs; never followed" },
   ],
 };
 
@@ -145,6 +155,15 @@ describe("agent-fs guard", () => {
 
   it("no guarded file touches a workspace path with raw fs outside agent-fs", () => {
     const bad = Object.entries(GUARDED).flatMap(([file, mode]) => offenders(file, readFileSync(join(SRC, file), "utf8"), mode));
+    expect(bad).toEqual([]);
+  });
+
+  it("no workflow port or snapshot touches a workspace path with raw fs", () => {
+    const bad = PORT_DIRS.flatMap((dir) =>
+      readdirSync(dir)
+        .filter((f) => f.endsWith(".ts"))
+        .flatMap((f) => offenders(f, readFileSync(join(dir, f), "utf8"), "mixed")),
+    );
     expect(bad).toEqual([]);
   });
 

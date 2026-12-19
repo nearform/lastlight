@@ -209,6 +209,69 @@ describe.runIf(gitAvailable)("host git on a reused workspace ignores what the ag
     expect(git(repoDir, "rev-parse", "HEAD")).toBe(git(seed, "rev-parse", "pr-head"));
   });
 
+  it("replaces planted FETCH_HEAD, ORIG_HEAD and reflog links instead of writing through them", () => {
+    provision("run-1");
+    const outside = join(root, "outside");
+    mkdirSync(join(outside, "logs"), { recursive: true });
+    for (const f of ["fetch-head", "orig-head", "head-log"]) writeFileSync(join(outside, f), "harness data\n");
+    const gitDir = join(repoDir, ".git");
+    for (const [name, target] of [["FETCH_HEAD", "fetch-head"], ["ORIG_HEAD", "orig-head"]] as const) {
+      rmSync(join(gitDir, name), { force: true });
+      symlinkSync(join(outside, target), join(gitDir, name));
+    }
+    rmSync(join(gitDir, "logs"), { recursive: true, force: true });
+    mkdirSync(join(gitDir, "logs"));
+    symlinkSync(join(outside, "head-log"), join(gitDir, "logs", "HEAD"));
+    symlinkSync(join(outside, "logs"), join(gitDir, "logs", "refs"));
+    const head = advance("pr-head", "second-push");
+
+    provision("run-2");
+
+    expect(git(repoDir, "rev-parse", "HEAD")).toBe(head);
+    for (const f of ["fetch-head", "orig-head", "head-log"]) {
+      expect(readFileSync(join(outside, f), "utf-8")).toBe("harness data\n");
+    }
+    expect(readdirSync(join(outside, "logs"))).toEqual([]);
+    for (const p of ["FETCH_HEAD", "ORIG_HEAD", "logs/HEAD", "logs/refs"]) {
+      expect(() => execFileSync("test", ["!", "-L", join(gitDir, p)])).not.toThrow();
+    }
+  });
+
+  it("refuses (and re-clones) a .git whose refs/ or objects/ hold a symlink at any depth", () => {
+    for (const plantAt of ["refs/lastlight", "refs/heads/nested/x", "objects/ab"]) {
+      provision("run-1");
+      const outside = join(root, `outside-${plantAt.replaceAll("/", "-")}`);
+      mkdirSync(outside, { recursive: true });
+      const at = join(repoDir, ".git", plantAt);
+      mkdirSync(join(at, ".."), { recursive: true });
+      rmSync(at, { recursive: true, force: true });
+      symlinkSync(outside, at);
+      expect(sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO }).ok).toBe(false);
+
+      provision(`run-${plantAt}`);
+
+      expect(readdirSync(outside)).toEqual([]);
+      expect(() => execFileSync("test", ["!", "-L", at])).not.toThrow();
+      expect(git(repoDir, "rev-parse", "HEAD")).toBe(git(seed, "rev-parse", "pr-head"));
+    }
+  });
+
+  it("refuses a .git whose HEAD, index, packed-refs or shallow is not a regular file", () => {
+    for (const name of ["HEAD", "index", "packed-refs", "shallow"]) {
+      provision("run-1");
+      const target = join(root, `target-${name}`);
+      writeFileSync(target, "x\n");
+      const p = join(repoDir, ".git", name);
+      rmSync(p, { force: true });
+      symlinkSync(target, p);
+      expect(sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO })).toMatchObject({ ok: false });
+      rmSync(p);
+      execFileSync("mkfifo", [p]);
+      expect(sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO })).toMatchObject({ ok: false });
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it("re-clones when .git/config is a symlink", () => {
     provision("run-1");
     const target = join(root, "evil-config");

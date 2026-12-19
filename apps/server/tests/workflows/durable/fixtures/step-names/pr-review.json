@@ -1211,6 +1211,35 @@
       "notify:notify:post-review:success"
     ]
   ],
+  "pr-review port: run (analysis on) > never reads the manifest through a link in the agent's checkout": [
+    [
+      "step:review-guard:baseline",
+      "notify:notify:triage:skipped",
+      "notify:notify:prepare:skipped",
+      "bash:facts",
+      "bash:seed",
+      "bash:units",
+      "step:survey-units",
+      "bash:units-ingest",
+      "bash:site-plan",
+      "step:site-review:manifest",
+      "notify:notify:site-review:failure",
+      "bash:merge",
+      "agent:select_iter_1",
+      "notify:notify:select_iter_1:phase",
+      "bash:select_iter_1_check",
+      "bash:site-finalize",
+      "notify:notify:probe-plan:skipped",
+      "notify:notify:falsify:skipped",
+      "notify:notify:review:skipped",
+      "bash:reconcile",
+      "step:post-review:guard",
+      "step:post-review:plan",
+      "step:post-review:publish",
+      "step:post-review:ledger",
+      "notify:notify:post-review:success"
+    ]
+  ],
   "pr-review port: run (analysis on) > one branch failed is tolerated; every branch failed fails the node": [
     [
       "step:review-guard:baseline",

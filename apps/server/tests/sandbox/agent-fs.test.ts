@@ -6,7 +6,9 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -16,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  __setAgentFsRaceHookForTest,
   AgentFsError,
   appendAgentFile,
   assertInsideRoot,
@@ -369,5 +372,91 @@ describe("assertInsideRoot", () => {
     symlinkSync(outside, join(root, "out"));
     expect(() => assertInsideRoot(root, join(root, "out"))).toThrow(AgentFsError);
     expect(readlinkSync(join(root, "out"))).toBe(outside);
+  });
+});
+
+/**
+ * A live sandbox process can swap a directory the harness already checked for
+ * a symlink before the write / remove runs. The seam fires at exactly that
+ * point (after the parent is checked and pinned, before the operation), and
+ * the swap moves the real directory aside and links its name to `outside`.
+ * Whatever the platform does — operate on the pinned directory (Linux, via
+ * /proc/self/fd) or refuse — nothing may land in, or vanish from, `outside`.
+ */
+describe("a parent swapped for a link after the check", () => {
+  const swapOnce = (dir: string) => {
+    let done = false;
+    __setAgentFsRaceHookForTest((p) => {
+      if (done || p !== dir) return;
+      done = true;
+      renameSync(dir, `${dir}.moved`);
+      symlinkSync(outside, dir);
+    });
+  };
+  afterEach(() => __setAgentFsRaceHookForTest(undefined));
+  const outsideNames = () => readdirSync(outside).sort();
+
+  it("writeAgentFile never creates or replaces a file through it", () => {
+    mkdirSync(join(root, "stage"));
+    swapOnce(join(root, "stage"));
+    try {
+      writeAgentFile(root, "stage/secret", "harness bytes");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentFsError);
+    }
+    expect(outsideNames()).toEqual(["secret"]);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("appendAgentFile never appends through it", () => {
+    mkdirSync(join(root, "stage"));
+    swapOnce(join(root, "stage"));
+    try {
+      appendAgentFile(root, "stage/secret", "more");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentFsError);
+    }
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("removeAgentPath never removes through it", () => {
+    mkdirSync(join(root, "stage"));
+    writeFileSync(join(root, "stage", "secret"), "agent copy");
+    mkdirSync(join(outside, "tree"));
+    writeFileSync(join(outside, "tree", "keep"), "k");
+    mkdirSync(join(root, "stage", "tree"));
+    swapOnce(join(root, "stage"));
+    for (const rel of ["stage/secret", "stage/tree"]) {
+      try {
+        removeAgentPath(root, rel);
+      } catch (err) {
+        expect(err).toBeInstanceOf(AgentFsError);
+      }
+    }
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+    expect(readFileSync(join(outside, "tree", "keep"), "utf8")).toBe("k");
+  });
+
+  it("ensureAgentDir never creates a directory through it", () => {
+    mkdirSync(join(root, "stage"));
+    swapOnce(join(root, "stage"));
+    try {
+      ensureAgentDir(root, "stage/inputs/x");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentFsError);
+    }
+    expect(outsideNames()).toEqual(["secret"]);
+  });
+});
+
+describe("directory caps on agent-made trees", () => {
+  it("copyAgentTree and walkAgentFiles refuse too many directories or too deep a tree", () => {
+    const src = join(root, "src");
+    for (let i = 0; i < 5; i++) mkdirSync(join(src, `d${i}`), { recursive: true });
+    expect(() => copyAgentTree(src, join(base, "c1"), { maxFiles: 10, maxBytes: 1024, maxDirs: 3 })).toThrow(/more than 3 directories/);
+    expect(() => walkAgentFiles(src, { maxFiles: 10, maxDirs: 3 })).toThrow(/more than 3 directories/);
+    mkdirSync(join(root, "deep", "a", "b", "c", "d"), { recursive: true });
+    expect(() => copyAgentTree(join(root, "deep"), join(base, "c2"), { maxFiles: 10, maxBytes: 1024, maxDepth: 2 })).toThrow(/deeper than 2/);
+    expect(() => walkAgentFiles(join(root, "deep"), { maxFiles: 10, maxDepth: 2 })).toThrow(/deeper than 2/);
   });
 });

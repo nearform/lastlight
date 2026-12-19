@@ -81,8 +81,6 @@
  * never needs a version bump (decision 21).
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
 import type { Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import {
@@ -97,6 +95,7 @@ import {
   parseBranchManifest,
   parseTriageMarker,
   phaseNote,
+  readAgentText,
   PR_HARVEST_HOOK,
   resolveDynamicBranches,
   REVIEW_FANOUT_PLAN_EFFECT,
@@ -539,6 +538,9 @@ export function siteCommandPolicy(ctx: Pick<WorkflowContext<unknown>, "vars">) {
 /** `select`'s YAML `command_policy`. */
 export const SELECT_COMMAND_POLICY = { install: "block", test: "block", host: "block", reason: SELECT_POLICY_REASON } as const;
 
+/** Most bytes of the site-review branch manifest read into the harness. */
+const SITE_MANIFEST_MAX_BYTES = 256 * 1024;
+
 /** One planned branch: a manifest item, resolved through the YAML `branch:` template. */
 interface SiteBranch {
   id: string;
@@ -566,7 +568,10 @@ function readSitePlan(hostAgentCwd: string | undefined, backend: string, opts: P
   }
   let resolved: ReturnType<typeof resolveDynamicBranches>;
   try {
-    const raw = readFileSync(join(hostAgentCwd, file), "utf8");
+    // The checkout is the agent's: no link followed anywhere on the path, no
+    // FIFO or device opened, and a byte cap (a missing file is the error).
+    const raw = readAgentText(hostAgentCwd, file, { maxBytes: SITE_MANIFEST_MAX_BYTES });
+    if (raw === undefined) throw new Error("no such file");
     resolved = resolveDynamicBranches(SITE_FANOUT, parseBranchManifest(raw), { models: { "review-site-pair": opts.sitePairModel } } as never);
   } catch (err: unknown) {
     return { error: `site-review: branches_from \`${file}\`: ${err instanceof Error ? err.message : String(err)}` };

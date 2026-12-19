@@ -33,7 +33,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, lstatSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostGitAsync, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
@@ -54,6 +54,12 @@ const ARTIFACT_DIR = ".lastlight";
 /** `.lastlight/` is build hand-off docs and screenshots, never a dependency tree. */
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 const MAX_ARTIFACT_FILES = 50_000;
+/**
+ * The checkpoint bundle is the agent's whole working tree, read into harness
+ * memory and stored as one blob: a tree that bundles to more than this is
+ * refused (the park then goes ahead without a checkpoint, as on any failure).
+ */
+export const MAX_CHECKPOINT_BUNDLE_BYTES = 256 * 1024 * 1024;
 
 export interface WorkspaceManifest {
   runId: string;
@@ -213,7 +219,11 @@ function readArtifacts(dir: string): Record<string, Buffer> {
  * Snapshot the checkout at `dir` against `baseCommit`. Leaves HEAD, the index,
  * the branch and the working tree exactly as they were.
  */
-export async function takeCheckpoint(dir: string, req: { id: string; baseCommit: string }): Promise<Checkpoint> {
+export async function takeCheckpoint(
+  dir: string,
+  req: { id: string; baseCommit: string; /** Test seam; default {@link MAX_CHECKPOINT_BUNDLE_BYTES}. */ maxBundleBytes?: number },
+): Promise<Checkpoint> {
+  const maxBundleBytes = req.maxBundleBytes ?? MAX_CHECKPOINT_BUNDLE_BYTES;
   sanitize(dir);
   const head = await git(dir, ["rev-parse", "HEAD"]);
   const branch = await tryGit(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -229,6 +239,11 @@ export async function takeCheckpoint(dir: string, req: { id: string; baseCommit:
     const file = join(tmp, "checkpoint.bundle");
     // The snapshot is always a new commit on top of head, so the bundle is never empty.
     await git(dir, ["bundle", "create", file, CHECKPOINT_REF, `^${req.baseCommit}`]);
+    // Our own temp file, but its size is the agent's to choose.
+    const size = statSync(file).size;
+    if (size > maxBundleBytes) {
+      throw new CheckpointError(`the checkpoint bundle is ${size} bytes, over the ${maxBundleBytes}-byte cap`);
+    }
     return {
       meta: { id: req.id, baseCommit: req.baseCommit, head, snapshot, branch: branch || null },
       bundle: readFileSync(file),

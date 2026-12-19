@@ -17,7 +17,12 @@
  *   fd's `fstat` — a regular file with one link — not on a path `stat`;
  * - checks by `realpath` (or `/proc/self/fd` on Linux) that what it touched
  *   is really inside `root`;
- * - reads at most a byte cap.
+ * - reads at most a byte cap;
+ * - writes, creates and removes inside a PINNED parent directory (opened
+ *   no-follow, addressed through `/proc/self/fd` on Linux), so a sandbox
+ *   process still running cannot swap a checked parent for a link between
+ *   the check and the operation (see "Pinned directories" below);
+ * - caps the directories and depth of every tree walk, which is synchronous.
  *
  * A refusal throws an {@link AgentFsError} with a `code` and logs a `warn`;
  * whether that fails the phase is the caller's decision. A missing file is not
@@ -39,6 +44,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   unlinkSync,
   writeSync,
@@ -224,6 +230,177 @@ export function readAgentText(root: string, rel: string, opts: ReadAgentFileOpti
   return readAgentFile(root, rel, opts)?.toString("utf8");
 }
 
+// ── Pinned directories ──────────────────────────────────────────────────────
+//
+// A sandbox can still be running while the harness stages files into its
+// workspace (the docker run container is reused across phases), so a
+// directory checked with lstat can be swapped for a symlink before the write
+// that follows. Every write, create and remove therefore works on a PINNED
+// directory: opened `O_DIRECTORY | O_NOFOLLOW`, its real path checked from
+// the fd, and on Linux every child addressed as `/proc/self/fd/<fd>/<name>` —
+// the kernel resolves that to the opened directory whatever its path names
+// now (an `openat`). Elsewhere (macOS dev) there is no such path: the
+// directory's inode is re-checked by path before and after the operation, a
+// change is refused, and a file created through a swapped path is unlinked.
+
+/** Whether `/proc/self/fd/<n>/<name>` addresses an opened directory (Linux). */
+const PROC_FD = (() => {
+  try {
+    return lstatSync("/proc/self/fd").isDirectory();
+  } catch {
+    return false;
+  }
+})();
+
+let raceHook: ((dir: string) => void) | undefined;
+
+/**
+ * Test seam: `fn(dirAbs)` runs after a directory is checked and pinned and
+ * before the operation on it, so a test can swap it for a link at exactly
+ * the moment a live sandbox could. Never set outside tests.
+ */
+export function __setAgentFsRaceHookForTest(fn: ((dir: string) => void) | undefined): void {
+  raceHook = fn;
+}
+
+interface PinnedDir {
+  fd: number;
+  /** The directory's path as the caller named it. */
+  abs: string;
+  /** Where its children are addressed: `/proc/self/fd/<fd>` on Linux, else `abs`. */
+  at: string;
+  ino: number;
+  dev: number;
+}
+
+/** Open `openPath` as a directory without following a link, and check it is inside `realRoot`. */
+function pinDir(realRoot: string, openPath: string, abs: string): PinnedDir {
+  let fd: number;
+  try {
+    fd = openSync(openPath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") refuse("symlink", abs);
+    if (code === "ENOTDIR") refuse("not_directory", abs);
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isDirectory()) refuse("not_directory", abs);
+    if (!isInside(realRoot, openedPath(fd, abs))) refuse("outside_root", abs);
+    return { fd, abs, at: PROC_FD ? `/proc/self/fd/${fd}` : abs, ino: st.ino, dev: st.dev };
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+}
+
+/** On a platform without `/proc/self/fd`: refuse if the pinned dir's path no longer names it. */
+function assertStillPinned(dir: PinnedDir): void {
+  if (PROC_FD) return;
+  const st = lstatOrUndefined(dir.abs);
+  if (!st || st.isSymbolicLink() || !st.isDirectory() || st.ino !== dir.ino || st.dev !== dir.dev) {
+    refuse("symlink", dir.abs, `refusing ${dir.abs}: it changed while the harness was using it`);
+  }
+}
+
+/**
+ * Pin the directory `<root>/<segs>`, every component a real directory inside
+ * `root`, each opened relative to the last. `create` makes missing ones;
+ * `replace` unlinks a link or non-directory at a component and makes a real
+ * directory there. Returns `undefined` when a component is missing and
+ * `create` is off. The caller closes the result.
+ */
+function pinAgentDir(root: string, segs: string[], opts: { create: boolean; replace?: boolean }): PinnedDir | undefined {
+  const realRoot = realRootOf(root);
+  let cur = pinDir(realRoot, root, root);
+  try {
+    for (const seg of segs) {
+      raceHook?.(cur.abs);
+      assertStillPinned(cur);
+      const child = join(cur.at, seg);
+      const abs = join(cur.abs, seg);
+      const st = lstatOrUndefined(child);
+      if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+        if (!opts.replace) refuse(st.isSymbolicLink() ? "symlink" : "not_directory", abs);
+        log.warn("Replacing a non-directory at a harness path", { path: abs, kind: st.isSymbolicLink() ? "symlink" : "file" });
+        unlinkSync(child);
+      }
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+        if (!opts.create) {
+          if (!st) {
+            closeSync(cur.fd);
+            return undefined;
+          }
+        }
+        try {
+          mkdirSync(child);
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        }
+        assertStillPinned(cur);
+      }
+      const next = pinDir(realRoot, child, abs);
+      closeSync(cur.fd);
+      cur = next;
+    }
+    return cur;
+  } catch (err) {
+    try {
+      closeSync(cur.fd);
+    } catch {
+      /* already closed */
+    }
+    throw err;
+  }
+}
+
+/** Most nested directories {@link removeTreeAt} descends before it refuses. */
+const MAX_REMOVE_DEPTH = 256;
+
+/**
+ * Remove `name` inside the pinned `dir`: a directory recursively, each level
+ * opened `O_NOFOLLOW` and emptied through its own fd (a subdirectory swapped
+ * for a link is unlinked, never descended); anything else unlinked.
+ */
+function removeTreeAt(dir: PinnedDir, name: string, depth = 0): void {
+  const child = join(dir.at, name);
+  if (!PROC_FD) {
+    assertStillPinned(dir);
+    const st = lstatOrUndefined(child);
+    if (!st) return;
+    // rm -r unlinks the links inside it rather than descending them.
+    if (st.isDirectory() && !st.isSymbolicLink()) rmSync(child, { recursive: true, force: true });
+    else unlinkSync(child);
+    return;
+  }
+  let fd: number;
+  try {
+    fd = openSync(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    if (code === "ELOOP" || code === "ENOTDIR") {
+      unlinkSync(child);
+      return;
+    }
+    throw err;
+  }
+  try {
+    if (depth > MAX_REMOVE_DEPTH) refuse("too_many", join(dir.abs, name), `refusing to remove ${join(dir.abs, name)}: deeper than ${MAX_REMOVE_DEPTH}`);
+    const pinned: PinnedDir = { fd, abs: join(dir.abs, name), at: `/proc/self/fd/${fd}`, ino: 0, dev: 0 };
+    for (const entry of readdirSync(pinned.at)) {
+      const st = lstatOrUndefined(join(pinned.at, entry));
+      if (!st) continue;
+      if (st.isDirectory()) removeTreeAt(pinned, entry, depth + 1);
+      else unlinkSync(join(pinned.at, entry));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  rmdirSync(child);
+}
+
 export interface EnsureAgentDirOptions {
   /**
    * Replace a symlink or non-directory found at a component (unlink it, never
@@ -236,33 +413,22 @@ export interface EnsureAgentDirOptions {
 /**
  * Make every component of `<root>/<rel>` a real directory, creating missing
  * ones, and return its absolute path. A symlink or non-directory component is
- * refused, or with `replace` unlinked and replaced. The result is checked to
- * resolve inside `root`.
+ * refused, or with `replace` unlinked and replaced. Each component is created
+ * and opened relative to the one before it (see "Pinned directories"), and
+ * the result is checked to resolve inside `root`.
  */
 export function ensureAgentDir(root: string, rel: string, opts: EnsureAgentDirOptions = {}): string {
   const segs = assertSafeRelPath(rel);
-  realRootOf(root);
-  let cur = root;
-  for (const seg of segs) {
-    cur = join(cur, seg);
-    const st = lstatOrUndefined(cur);
-    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
-      if (!opts.replace) refuse(st.isSymbolicLink() ? "symlink" : "not_directory", cur);
-      log.warn("Replacing a non-directory at a harness path", { path: cur, kind: st.isSymbolicLink() ? "symlink" : "file" });
-      unlinkSync(cur);
-    }
-    if (!st || st.isSymbolicLink() || !st.isDirectory()) {
-      try {
-        mkdirSync(cur);
-      } catch (err: unknown) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      }
-      const after = lstatSync(cur);
-      if (after.isSymbolicLink() || !after.isDirectory()) refuse("symlink", cur);
-    }
+  const dir = pinAgentDir(root, segs, { create: true, replace: opts.replace })!;
+  closeSync(dir.fd);
+  // The caller goes on by path: that path must still name what was made.
+  try {
+    assertInsideRoot(root, dir.abs);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") refuse("outside_root", dir.abs, `refusing ${dir.abs}: it changed while the harness was creating it`);
+    throw err;
   }
-  assertInsideRoot(root, cur);
-  return cur;
+  return dir.abs;
 }
 
 export interface WriteAgentFileOptions {
@@ -272,46 +438,44 @@ export interface WriteAgentFileOptions {
   mkdirs?: boolean;
 }
 
-/** Parent dir of `<root>/<segs>`, every component a real directory inside root. */
-function parentFor(root: string, segs: string[], mkdirs: boolean): string {
-  if (segs.length === 1) {
-    realRootOf(root);
-    return root;
-  }
-  const parentRel = segs.slice(0, -1).join("/");
-  if (mkdirs) return ensureAgentDir(root, parentRel);
-  realRootOf(root);
-  if (!walkParents(root, segs)) {
-    const err = new Error(`ENOENT: no such directory ${join(root, parentRel)}`) as NodeJS.ErrnoException;
+/** The pinned parent dir of `<root>/<segs>`; throws ENOENT when it is missing and `mkdirs` is off. */
+function parentFor(root: string, segs: string[], mkdirs: boolean): PinnedDir {
+  const dir = pinAgentDir(root, segs.slice(0, -1), { create: mkdirs });
+  if (!dir) {
+    const err = new Error(`ENOENT: no such directory ${join(root, ...segs.slice(0, -1))}`) as NodeJS.ErrnoException;
     err.code = "ENOENT";
     throw err;
   }
-  const parent = join(root, ...segs.slice(0, -1));
-  assertInsideRoot(root, parent);
-  return parent;
+  return dir;
 }
 
-/** Write `data` to a fresh temp file in `parent` (never through a link), then rename it to `abs`. */
-function writeReplacing(parent: string, abs: string, data: string | Uint8Array, mode: number): void {
-  const st = lstatOrUndefined(abs);
-  if (st?.isDirectory()) rmSync(abs, { recursive: true, force: true });
-  const tmp = join(parent, `.lastlight-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+/** Write `data` to a fresh temp file in the pinned `dir` (never through a link), then rename it to `leaf`. */
+function writeReplacing(dir: PinnedDir, leaf: string, data: string | Uint8Array, mode: number): void {
+  raceHook?.(dir.abs);
+  assertStillPinned(dir);
+  const at = (name: string) => join(dir.at, name);
+  const st = lstatOrUndefined(at(leaf));
+  if (st?.isDirectory()) removeTreeAt(dir, leaf);
+  const tmpName = `.lastlight-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const fd = openSync(at(tmpName), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
     const buf = typeof data === "string" ? Buffer.from(data) : data;
     let off = 0;
     while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
+    // Without /proc: the path may have named another directory by the time
+    // the temp file was created; the file is unlinked where it landed.
+    assertStillPinned(dir);
   } catch (err) {
     closeSync(fd);
-    rmSync(tmp, { force: true });
+    rmSync(at(tmpName), { force: true });
     throw err;
   }
   closeSync(fd);
   try {
-    // rename replaces whatever sits at `abs` (a link is replaced, never followed).
-    renameSync(tmp, abs);
+    // rename replaces whatever sits at the leaf (a link is replaced, never followed).
+    renameSync(at(tmpName), at(leaf));
   } catch (err) {
-    rmSync(tmp, { force: true });
+    rmSync(at(tmpName), { force: true });
     throw err;
   }
 }
@@ -320,54 +484,72 @@ function writeReplacing(parent: string, abs: string, data: string | Uint8Array, 
  * Create or replace `<root>/<rel>` with `data`. Parent components must be
  * real directories (missing ones are created; a symlinked one is refused).
  * Whatever sits at the leaf — a symlink, a FIFO, a hard link — is replaced,
- * never written through: the data goes to a new temp file that is renamed
- * over it.
+ * never written through: the data goes to a new temp file in the pinned
+ * parent that is renamed over it.
  */
 export function writeAgentFile(root: string, rel: string, data: string | Uint8Array, opts: WriteAgentFileOptions = {}): void {
   const segs = assertSafeRelPath(rel);
-  const parent = parentFor(root, segs, opts.mkdirs ?? true);
-  writeReplacing(parent, join(parent, segs[segs.length - 1]), data, opts.mode ?? 0o644);
+  const dir = parentFor(root, segs, opts.mkdirs ?? true);
+  try {
+    writeReplacing(dir, segs[segs.length - 1], data, opts.mode ?? 0o644);
+  } finally {
+    closeSync(dir.fd);
+  }
 }
 
 /**
  * Append `data` to `<root>/<rel>`, creating it when missing. Parent rules as
- * {@link writeAgentFile}; the leaf is opened `O_APPEND | O_NOFOLLOW` and must
- * be a regular, singly-linked file (anything else is refused, not replaced).
+ * {@link writeAgentFile}; the leaf is opened `O_APPEND | O_NOFOLLOW` in the
+ * pinned parent and must be a regular, singly-linked file (anything else is
+ * refused, not replaced).
  */
 export function appendAgentFile(root: string, rel: string, data: string | Uint8Array, opts: WriteAgentFileOptions = {}): void {
   const segs = assertSafeRelPath(rel);
-  const parent = parentFor(root, segs, opts.mkdirs ?? true);
-  const abs = join(parent, segs[segs.length - 1]);
-  const pre = lstatOrUndefined(abs);
-  if (pre?.isSymbolicLink()) refuse("symlink", abs);
-  if (pre && !pre.isFile()) refuse("not_regular", abs);
-  const { fd } = openLeaf(realpathSync(root), abs, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+  const dir = parentFor(root, segs, opts.mkdirs ?? true);
   try {
-    const buf = typeof data === "string" ? Buffer.from(data) : data;
-    let off = 0;
-    while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
+    raceHook?.(dir.abs);
+    assertStillPinned(dir);
+    const leaf = join(dir.at, segs[segs.length - 1]);
+    const abs = join(dir.abs, segs[segs.length - 1]);
+    const pre = lstatOrUndefined(leaf);
+    if (pre?.isSymbolicLink()) refuse("symlink", abs);
+    if (pre && !pre.isFile()) refuse("not_regular", abs);
+    const { fd } = openLeaf(realpathSync(root), leaf, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+    try {
+      assertStillPinned(dir);
+      const buf = typeof data === "string" ? Buffer.from(data) : data;
+      let off = 0;
+      while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
+    } finally {
+      closeSync(fd);
+    }
   } finally {
-    closeSync(fd);
+    closeSync(dir.fd);
   }
 }
 
 /**
  * Remove `<root>/<rel>` without following a link anywhere: a symlinked parent
  * is refused, a symlink (or file, FIFO…) leaf is unlinked, and a directory is
- * removed recursively by `rmSync`, which unlinks the links inside it rather
- * than descending into them. Returns whether something was removed.
+ * removed recursively through pinned fds, unlinking the links inside it
+ * rather than descending them. Returns whether something was removed.
  */
 export function removeAgentPath(root: string, rel: string): boolean {
   const segs = assertSafeRelPath(rel);
-  realRootOf(root);
-  if (!walkParents(root, segs)) return false;
-  const abs = join(root, ...segs);
-  const st = lstatOrUndefined(abs);
-  if (!st) return false;
-  assertInsideRoot(root, dirname(abs));
-  if (st.isDirectory() && !st.isSymbolicLink()) rmSync(abs, { recursive: true, force: true });
-  else unlinkSync(abs);
-  return true;
+  const dir = pinAgentDir(root, segs.slice(0, -1), { create: false });
+  if (!dir) return false;
+  try {
+    raceHook?.(dir.abs);
+    assertStillPinned(dir);
+    const leaf = segs[segs.length - 1];
+    const st = lstatOrUndefined(join(dir.at, leaf));
+    if (!st) return false;
+    if (st.isDirectory() && !st.isSymbolicLink()) removeTreeAt(dir, leaf);
+    else unlinkSync(join(dir.at, leaf));
+    return true;
+  } finally {
+    closeSync(dir.fd);
+  }
 }
 
 export interface CopyAgentTreeOptions {
@@ -375,6 +557,24 @@ export interface CopyAgentTreeOptions {
   maxFiles: number;
   /** Most bytes copied in total; more is `too_large`. */
   maxBytes: number;
+  /** Most directories walked; more is `too_many` (default {@link DEFAULT_MAX_DIRS}). */
+  maxDirs?: number;
+  /** Deepest directory level walked below the root; deeper is `too_many` (default {@link DEFAULT_MAX_DEPTH}). */
+  maxDepth?: number;
+}
+
+/** Default directory cap for {@link copyAgentTree} / {@link walkAgentFiles}: the walk is synchronous. */
+export const DEFAULT_MAX_DIRS = 10_000;
+/** Default depth cap for {@link copyAgentTree} / {@link walkAgentFiles}. */
+export const DEFAULT_MAX_DEPTH = 64;
+
+/** Counts directories and depth for a walk, refusing past either cap. */
+function dirBudget(root: string, maxDirs = DEFAULT_MAX_DIRS, maxDepth = DEFAULT_MAX_DEPTH): (depth: number) => void {
+  let dirs = 0;
+  return (depth: number) => {
+    if (depth > maxDepth) refuse("too_many", root, `refusing ${root}: deeper than ${maxDepth} directories`);
+    if (++dirs > maxDirs) refuse("too_many", root, `refusing ${root}: more than ${maxDirs} directories`);
+  };
 }
 
 export interface CopyAgentTreeResult {
@@ -391,7 +591,8 @@ export interface CopyAgentTreeResult {
  * on either side: `src` and `dst` must not be symlinks, a file is read through
  * a no-follow fd, and each destination file is written by
  * {@link writeAgentFile}'s replace-by-rename. Throws `too_many` / `too_large`
- * past the caps, before writing the file that crosses one.
+ * past the caps (files, bytes, directories, depth), before writing the file
+ * or making the directory that crosses one.
  */
 export function copyAgentTree(src: string, dst: string, opts: CopyAgentTreeOptions): CopyAgentTreeResult {
   const realSrc = realRootOf(src);
@@ -401,6 +602,7 @@ export function copyAgentTree(src: string, dst: string, opts: CopyAgentTreeOptio
   if (!dstSt) mkdirSync(dst, { recursive: true });
   realRootOf(dst);
   const out: CopyAgentTreeResult = { files: 0, bytes: 0, skipped: [] };
+  const enterDir = dirBudget(src, opts.maxDirs, opts.maxDepth);
   const walk = (relDir: string): void => {
     const absDir = relDir ? join(src, ...relDir.split("/")) : src;
     for (const name of readdirSync(absDir).sort()) {
@@ -416,6 +618,7 @@ export function copyAgentTree(src: string, dst: string, opts: CopyAgentTreeOptio
         continue;
       }
       if (st.isDirectory()) {
+        enterDir(rel.split("/").length);
         ensureAgentDir(dst, rel);
         walk(rel);
         continue;
@@ -466,6 +669,10 @@ export function listAgentDir(root: string, rel: string): string[] | undefined {
 export interface WalkAgentFilesOptions {
   /** Most regular files listed; more is `too_many`. */
   maxFiles: number;
+  /** Most directories walked; more is `too_many` (default {@link DEFAULT_MAX_DIRS}). */
+  maxDirs?: number;
+  /** Deepest directory level walked below the root (default {@link DEFAULT_MAX_DEPTH}). */
+  maxDepth?: number;
 }
 
 /**
@@ -474,16 +681,20 @@ export interface WalkAgentFilesOptions {
  * unlike Node's `readdirSync(dir, { recursive: true })`, which follows one —
  * and links, FIFOs, sockets, devices and hard links are left out. Keys are
  * `/`-joined paths relative to `root`, values the entry's `lstat`. Throws
- * `too_many` past `maxFiles`.
+ * `too_many` past `maxFiles`, `maxDirs` or `maxDepth`.
  */
 export function walkAgentFiles(root: string, opts: WalkAgentFilesOptions): Map<string, Stats> {
   realRootOf(root);
   const out = new Map<string, Stats>();
+  const enterDir = dirBudget(root, opts.maxDirs, opts.maxDepth);
   const walk = (abs: string, rel: string): void => {
     for (const name of readdirSync(abs).sort()) {
       const childRel = rel ? `${rel}/${name}` : name;
       const st = lstatSync(join(abs, name));
-      if (st.isDirectory()) walk(join(abs, name), childRel);
+      if (st.isDirectory()) {
+        enterDir(childRel.split("/").length);
+        walk(join(abs, name), childRel);
+      }
       else if (st.isFile() && st.nlink === 1) {
         if (out.size >= opts.maxFiles) refuse("too_many", root, `refusing to list more than ${opts.maxFiles} files under ${root}`);
         out.set(childRel, st);

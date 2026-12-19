@@ -10,7 +10,7 @@
  * (its real wiring: `survey-effect.test.ts`), the `site-review` fan-out in
  * one session over a manifest in a temp workspace, `select`, `reconcile`.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -649,6 +649,20 @@ describe("pr-review port: run (analysis on)", () => {
       expect(steps(t)).toEqual(expect.arrayContaining(["merge", "site-finalize", "reconcile"]));
       expect(seen.map((x) => x.effect)).toContain(REVIEW_PUBLISH_EFFECT);
     }
+  });
+
+  it("never reads the manifest through a link in the agent's checkout", async () => {
+    // A valid manifest, but reached through a symlinked `.lastlight/pr-review`.
+    const outside = workspace(TWO_SITES);
+    const cwd = mkdtempSync(join(tmpdir(), "pr-review-linked-"));
+    workspaces.push(cwd);
+    mkdirSync(join(cwd, ".lastlight"));
+    symlinkSync(join(outside, ".lastlight", "pr-review"), join(cwd, ".lastlight", "pr-review"));
+    const { fx } = effects();
+    const t = makeAnalysis({ fx, sessionCwd: cwd });
+    const r = await t.run();
+    expect(r.outcome?.summary).toMatch(/^site-review: branches_from .*symlink/);
+    expect(steps(t, "agent").filter((s) => s.startsWith("site-review"))).toEqual([]);
   });
 
   it("one branch failed is tolerated; every branch failed fails the node", async () => {

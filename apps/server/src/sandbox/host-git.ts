@@ -18,8 +18,10 @@
  *    `.git/config` from a harness template, empty `.git/hooks/` and drop
  *    `.git/info/attributes`. This removes what the flags above cannot reach by
  *    name: `url.*.insteadOf`, `http.*`, filter / diff / merge drivers,
- *    `include.*`. A `.git` that is not a plain directory is refused, and the
- *    caller re-clones.
+ *    `remote.*.uploadpack` / `receivepack`, `include.*`. It also removes the
+ *    metadata git would write through (`FETCH_HEAD`, `ORIG_HEAD`, linked
+ *    reflogs) and refuses a symlink anywhere under `refs/` or `objects/`. A
+ *    `.git` that is not a plain directory is refused, and the caller re-clones.
  *
  * `engine/github/git-auth.ts` is the one exemption: it writes the harness's own
  * (opt-in) global config and never runs inside a checkout.
@@ -31,6 +33,7 @@ import { execFile, execFileSync } from "child_process";
 import {
   lstatSync,
   mkdirSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -48,8 +51,17 @@ const execFileAsync = promisify(execFile);
 export const HOST_GIT_SAFE_ARGS: readonly string[] = [
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=false",
+  // Transports: https (github.com) and, for a top-level command only, local
+  // paths (the test and eval mirrors). Every other protocol — ext::, ssh,
+  // git://, plain http — is refused, whatever a URL rewrite points at.
+  "-c", "protocol.allow=never",
+  "-c", "protocol.https.allow=always",
   "-c", "protocol.ext.allow=never",
   "-c", "protocol.file.allow=user",
+  // No attributes file outside the checkout. Attributes can only name a
+  // filter / diff / merge driver; drivers come from config, which host git
+  // never takes from a checkout (sanitized here, a shadow config in agentic-pi).
+  "-c", "core.attributesFile=/dev/null",
   // An empty value resets the helper list, so a repository-level helper is never run.
   "-c", "credential.helper=",
   "-c", "core.askPass=",
@@ -217,6 +229,70 @@ function isPlainDir(p: string): boolean {
   }
 }
 
+function lstatOrUndefined(p: string): ReturnType<typeof lstatSync> | undefined {
+  try {
+    return lstatSync(p);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Most entries {@link findLinkOrSpecial} visits before it refuses the tree. */
+const MAX_GIT_TREE_ENTRIES = 500_000;
+
+/**
+ * The first symlink or special file (FIFO, socket, device) under `dir`, by an
+ * lstat walk that never descends a link, as a reason string; or `undefined`.
+ * A missing `dir` is fine (git makes it). Over {@link MAX_GIT_TREE_ENTRIES}
+ * entries is refused too.
+ */
+function findLinkOrSpecial(dir: string, label: string): string | undefined {
+  const top = lstatOrUndefined(dir);
+  if (!top) return undefined;
+  if (top.isSymbolicLink() || !top.isDirectory()) return `.git/${label} is not a plain directory`;
+  let seen = 0;
+  const stack: Array<[string, string]> = [[dir, label]];
+  while (stack.length) {
+    const [abs, rel] = stack.pop()!;
+    for (const name of readdirSync(abs)) {
+      if (++seen > MAX_GIT_TREE_ENTRIES) return `.git/${label} holds more than ${MAX_GIT_TREE_ENTRIES} entries`;
+      const st = lstatSync(join(abs, name));
+      if (st.isDirectory()) stack.push([join(abs, name), `${rel}/${name}`]);
+      else if (!st.isFile()) return `.git/${rel}/${name} is a symlink or special file`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Make `.git/logs` safe to append to: a link or non-directory at it (or at any
+ * directory below it) is removed, as is every entry that is not a regular,
+ * singly-linked file. `rmSync` unlinks a link, never follows it.
+ */
+function scrubLogs(dir: string): void {
+  const top = lstatOrUndefined(dir);
+  if (!top) return;
+  if (top.isSymbolicLink() || !top.isDirectory()) {
+    rmSync(dir, { recursive: true, force: true });
+    return;
+  }
+  let seen = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const abs = stack.pop()!;
+    for (const name of readdirSync(abs)) {
+      const p = join(abs, name);
+      if (++seen > MAX_GIT_TREE_ENTRIES) {
+        rmSync(dir, { recursive: true, force: true });
+        return;
+      }
+      const st = lstatSync(p);
+      if (st.isDirectory()) stack.push(p);
+      else if (!st.isFile() || st.nlink > 1) rmSync(p, { force: true });
+    }
+  }
+}
+
 function lexists(p: string): boolean {
   try {
     lstatSync(p);
@@ -265,7 +341,15 @@ const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
  * - `branch.<b>.remote=origin` / `branch.<b>.merge=refs/heads/<b>` (the
  *   tracking a clone sets up, which the agent's own `git pull` relies on).
  *
- * `.git/shallow` is data, not config, and is left alone.
+ * `.git/shallow` is data, not config, and is left alone (as a regular file).
+ *
+ * Beyond config, the metadata git writes BY PATH: `HEAD`, `index`,
+ * `packed-refs` and `shallow` must be regular, singly-linked files, and no
+ * symlink or special file may sit anywhere under `refs/` or `objects/` (git
+ * creates locks, refs and loose objects inside them) — either is refused.
+ * `FETCH_HEAD` and `ORIG_HEAD` are deleted, and `logs/` keeps only regular,
+ * singly-linked files in real directories. So a later fetch, `update-ref` or
+ * reflog append lands in the checkout, never through a link the agent left.
  */
 export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {}): SanitizeResult {
   // The checkout itself first: a symlinked `<workspace>/<repo>` would aim every
@@ -280,6 +364,18 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
     } catch { /* missing — handled below / by git */ }
   }
   if (lexists(join(gitDir, "commondir"))) return { ok: false, reason: ".git/commondir present" };
+  // Files git reads in place: a link or FIFO there would be followed, or would
+  // block the git child. (Git replaces them by rename, never writes through.)
+  for (const name of ["HEAD", "index", "packed-refs", "shallow"]) {
+    const st = lstatOrUndefined(join(gitDir, name));
+    if (st && (!st.isFile() || st.nlink > 1)) return { ok: false, reason: `.git/${name} is not a regular file` };
+  }
+  // Git creates lock files, refs and loose objects INSIDE refs/ and objects/,
+  // following any symlinked directory on the way: one anywhere is refused.
+  for (const top of ["refs", "objects"]) {
+    const bad = findLinkOrSpecial(join(gitDir, top), top);
+    if (bad) return { ok: false, reason: bad };
+  }
   for (const alt of ["alternates", "http-alternates"]) {
     // The harness never creates alternates (no `--reference` clones).
     if (lexists(join(gitDir, "objects", "info", alt))) return { ok: false, reason: `.git/objects/info/${alt} present` };
@@ -371,6 +467,12 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
   writeFileSync(tmp, lines.join("\n") + "\n", { mode: 0o644, flag: "wx" }); // O_EXCL: never through a planted link
   renameSync(tmp, configPath);
   rmSync(join(gitDir, "config.worktree"), { force: true });
+
+  // Files git (re)writes or appends to by path: FETCH_HEAD and ORIG_HEAD are
+  // transient and simply go; reflogs are kept, but only as regular,
+  // singly-linked files in real directories.
+  for (const name of ["FETCH_HEAD", "ORIG_HEAD"]) rmSync(join(gitDir, name), { force: true });
+  scrubLogs(join(gitDir, "logs"));
 
   // Hooks: an empty directory, whatever was there (a dir, a file, a symlink).
   rmSync(join(gitDir, "hooks"), { recursive: true, force: true });

@@ -416,9 +416,11 @@ src/
                         system + global config ignored, minimal env).
                         sanitizeAgentGitDir rebuilds a reused checkout's
                         .git/config from a template, empties .git/hooks and
-                        drops .git/info/attributes; a tampered layout (a .git
-                        file or symlink, symlinked config/objects/refs,
-                        commondir, alternates) is refused and re-cloned.
+                        drops .git/info/attributes, deletes FETCH_HEAD /
+                        ORIG_HEAD and linked reflogs; a tampered layout (a
+                        .git file or symlink, a symlink anywhere under
+                        refs/ or objects/, commondir, alternates) is refused
+                        and re-cloned.
                         tests/sandbox/host-git-guard.test.ts fails on any
                         direct git exec outside it and git-auth.ts.
     agent-fs.ts         THE way host code touches a path under an
@@ -1715,11 +1717,14 @@ Sandbox workspace provisioning (issue #107):
   `.git/config` from a template (core format/filemode keys, the object format
   and partial-clone keys, an origin pinned to `https://github.com/<owner>/<repo>.git`
   with plain `refs/heads` refspecs and `--no-tags`, and clone-style branch
-  tracking), empties `.git/hooks` and drops `.git/info/attributes`. Any other
-  repo-local git config an agent set does not carry over to the next run. A
-  tampered layout (`.git` as a file or symlink, symlinked config/objects/refs,
-  `commondir`, object alternates) is refused: provisioning re-clones,
-  checkpointing fails, and `post-review` does not use the checkout.
+  tracking), empties `.git/hooks`, drops `.git/info/attributes`, deletes
+  `FETCH_HEAD` / `ORIG_HEAD` and keeps only regular files in `.git/logs/`. Any
+  other repo-local git config an agent set does not carry over to the next run.
+  A tampered layout (`.git` as a file or symlink, a symlink or special file
+  anywhere under `.git/refs` or `.git/objects`, a non-regular `HEAD` / `index` /
+  `packed-refs` / `shallow`, `commondir`, object alternates) is refused:
+  provisioning re-clones, checkpointing fails, and `post-review` does not use
+  the checkout.
 - **Per-PR workspace reuse** — `pr-review` / `pr-fix` workspaces are keyed
   by (repo, PR) and reused across runs. A run marker the harness keeps
   outside the workspace (`<sandboxes>-harness/<taskId>/run`,

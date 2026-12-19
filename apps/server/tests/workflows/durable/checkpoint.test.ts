@@ -5,6 +5,7 @@
  * read back exactly the same.
  */
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -205,6 +206,31 @@ describe("workspace checkpoints", () => {
     renameSync(join(work, ".git"), moved);
     writeFileSync(join(work, ".git"), `gitdir: ${moved}\n`);
     await expect(takeCheckpoint(work, { id: "c1", baseCommit: base })).rejects.toBeInstanceOf(CheckpointError);
+  });
+});
+
+describe("checkpoints of an agent-written checkout", () => {
+  it("never appends the checkpoint reflog through a link the agent left in .git/logs", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    const victim = join(root, "harness-file");
+    writeFileSync(victim, "harness data\n");
+    mkdirSync(join(work, ".git", "logs", "refs", "lastlight"), { recursive: true });
+    symlinkSync(victim, join(work, ".git", "logs", "refs", "lastlight", "checkpoint"));
+    write(join(work, "a.txt"), "changed\n");
+
+    await takeCheckpoint(work, { id: "c1", baseCommit: base });
+
+    expect(readFileSync(victim, "utf-8")).toBe("harness data\n");
+  });
+
+  it("refuses a bundle over the size cap before reading it into memory", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    writeFileSync(join(work, "big.bin"), randomBytes(64 * 1024)); // incompressible
+    await expect(takeCheckpoint(work, { id: "c1", baseCommit: base, maxBundleBytes: 1024 })).rejects.toThrow(
+      /bundle is \d+ bytes, over the 1024-byte cap/,
+    );
   });
 });
 

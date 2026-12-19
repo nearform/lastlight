@@ -89,7 +89,9 @@ function openedPath(fd: number, abs: string): string | null {
 export function openNoteUnder(abs: string, rootReal: string, maxBytes: number): Buffer | null {
   let fd: number;
   try {
-    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: a FIFO renamed over the note after the walk's lstat is
+    // opened without waiting for a writer, then refused on its fstat.
+    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return null;
   }
