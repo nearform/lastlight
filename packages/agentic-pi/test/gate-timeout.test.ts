@@ -115,6 +115,20 @@ describe("withGateTimeout", () => {
     assert.deepEqual(timeouts, [600, 3, 600, 600]);
   });
 
+  test("an omitted, null or non-positive timeout becomes the gate value", async () => {
+    const { ops, timeouts } = recordingOps();
+    // Through applyGateTimeout's host path, the one runner.ts uses for Pi's built-in bash.
+    const [tool] = applyGateTimeout([], 450, () =>
+      createBashToolDefinition("/tmp", { operations: ops, exposeSessionEnvironment: false }),
+    );
+    // No `timeout` key at all, as a model that leaves it out sends it.
+    await tool!.execute("call-1", { command: "sleep infinity" } as any, undefined, undefined, {} as any);
+    for (const t of [null, 0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await tool!.execute("call-1", { command: "node server.js", timeout: t } as any, undefined, undefined, {} as any);
+    }
+    assert.deepEqual(timeouts, [450, 450, 450, 450, 450, 450]);
+  });
+
   test("works on the gondolin-style AgentTool from createBashTool", async () => {
     const { ops, timeouts } = recordingOps();
     const agentTool = createBashTool("/tmp", { operations: ops, exposeSessionEnvironment: false });
