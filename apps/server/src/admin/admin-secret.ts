@@ -218,3 +218,21 @@ export function webhookSecretProblem(opts: { githubAppConfigured: boolean; webho
   }
   return null;
 }
+
+/**
+ * Why `JIRA_WEBHOOK_SECRET` is refused at boot (Jira enabled), or null. Jira
+ * deliveries are verified with it and `lastlight jira webhook sync` sets it on
+ * the webhook, so any random value works: empty, a placeholder (the env
+ * template ships `...`), or shorter than {@link MIN_ADMIN_SECRET_LENGTH} refuses.
+ */
+export function jiraWebhookSecretProblem(webhookSecret: string | undefined): string | null {
+  const secret = webhookSecret?.trim() ?? "";
+  if (!secret) return "jira.enabled requires JIRA_WEBHOOK_SECRET";
+  if (isPlaceholderSecret(secret)) {
+    return "JIRA_WEBHOOK_SECRET is a placeholder value — set it to a random value (e.g. `openssl rand -hex 32`) and run `lastlight jira webhook sync`.";
+  }
+  if (secret.length < MIN_ADMIN_SECRET_LENGTH) {
+    return `JIRA_WEBHOOK_SECRET is shorter than ${MIN_ADMIN_SECRET_LENGTH} characters — set a random value (e.g. \`openssl rand -hex 32\`) and run \`lastlight jira webhook sync\`.`;
+  }
+  return null;
+}

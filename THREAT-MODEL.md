@@ -71,7 +71,7 @@ Least trusted first.
 - invariants:
   - I1 A GitHub delivery is rejected unless `x-hub-signature-256` matches an HMAC-SHA256 of the raw body (constant-time) before the body is parsed. Enforced: `apps/server/src/connectors/github-webhook.ts` `verifySignature`.
   - I2 A Slack webhook event or interaction is rejected unless its signing-secret signature verifies and its timestamp is within 300 s. Enforced: `apps/server/src/connectors/slack/connector.ts` `verifySlackSignature`.
-  - I3 A Jira delivery is rejected unless its `x-hub-signature` HMAC verifies (constant-time). Enforced: `apps/server/src/connectors/jira/connector.ts` `verifyJiraSignature`.
+  - I3 A Jira delivery is rejected unless its `x-hub-signature` HMAC verifies (constant-time), and with Jira enabled boot refuses a `JIRA_WEBHOOK_SECRET` that is empty, a published placeholder or shorter than 16 characters. Enforced: `apps/server/src/connectors/jira/connector.ts` `verifyJiraSignature`; `apps/server/src/admin/admin-secret.ts` `jiraWebhookSecretProblem` (from `apps/server/src/config/config.ts`).
   - I4 A delivery for a repository that is not managed is dropped before normalization. Enforced: `apps/server/src/connectors/github-webhook.ts` (`isManagedRepo` from `apps/server/src/managed-repos.ts`).
   - I5 Every GitHub @mention path, including approve/reject, requires OWNER/MEMBER/COLLABORATOR author association. Enforced: `apps/server/src/engine/router.ts` `MAINTAINER_ROLES` check.
   - I6 Slack button clicks are subject to the same `SLACK_ALLOWED_USERS` allowlist as messages. Enforced: `apps/server/src/connectors/slack/connector.ts` `isAllowedUser`.

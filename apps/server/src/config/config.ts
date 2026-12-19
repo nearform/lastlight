@@ -44,6 +44,7 @@ import { S3_CREDENTIAL_ENV } from "../storage/s3-blob-store.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
+import { jiraWebhookSecretProblem } from "../admin/admin-secret.js";
 import {
   emptySandboxProfiles,
   parseSandboxProfiles,
@@ -1681,8 +1682,10 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
           throw new Error("jira.enabled requires JIRA_EMAIL and JIRA_API_TOKEN");
         }
         // Checked trimmed but used as given: an all-whitespace secret is a mistake,
-        // and `sync` would set it on the webhook.
-        if (!webhookSecret?.trim()) throw new Error("jira.enabled requires JIRA_WEBHOOK_SECRET");
+        // and `sync` would set it on the webhook. A placeholder or short value is
+        // refused like the other shared secrets: it authenticates nothing.
+        const secretProblem = jiraWebhookSecretProblem(webhookSecret);
+        if (secretProblem) throw new Error(secretProblem);
         // A url needs a name (what sync creates it as) — fail here rather than at
         // the first sync. No url at all is fine: no managed webhook.
         const { url: webhookUrl, name: webhookName } = fileCfg.jira.webhook;
@@ -1712,7 +1715,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
           cloudId: process.env.JIRA_CLOUD_ID?.trim() || undefined,
           email,
           apiToken,
-          webhookSecret,
+          webhookSecret: webhookSecret!,
           triggerLabel: fileCfg.jira.triggerLabel,
           allowedAccountIds: fileCfg.jira.allowedAccountIds,
           projects: fileCfg.jira.projects,

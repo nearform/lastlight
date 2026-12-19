@@ -725,7 +725,7 @@ required and a missing one fails the boot.
 |---|---|---|
 | `JIRA_SITE_URL` | the site, e.g. `https://acme.atlassian.net` | — |
 | `JIRA_EMAIL` / `JIRA_API_TOKEN` | basic auth for the bot account | — |
-| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with; empty or only whitespace fails the boot. Used as given (not trimmed), like every other secret | — |
+| `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with; empty or only whitespace, a placeholder (`isPlaceholderSecret`, e.g. the template's `...`) or shorter than 16 characters fails the boot (`jiraWebhookSecretProblem`). Used as given (not trimmed), like every other secret | — |
 | `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL | none |
 
 `jira.enabled` gates the `jira` config sub-object; with it off, no
@@ -1283,7 +1283,7 @@ run's map. Missing names are *implicitly disabled* — there is no
 
 **Placeholder values.** `isPlaceholderSecret` (`src/admin/admin-secret.ts`) is
 the one list of published template values, read by the boot checks on
-`ADMIN_SECRET`, `ADMIN_PASSWORD` and `WEBHOOK_SECRET`: `lastlight-dev-secret`,
+`ADMIN_SECRET`, `ADMIN_PASSWORD`, `WEBHOOK_SECRET` and `JIRA_WEBHOOK_SECRET`: `lastlight-dev-secret`,
 `generate-a-strong-secret-here`, anything starting `change-me` / `change_me` /
 `changeme` / `your-` / `your_` (so `CHANGE_ME`, `your-secret-here`,
 `your-webhook-secret`), a `<…>` template literal, and `...`. Compared trimmed
