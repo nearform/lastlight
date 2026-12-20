@@ -218,10 +218,11 @@ describe("issueIsQuestion", () => {
     expect(ran(await issueIsQuestion.evaluate(input(question(runs(1, 0).deps))))).toBe(false);
   });
 
-  it("asks the store nothing for work", async () => {
+  it("reads the counts before the intent call, so an engaged limit costs no model call", async () => {
     const r = runs(99, 99);
     expect(ran(await issueIsQuestion.evaluate(input({ ...question(r.deps), question: false })))).toBe(false);
-    expect(r.asked).toEqual([]);
+    expect(r.asked.length).toBeGreaterThan(0);
+    expect(modelCalls).toEqual([]);
   });
 });
 
@@ -344,6 +345,45 @@ describe("reporterRetriage", () => {
     expect(modelCalls).toEqual([]);
     await reporterRetriage.evaluate(input({ event: { ...issue, sender: "reporter", body: "x" }, deps: { db: db(false) } }));
     expect(modelCalls).toEqual(["addsInfo"]);
+  });
+});
+
+describe("an engaged run limit skips before any model call", () => {
+  const full = (n: number) =>
+    ({ runs: { countRunsForRepoSince: async () => n, hasRunForTrigger: async () => false } }) as unknown as GuardDeps["db"];
+  const opened = { type: "issue.opened" as const, sender: "stranger" };
+
+  it("issueIsQuestion: answerLimits reached, no intent call", async () => {
+    const v = await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened, deps: { db: full(20) } }));
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: /) });
+    expect(modelCalls).toEqual([]);
+  });
+
+  it("issueIsWork: triageLimits reached, no intent call", async () => {
+    const v = await issueIsWork.evaluate(
+      input({ question: false, workflow: "issue-triage", event: opened, matchers: ["issueIsQuestion"], deps: { db: full(30) } }),
+    );
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: /) });
+    expect(modelCalls).toEqual([]);
+  });
+
+  it("reporterRetriage: the author's triageLimits reached, no adds-info call", async () => {
+    const event = { issueNumber: 7, issueAuthor: "reporter", authorAssociation: "NONE", sender: "reporter", body: "more" };
+    const v = await reporterRetriage.evaluate(input({ addsInfo: true, workflow: "issue-triage", event, deps: { db: full(30) } }));
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: /) });
+    expect(modelCalls).toEqual([]);
+  });
+
+  it("under the limit the classifier still decides, and the run is reserved after it", async () => {
+    const db = full(0);
+    const v = await issueIsQuestion.evaluate(input({ question: false, workflow: "answer", event: opened, deps: { db } }));
+    expect(v).toEqual({ run: false, reason: "the issue is work, not a question" });
+    expect(modelCalls).toEqual(["issueIntent"]);
+    // A question that was not admitted reserved nothing: three questions still run.
+    for (let i = 0; i < 3; i++) {
+      expect(await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened, deps: { db } }))).toEqual({ run: true });
+    }
+    expect(await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened, deps: { db } }))).toMatchObject({ run: false });
   });
 });
 

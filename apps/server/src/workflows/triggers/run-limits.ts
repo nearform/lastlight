@@ -28,6 +28,14 @@ export interface RunLimits {
 
 type Db = NonNullable<GuardInput["deps"]["db"]>;
 
+/** One event's counts, read; see {@link RunRateLimiter.read}. */
+export interface RunLimitTicket {
+  /** The limit already engaged, or undefined. Reserves nothing. */
+  check(): string | undefined;
+  /** Check again and, when under every limit, reserve a slot (undefined). */
+  reserve(): string | undefined;
+}
+
 export class RunRateLimiter {
   private readonly reservations = new Map<string, number[]>();
 
@@ -58,6 +66,28 @@ export class RunRateLimiter {
      */
     authorIsTriggeredBy = true,
   ): Promise<string | undefined> {
+    const ticket = await this.read(db, workflowName, repo, author, limits, label, onCountError, authorIsTriggeredBy);
+    return ticket.reserve();
+  }
+
+  /**
+   * Read the counts for one event, for a caller with work to do between the
+   * check and the reservation (a model call that decides whether the event
+   * wants a run at all): `check()` answers the limit already engaged without
+   * reserving, so the caller can skip that work; `reserve()` checks again
+   * against the reservations made since and reserves, synchronously, as
+   * {@link reserve} does.
+   */
+  async read(
+    db: Db | undefined,
+    workflowName: string,
+    repo: string,
+    author: string | undefined,
+    limits: RunLimits,
+    label: string,
+    onCountError?: (err: unknown) => void,
+    authorIsTriggeredBy = true,
+  ): Promise<RunLimitTicket> {
     const now = this.now();
     const since = new Date(now - HOUR_MS).toISOString();
     const startIso = new Date(Math.max(this.startedAt, now - HOUR_MS)).toISOString();
@@ -71,8 +101,7 @@ export class RunRateLimiter {
         what: "runs by this author",
       });
     }
-    if (keys.length === 0) return undefined;
-    // Every read first; then check and reserve with no await in between.
+    // Every read first; the check and the reservation then run with no await in between.
     const counts = await Promise.all(
       keys.map(async (k) => {
         if (!db || (k.author !== undefined && !authorIsTriggeredBy)) return { before: 0, after: 0 };
@@ -88,15 +117,26 @@ export class RunRateLimiter {
         }
       }),
     );
-    const t = this.now();
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i]!;
-      const held = this.live(k.key, t);
-      const n = counts[i]!.before + Math.max(counts[i]!.after, held.length);
-      if (n >= k.limit) return `${n} ${workflowName} ${k.what} in the last hour (${label}.${k.author ? "perAuthorPerHour" : "perRepoPerHour"}: ${k.limit})`;
-    }
-    for (const k of keys) this.live(k.key, t).push(t);
-    return undefined;
+    const check = (): string | undefined => {
+      const t = this.now();
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i]!;
+        const held = this.live(k.key, t);
+        const n = counts[i]!.before + Math.max(counts[i]!.after, held.length);
+        if (n >= k.limit) return `${n} ${workflowName} ${k.what} in the last hour (${label}.${k.author ? "perAuthorPerHour" : "perRepoPerHour"}: ${k.limit})`;
+      }
+      return undefined;
+    };
+    return {
+      check,
+      reserve: () => {
+        const limited = check();
+        if (limited) return limited;
+        const t = this.now();
+        for (const k of keys) this.live(k.key, t).push(t);
+        return undefined;
+      },
+    };
   }
 
   private live(key: string, t: number): number[] {

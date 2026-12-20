@@ -38,10 +38,11 @@ const log = logger("trigger-guards");
  * logged, never commented: telling the author would only say when to try
  * again.
  */
-export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", async ({ facts, event, workflow, deps }) => {
-  if (!(await facts.issueIsQuestion())) return { run: false, reason: "the issue is work, not a question" };
-  return withinLimits(workflow.name, event, deps.db, getAnswerLimits(), "answerLimits");
-});
+export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", ({ facts, event, workflow, deps }) =>
+  withinLimits(workflow.name, event, deps.db, getAnswerLimits(), "answerLimits", async () =>
+    (await facts.issueIsQuestion()) ? undefined : "the issue is work, not a question",
+  ),
+);
 
 /**
  * Reserve a run of `workflowName` for this event's author and repo, or the
@@ -55,16 +56,33 @@ async function withinLimits(
   db: GuardInput["deps"]["db"],
   limits: RunLimits,
   label: string,
+  /**
+   * What else must hold for the run (a model call: is this a question?),
+   * answering a skip reason or undefined. Asked only when no limit is
+   * already engaged, so an author past the limit costs no model call; the
+   * reservation follows it.
+   */
+  precondition?: () => Promise<string | undefined>,
 ): Promise<{ run: true } | { run: false; reason: string }> {
-  if (!event.repo) return { run: true };
-  const limited = await runRateLimiter().reserve(db, workflowName, event.repo, event.sender || undefined, limits, label, (err) =>
+  if (!event.repo) return precondition ? skipUnless(await precondition()) : { run: true };
+  const ticket = await runRateLimiter().read(db, workflowName, event.repo, event.sender || undefined, limits, label, (err) =>
     log.warn("Could not count runs; limiting on this process's own count", { workflow: workflowName, repo: event.repo, err }),
   );
+  let limited = ticket.check();
+  if (!limited && precondition) {
+    const refused = await precondition();
+    if (refused) return { run: false, reason: refused };
+  }
+  limited ??= ticket.reserve();
   if (limited) {
     log.warn("Run rate-limited", { workflow: workflowName, repo: event.repo, author: event.sender, limit: limited });
     return { run: false, reason: `rate limited: ${limited}` };
   }
   return { run: true };
+}
+
+function skipUnless(refused: string | undefined): { run: true } | { run: false; reason: string } {
+  return refused ? { run: false, reason: refused } : { run: true };
 }
 
 /**
@@ -73,10 +91,11 @@ async function withinLimits(
  * classifier call. Within `triageLimits`, as `issueIsQuestion` is within
  * `answerLimits`: anyone can open an issue.
  */
-export const issueIsWork: Guard = defineGuard("issueIsWork", async ({ facts, catalog, event, workflow, deps }) => {
-  if (catalog.hasMatcher("issueIsQuestion") && (await facts.issueIsQuestion())) return { run: false, reason: "the issue is a question" };
-  return withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits");
-});
+export const issueIsWork: Guard = defineGuard("issueIsWork", ({ facts, catalog, event, workflow, deps }) =>
+  withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits", async () =>
+    catalog.hasMatcher("issueIsQuestion") && (await facts.issueIsQuestion()) ? "the issue is a question" : undefined,
+  ),
+);
 
 /**
  * Any other event anyone can cause on an issue (a reopen → `issue-triage`),
@@ -199,16 +218,15 @@ export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ 
   const isAuthor = !!event.issueAuthor && event.sender === event.issueAuthor;
   const isMaintainer = MAINTAINER_ROLES.has(event.authorAssociation || "");
   const hasNeedsInfo = (event.labels || []).includes("needs-info");
-  let retriage = false;
-  if (hasNeedsInfo && (isAuthor || isMaintainer)) retriage = true;
-  else if (isAuthor) retriage = await facts.addsInfo();
-  if (!retriage) return skip;
-  // A maintainer's answer is not capped; the reporter's is, as an issue is.
-  if (!isMaintainer) {
-    const limited = await withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits");
-    if (!limited.run) return limited;
-  }
-  return { run: true, context: { mode: "retriage", commentBody: event.body } };
+  if (!(hasNeedsInfo && (isAuthor || isMaintainer)) && !isAuthor) return skip;
+  const ok = { run: true as const, context: { mode: "retriage", commentBody: event.body } };
+  // A maintainer's answer is not capped (and asks no model); the reporter's
+  // is, as an issue is, and the limit is checked before the adds-info call.
+  if (hasNeedsInfo && isMaintainer) return ok;
+  const addsInfo = async () => (hasNeedsInfo || (await facts.addsInfo()) ? undefined : skip.reason);
+  if (isMaintainer) return (await addsInfo()) ? skip : ok;
+  const limited = await withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits", addsInfo);
+  return limited.run ? ok : limited;
 });
 
 /**
