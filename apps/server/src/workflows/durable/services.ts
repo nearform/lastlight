@@ -50,7 +50,8 @@ import { dismissUnpostedReviews, reviewGuardBaseline, type ReviewGuardTarget } f
 import { readReviewRecord, reviewRecorder, type ReviewRecordStore } from "../handlers/review-record.js";
 import type { StateDb } from "../../state/db.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import { issueActionEffects, type IssueActionsDeps } from "./lib/issue-actions.js";
+import { agentLabelPolicy, issueActionEffects, type IssueActionsDeps } from "./lib/issue-actions.js";
+import { harnessControlLabels } from "./lib/control-labels.js";
 import { dependencyPrEffects } from "./lib/dependency-merge.js";
 import { issueLabelEffects } from "./lib/issue-label.js";
 import { isManagedRepo } from "../../managed-repos.js";
@@ -201,7 +202,7 @@ export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand"
 }
 
 /** {@link issueActionEffects} and {@link issueLabelEffects} on the run config's GitHub client. */
-function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionStore; log?: LoggerPort }): Record<string, AppEffect> {
+function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionStore; log?: LoggerPort }, workflowName: string): Record<string, AppEffect> {
   const log = deps.log ?? noopLogger;
   // Built on first use: a run that never writes to GitHub never builds one.
   let client: GitHubClient | undefined;
@@ -241,6 +242,7 @@ function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionS
       runStartedAt: async (id) => (deps.store ? ((await deps.store.runs.getRun(id))?.startedAt ?? undefined) : undefined),
       // A mocked GitHub (an eval) has no managed list to consult and no real repo to protect.
       isManagedRepo: deps.config.githubApiBaseUrl ? () => true : isManagedRepo,
+      labelPolicy: agentLabelPolicy(workflowName, harnessControlLabels()),
     }),
   };
 }
@@ -486,7 +488,7 @@ export function createWorkflowServices(
       // The harness's writes for read-only turns (labels, close, a comment, a
       // spec). Boot lays its own over these with the transport's client; this
       // copy is what an eval run (a mocked GitHub) gets.
-      ...harnessIssueEffects(deps),
+      ...harnessIssueEffects(deps, def.name),
     },
     ...(prompts ? { prompts } : {}),
     ...(scripts ? { scripts } : {}),

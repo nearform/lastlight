@@ -46,7 +46,8 @@ import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 import { jiraEffects } from "./lib/jira.js";
 import { issueLabelEffects } from "./lib/issue-label.js";
-import { issueActionEffects } from "./lib/issue-actions.js";
+import { agentLabelPolicy, issueActionEffects } from "./lib/issue-actions.js";
+import { harnessControlLabels } from "./lib/control-labels.js";
 import { dependencyPrEffects } from "./lib/dependency-merge.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
@@ -218,6 +219,7 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
             botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,
             runStartedAt: async (id) => (await db.runs.getRun(id))?.startedAt ?? undefined,
             isManagedRepo,
+            labelPolicy: agentLabelPolicy(def.name, harnessControlLabels()),
           }),
           ...dependencyPrEffects({
             github: deps.transport.github,

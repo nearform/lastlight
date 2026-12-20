@@ -39,7 +39,9 @@ export interface IssueActions {
   state?: { state: "closed"; reason: "completed" | "not_planned" } | { state: "open" };
 }
 
-export type IssueActionsResult = { ok: true; applied: string[] } | { ok: false; error: string; applied: string[] };
+export type IssueActionsResult =
+  | { ok: true; applied: string[]; refused?: string[] }
+  | { ok: false; error: string; applied: string[]; refused?: string[] };
 export type PublishSpecResult = { ok: true; url: string } | { ok: false; error: string };
 
 const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,49}$/;
@@ -65,6 +67,48 @@ export const CANONICAL_LABEL_COLORS: Readonly<Record<string, string>> = {
 };
 
 const empty = (): IssueActions => ({ addLabels: [], removeLabels: [] });
+
+/**
+ * The labels the harness itself READS — a stage's entry label (it dispatches
+ * that stage's workflow), its running label (the issue's own lock), the hold
+ * label, the review-request label. A model turn's `issue-actions` block never
+ * adds or removes one: issue text can steer the turn, and a label it chose
+ * would then choose a workflow, lift a hold or start spend. Compared
+ * case-insensitively (GitHub's label names are).
+ */
+export interface ControlLabels {
+  /** Every autonomy stage's `enter` label. */
+  stageEnter: readonly string[];
+  /** Every other label the harness reads (stage `running` labels, the hold label, `review.requestLabel`). */
+  other: readonly string[];
+}
+
+/** Which labels a workflow's turn may add and remove through {@link ISSUE_ACTIONS_EFFECT}. */
+export interface AgentLabelPolicy {
+  mayChange(label: string, direction: "add" | "remove"): boolean;
+}
+
+/**
+ * The label policy of one workflow's turns: anything {@link LABEL_RE} admits
+ * except a control label. The one exception is `issue-triage`, whose
+ * documented job is to mark an issue ready for the agent: it may add or
+ * remove a stage entry label that is also one of the canonical triage labels
+ * ({@link CANONICAL_LABEL_COLORS}, i.e. `ready-for-agent`), and no other.
+ */
+export function agentLabelPolicy(workflowName: string, control: ControlLabels): AgentLabelPolicy {
+  const lower = (l: string) => l.toLowerCase();
+  const stageEnter = new Set(control.stageEnter.map(lower));
+  const other = new Set(control.other.map(lower));
+  const canonical = new Set(Object.keys(CANONICAL_LABEL_COLORS).map(lower));
+  return {
+    mayChange(label) {
+      const l = lower(label);
+      if (other.has(l)) return false;
+      if (!stageEnter.has(l)) return true;
+      return workflowName === "issue-triage" && canonical.has(l);
+    },
+  };
+}
 
 /**
  * Split a turn's final message into its text and the LAST `issue-actions`
@@ -127,6 +171,8 @@ export interface IssueActionsDeps {
   runStartedAt: (runId: string) => Promise<string | undefined>;
   /** Whether the harness may act on `owner/repo` (the managed list). */
   isManagedRepo: (repo: string) => boolean;
+  /** Which labels this run's turns may add and remove ({@link agentLabelPolicy}); a refused label is left alone and reported. */
+  labelPolicy: AgentLabelPolicy;
 }
 
 export interface RunIssue {
@@ -186,7 +232,18 @@ async function applyActions(deps: IssueActionsDeps, runId: string, vars: Record<
   if (!deps.isManagedRepo(`${t.owner}/${t.repo}`)) return { ok: false, error: "repository is not managed", applied };
   const github = deps.github;
   if (!github) return { ok: false, error: "no GitHub client", applied };
-  const { actions, comment } = readActions(args);
+  const { actions: asked, comment } = readActions(args);
+  const refused = [
+    ...asked.addLabels.filter((l) => !deps.labelPolicy.mayChange(l, "add")).map((l) => `+${l}`),
+    ...asked.removeLabels.filter((l) => !deps.labelPolicy.mayChange(l, "remove")).map((l) => `-${l}`),
+  ];
+  const actions: IssueActions = {
+    ...asked,
+    addLabels: asked.addLabels.filter((l) => deps.labelPolicy.mayChange(l, "add")),
+    removeLabels: asked.removeLabels.filter((l) => deps.labelPolicy.mayChange(l, "remove")),
+  };
+  if (refused.length) deps.log.warn("Refused labels a turn asked for that the harness reads", { runId, refused });
+  const withRefused = refused.length ? { refused } : {};
   try {
     for (const label of actions.addLabels) {
       const color = CANONICAL_LABEL_COLORS[label];
@@ -210,9 +267,9 @@ async function applyActions(deps: IssueActionsDeps, runId: string, vars: Record<
       await github.setIssueState(t.owner, t.repo, t.issueNumber, actions.state.state, actions.state.state === "closed" ? actions.state.reason : undefined);
       applied.push(actions.state.state === "closed" ? `close:${actions.state.reason}` : "reopen");
     }
-    return { ok: true, applied };
+    return { ok: true, applied, ...withRefused };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err), applied };
+    return { ok: false, error: err instanceof Error ? err.message : String(err), applied, ...withRefused };
   }
 }
 

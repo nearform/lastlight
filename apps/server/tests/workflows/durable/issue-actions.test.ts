@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { Json } from "lastlight-workflow-engine/durable";
 import {
+  agentLabelPolicy,
   ISSUE_ACTIONS_EFFECT,
   PUBLISH_SPEC_EFFECT,
   issueActionEffects,
@@ -69,8 +70,13 @@ function fakeGitHub(prior: { comments?: Array<{ user: string; body: string; crea
 }
 
 const START = "2026-12-19T10:00:00.000Z";
-const effects = (github: never, managed = (r: string) => r === "acme/widgets" || r === "acme/ideas") =>
-  issueActionEffects({ github, log: noopLog, botLogin: "last-light[bot]", runStartedAt: async () => START, isManagedRepo: managed });
+const CONTROL = { stageEnter: ["ready-for-agent", "agent-deploy"], other: ["agent-building", "lastlight-ignore", "review-please"] };
+const effects = (
+  github: never,
+  managed = (r: string) => r === "acme/widgets" || r === "acme/ideas",
+  labelPolicy = agentLabelPolicy("issue-comment", CONTROL),
+) =>
+  issueActionEffects({ github, log: noopLog, botLogin: "last-light[bot]", runStartedAt: async () => START, isManagedRepo: managed, labelPolicy });
 const run = (effect: (typeof effects extends (...a: never[]) => infer R ? R : never)[string], vars: Record<string, Json>, args: Json) =>
   effect({ runId: "r1", input: { vars } as never, step: "apply", args, signal: new AbortController().signal });
 
@@ -99,6 +105,23 @@ describe("ISSUE_ACTIONS_EFFECT", () => {
       expect(await run(effects(fx.github)[ISSUE_ACTIONS_EFFECT]!, vars, { addLabels: ["bug"] })).toMatchObject({ ok: false });
       expect(fx.calls).toEqual([]);
     }
+  });
+
+  it("never adds or removes a label the harness reads (stage entry, running, hold, review request) for a turn", async () => {
+    const fx = fakeGitHub();
+    const args = { addLabels: ["bug", "ready-for-agent", "agent-deploy", "Lastlight-Ignore"], removeLabels: ["needs-triage", "lastlight-ignore", "agent-building", "review-please"] } as Json;
+    const result = await run(effects(fx.github)[ISSUE_ACTIONS_EFFECT]!, VARS, args);
+    expect(result).toMatchObject({ ok: true, refused: ["+ready-for-agent", "+agent-deploy", "+Lastlight-Ignore", "-lastlight-ignore", "-agent-building", "-review-please"] });
+    expect(fx.calls.filter((c) => c[0] === "addLabels")).toEqual([["addLabels", "acme", "widgets", 7, ["bug"]]]);
+    expect(fx.calls.filter((c) => c[0] === "removeLabel")).toEqual([["removeLabel", "acme", "widgets", 7, "needs-triage"]]);
+  });
+
+  it("lets issue-triage move an issue into or out of a stage only through a canonical triage label", async () => {
+    const fx = fakeGitHub();
+    const triage = effects(fx.github, undefined, agentLabelPolicy("issue-triage", CONTROL));
+    const result = await run(triage[ISSUE_ACTIONS_EFFECT]!, VARS, { addLabels: ["ready-for-agent", "agent-deploy"], removeLabels: ["lastlight-ignore"] } as Json);
+    expect(result).toMatchObject({ ok: true, refused: ["+agent-deploy", "-lastlight-ignore"] });
+    expect(fx.calls.filter((c) => c[0] === "addLabels")).toEqual([["addLabels", "acme", "widgets", 7, ["ready-for-agent"]]]);
   });
 
   it("does not post a comment the bot already posted since the run started (a retried effect)", async () => {
@@ -138,5 +161,25 @@ describe("PUBLISH_SPEC_EFFECT", () => {
   it("titles a spec from its first heading", () => {
     expect(specTitle("intro\n## The Plan\n# Later")).toBe("The Plan");
     expect(specTitle("no heading")).toBe("Spec");
+  });
+});
+
+describe("harnessControlLabels", () => {
+  it("names every stage's entry and running label, the hold label and the review-request label", async () => {
+    const { setRuntimeConfig, resetRuntimeConfigForTests } = await import("#src/config/config.js");
+    const { harnessControlLabels } = await import("#src/workflows/durable/lib/control-labels.js");
+    try {
+      setRuntimeConfig({
+        autonomy: { repos: [], stages: { build: { enter: "ready-for-agent", running: "agent-building" }, deploy: { enter: "agent-deploy", running: "agent-deploying" } } },
+        holdLabel: "hands-off",
+        review: { requestLabel: "review-please" },
+      } as never);
+      expect(harnessControlLabels()).toEqual({
+        stageEnter: ["ready-for-agent", "agent-deploy"],
+        other: ["agent-building", "agent-deploying", "hands-off", "review-please"],
+      });
+    } finally {
+      resetRuntimeConfigForTests();
+    }
   });
 });
