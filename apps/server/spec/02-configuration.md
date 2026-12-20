@@ -811,6 +811,26 @@ environment — so both are refused at boot rather than left to run inside the
 sandbox. So are control characters and anything above U+00FF, which `fetch`
 would reject on every request.
 
+**A conversation id on every call (`sessionHeader`).** Some gateways key
+prompt caching, or admission, on a per-conversation id; Command Code's Provider
+API refuses chat calls without `CommandCode-Session-Id` from 2026-12-23
+(`session_id_required`). A custom provider can name the header:
+
+```yaml
+providers:
+  commandcode:
+    baseUrl: https://api.commandcode.ai/provider/v1
+    sessionHeader: CommandCode-Session-Id
+```
+
+Each agent run then sends one fresh `lastlight-<uuid>` under that header on all
+of its model calls (it travels with the run's `headers`, so the model gateway
+forwards it and any agentic-pi that supports `headers` sends it). The cheap
+in-process helpers send a new id per call, since each is a one-turn
+conversation. Custom providers only, like `headers`; the same name may not also
+appear in `headers`, where a fixed value would put every run in one
+conversation.
+
 **Keeping the key out of the sandbox (`sandboxGateway`, docker backend).** By
 default an agent turn in a container sandbox holds its own model's provider key
 (only that one, and never in the container's env — see

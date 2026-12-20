@@ -16,6 +16,7 @@
  * built-in registry, which is exactly the pre-#373 behaviour.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   BUILTIN_PROVIDER_REGISTRY,
   resolveProviderRegistry,
@@ -91,14 +92,18 @@ export function providerEndpointOverrides(): Record<string, WireEndpoint> | unde
   const { endpoints } = current;
   if (endpoints.length === 0) return undefined;
   const out: Record<string, WireEndpoint> = {};
+  // One id per call: each caller prepares one run, and every model call in that
+  // run shares it, so the gateway can reuse the run's prompt cache.
+  const sessionId = `lastlight-${randomUUID()}`;
   for (const e of endpoints) {
+    const headers = e.sessionHeader ? { ...e.headers, [e.sessionHeader]: sessionId } : e.headers;
     out[e.prefix] = {
       baseUrl: e.baseUrl,
       api: e.api,
       ...(e.envKeyOverridden ? { apiKeyEnv: e.envKey } : {}),
       ...(e.contextWindow ? { contextWindow: e.contextWindow } : {}),
       ...(e.maxTokens ? { maxTokens: e.maxTokens } : {}),
-      ...(e.headers ? { headers: { ...e.headers } } : {}),
+      ...(headers ? { headers: { ...headers } } : {}),
     };
   }
   return out;
