@@ -2407,10 +2407,13 @@ export class GitHubClient {
       // and "the diff did not change" would then be a claim about the files we
       // could read rather than about the diff.
       if (typeof f.patch !== "string") return null;
-      hash.update(f.filename);
-      hash.update("\0");
-      hash.update(f.patch);
-      hash.update("\0");
+      // Status, previous path and result blob sha go in beside the path and
+      // patch: a rename of a different base file to the same path can carry an
+      // identical patch, and must not read as the same diff.
+      for (const part of [f.filename, f.status ?? "", f.previous_filename ?? "", f.sha ?? "", f.patch]) {
+        hash.update(part);
+        hash.update("\0");
+      }
     }
     return hash.digest("hex");
   }

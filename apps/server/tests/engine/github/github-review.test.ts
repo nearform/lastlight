@@ -137,6 +137,23 @@ describe("GitHubClient.getPrDiffFingerprint", () => {
     expect(a).not.toBe(b);
   });
 
+  it("hashes each file's status, previous path and result blob sha, not only its path and patch", async () => {
+    // A rename can carry the same path and the same patch as another change:
+    // a different base file moved to that path, or a modify read as an add.
+    // Each of those fields alone must move the fingerprint.
+    const base = { filename: "a.ts", patch: "p", status: "renamed", previous_filename: "old.ts", sha: "1".repeat(40) };
+    const variants = [
+      base,
+      { ...base, previous_filename: "other.ts" },
+      { ...base, status: "modified", previous_filename: undefined },
+      { ...base, sha: "2".repeat(40) },
+    ];
+    const prints = await Promise.all(
+      variants.map((f) => clientWith(compareOctokit([f]).octokit).getPrDiffFingerprint("o", "r", "main", "h")),
+    );
+    expect(new Set(prints).size).toBe(variants.length);
+  });
+
   it("returns null when GitHub truncated the file list at 300", async () => {
     const files = Array.from({ length: 300 }, (_, i) => file(`f${i}.ts`, "p"));
     expect(

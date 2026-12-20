@@ -1148,7 +1148,8 @@ Two consequences worth stating outright:
   line the author wrote. So the resolver asks the other question directly:
   **is the PR's own three-dot diff `base...head` byte-identical to the one we
   reviewed?** `GitHubClient.getPrDiffFingerprint` hashes the ordered
-  filename + patch list from the same compare endpoint, at both head SHAs, and
+  list of each file's path, status, previous path, result blob sha and patch
+  from the same compare endpoint, at both head SHAs, and
   `PrState.prDiffUnchangedSinceLastReview` is `true` only when the two agree.
   That covers a clean merge from the base, a rebase that preserves the tree and
   an empty force-push, and it correctly *fails* when the base touched a file the
