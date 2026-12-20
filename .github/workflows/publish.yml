@@ -276,7 +276,7 @@ jobs:
   # build — it downloads the tarballs `npm-pack` made and hands each to
   # `npm publish`.
   npm:
-    needs: [npm-pack]
+    needs: [resolve, npm-pack]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     # The deployment environment gates the publish: its deployment-branch/tag

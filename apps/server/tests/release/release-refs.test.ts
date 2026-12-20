@@ -24,6 +24,8 @@ interface Step {
 }
 interface Job {
   uses?: string;
+  environment?: string;
+  permissions?: Record<string, string>;
   with?: Record<string, unknown>;
   needs?: string | string[];
   steps?: Step[];
@@ -84,9 +86,10 @@ describe("publish.yml", () => {
     for (const { job, ref } of refs) expect(ref, job).toBe(RESOLVED);
     const jobs = load("publish.yml").jobs;
     expect(jobs.checks.with?.ref).toBe(RESOLVED);
-    for (const name of ["checks", "images", "npm"]) {
+    for (const name of ["checks", "images", "npm-pack", "npm"]) {
       expect([jobs[name].needs].flat(), name).toContain("resolve");
     }
+    expect(refs.map((r) => r.job)).toContain("npm-pack");
   });
 
   const script = () => stepRun("publish.yml", "resolve", "ref");
@@ -120,6 +123,7 @@ describe("publish.yml", () => {
 });
 
 describe.each([
+  ["agentic-pi-npm.yml", "pack", "agentic-pi-v1.2.3"],
   ["agentic-pi-npm.yml", "npm", "agentic-pi-v1.2.3"],
   ["agentic-pi-image.yml", "build", "image-v1.2.3"],
   ["agentic-pi-image.yml", "release", "image-v1.2.3"],
@@ -134,5 +138,48 @@ describe.each([
     for (const bad of ["main", "v1.2.3", `${good}\ntag=main`, `x${good}`]) {
       expect(runStep(script, { TAG: bad }).code, bad).not.toBe(0);
     }
+  });
+});
+
+/**
+ * Only the publish job holds the npm OIDC credential, and it runs no workspace
+ * or dependency code: the build and pack happen in a job without it, installed
+ * with lifecycle scripts off, and hand over the tarballs as an artifact.
+ */
+describe.each([
+  ["publish.yml", "npm-pack", "npm"],
+  ["agentic-pi-npm.yml", "pack", "npm"],
+])("%s npm publish split", (file, packJob, publishJob) => {
+  const jobs = () => load(file).jobs;
+
+  it("gives id-token: write and the npm-release environment to the publish job alone", () => {
+    for (const [name, job] of Object.entries(jobs())) {
+      const isPublish = name === publishJob;
+      expect(job.permissions?.["id-token"] === "write", name).toBe(isPublish);
+      expect(job.environment === "npm-release", name).toBe(isPublish);
+    }
+    expect(jobs()[packJob].permissions).toEqual({ contents: "read" });
+  });
+
+  it("publish job checks nothing out, installs nothing and needs the pack job", () => {
+    const job = jobs()[publishJob];
+    expect([job.needs].flat()).toContain(packJob);
+    for (const step of job.steps ?? []) {
+      expect(step.uses ?? "", step.name).not.toMatch(/^actions\/checkout@|^pnpm\/action-setup@/);
+      expect(step.run ?? "", step.name).not.toMatch(/pnpm (install|run|turbo|--filter)/);
+    }
+    expect((job.steps ?? []).some((s) => s.uses?.startsWith("actions/download-artifact@"))).toBe(true);
+    expect((job.steps ?? []).some((s) => /npm publish "\$tgz" --access public --provenance/.test(s.run ?? ""))).toBe(true);
+  });
+
+  it("pack job keeps no checkout credentials and installs with --ignore-scripts", () => {
+    const steps = jobs()[packJob].steps ?? [];
+    const checkout = steps.filter((s) => s.uses?.startsWith("actions/checkout@"));
+    expect(checkout.length).toBe(1);
+    expect(checkout[0].with?.["persist-credentials"]).toBe(false);
+    const installs = steps.filter((s) => /pnpm install/.test(s.run ?? ""));
+    expect(installs.length).toBeGreaterThan(0);
+    for (const s of installs) expect(s.run).toMatch(/--frozen-lockfile --ignore-scripts/);
+    expect(steps.some((s) => s.uses?.startsWith("actions/upload-artifact@"))).toBe(true);
   });
 });
