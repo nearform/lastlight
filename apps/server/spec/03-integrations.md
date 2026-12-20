@@ -780,8 +780,13 @@ strands the old tokens rather than sending them to the new server. When the
 those three is a third key part (`"<name>|<url>|<hash>"`, `mcpOAuthFingerprint`),
 so changing any of them — narrowing the scope, say — leaves the server signed
 out: the next turn gets no token and a new login goes through the browser
-rather than refreshing the old grant. Logout deletes every entry of the server
-at its URL, whatever block it was made under. Each entry is
+rather than refreshing the old grant. That holds for a run dispatched before
+the change too: the provider answers only for the live URL and block, and the
+turn leaves out a server whose frozen block's hash differs from the live one.
+When the config loads (`McpOAuthService` construction, `pruneStaleGrants`) every
+entry of a configured OAuth server under another URL or block is deleted.
+Logout deletes every entry of the server at its URL, whatever block it was
+made under. Each entry is
 pi-mcp's `McpOAuthState` (client information, tokens, `tokensExpireAt`,
 discovery).
 

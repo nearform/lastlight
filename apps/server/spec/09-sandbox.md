@@ -837,9 +837,10 @@ agent turn through `piTurnFor` / `piDelivery` in the orchestrator
    and `registerSecret`ed; one holding a newline, CR or NUL (which docker
    `exec -e` / smol `--secret-env` refuse — every turn would fail) is withheld
    and every server naming it is left out, recorded like a dropped OAuth server;
-2. each OAuth server still configured in the live config at the frozen url
-   (else it is left out and recorded) gets a current access token, asked for
-   with the url and `oauth` block frozen at dispatch, from the installed
+2. each OAuth server still configured in the live config at the frozen url,
+   with the same `scope` / `clientId` / `authServerMetadataUrl` as the frozen
+   `oauth` block (else it is left out and recorded), gets a current access
+   token, asked for with the url and `oauth` block frozen at dispatch, from the installed
    `McpTokenProvider` (`setMcpTokenProvider`, `src/engine/mcp-token-provider.ts`),
    asked to keep it valid for the turn's timeout plus 300 s, delivered as
    `LASTLIGHT_MCP_TOKEN_<NAME>`. No provider, no token or a throw ⇒ the server

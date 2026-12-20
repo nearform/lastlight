@@ -205,10 +205,10 @@ describe("the frozen pi config reaches the agent turn", () => {
     expect(result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", error: expect.stringMatching(/access token holds a newline/) });
   });
 
-  it("signs in with the url + oauth block frozen at dispatch, not the live one", async () => {
+  it("signs in with the oauth block frozen at dispatch while its grant-shaping settings are unchanged", async () => {
     const frozen = frozenPiConfigFor(getPiConfig(), "pr-review");
-    // The operator edits the client settings while the run is parked.
-    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace("oauth: { scope: read }", "oauth: { scope: admin }"));
+    // The operator relabels the client while the run is parked (not part of the grant).
+    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace("oauth: { scope: read }", "oauth: { scope: read, clientName: relabelled }"));
     resetRuntimeConfigForTests();
     loadConfig();
     const calls: Parameters<McpTokenProvider>[] = [];
@@ -218,6 +218,24 @@ describe("the frozen pi config reaches the agent turn", () => {
     });
     await turn("docker", { frozen });
     expect(calls[0]![1]).toEqual({ url: "https://mcp.sentry.dev/mcp", oauth: { scope: "read" } });
+  });
+
+  it("drops an OAuth server whose live scope, client or metadata URL differs from the block frozen at dispatch", async () => {
+    const frozen = frozenPiConfigFor(getPiConfig(), "pr-review");
+    // The operator narrows the scope while the run is parked: the old grant is withdrawn.
+    writeFileSync(join(overlay, "config.yaml"), CONFIG.replace("oauth: { scope: read }", "oauth: { scope: narrow }"));
+    resetRuntimeConfigForTests();
+    loadConfig();
+    const calls: unknown[] = [];
+    setMcpTokenProvider(async (...args) => {
+      calls.push(args);
+      return TOKEN;
+    });
+    const { opts, result } = await turn("docker", { frozen });
+    expect(calls).toEqual([]);
+    expect(Object.keys(JSON.parse(opts.sandboxEnv.AGENTIC_PI_PI_CONFIG!).mcpServers)).toEqual(["docs"]);
+    expect(opts.piSecrets).not.toHaveProperty("LASTLIGHT_MCP_TOKEN_SENTRY");
+    expect(result.extensions?.mcp?.servers?.[0]).toMatchObject({ name: "sentry", state: "skipped" });
   });
 
   it("drops an OAuth server the live config no longer has at that url", async () => {

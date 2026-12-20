@@ -186,6 +186,24 @@ export class McpOAuthService {
     this.env = opts.env ?? process.env;
     this.now = opts.now ?? Date.now;
     this.pendingTtlMs = opts.pendingTtlMs ?? PENDING_TTL_MS;
+    this.pruneStaleGrants();
+  }
+
+  /**
+   * Delete each OAuth server's grants made under another URL or oauth block
+   * than the configured one (run when the config loads). A server no longer
+   * configured keeps its entry: logout or re-adding it decides.
+   */
+  pruneStaleGrants(): void {
+    for (const [name, s] of Object.entries(this.opts.servers())) {
+      if (!s.url || !s.oauth) continue;
+      try {
+        const removed = this.store.pruneServer(name, mcpAuthKey(name, s.url, mcpOAuthFingerprint(s.oauth)));
+        if (removed > 0) log.info("removed MCP grants made under an older server configuration", { server: name, removed });
+      } catch (err) {
+        log.warn("could not remove stale MCP grants", { server: name, err });
+      }
+    }
   }
 
   /** Whether any enabled server uses OAuth (the token provider is installed only then). */
@@ -244,6 +262,10 @@ export class McpOAuthService {
         : s!.tokensExpireAt - this.now() > requiredValidityMs(s!, opts.minValiditySeconds));
 
     const fp = mcpOAuthFingerprint(cfg.oauth);
+    // Only the live block's grant: a caller holding an older url or block (a
+    // run frozen before the operator changed it) gets no token and no refresh.
+    const live = this.opts.servers()[name];
+    if (!live || live.enabled === false || live.url !== cfg.url || mcpOAuthFingerprint(live.oauth) !== fp) return undefined;
     let state = this.store.get(name, cfg.url, fp);
     if (!state?.tokens?.access_token) return undefined;
     if (!fresh(state)) {

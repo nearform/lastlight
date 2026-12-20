@@ -94,6 +94,21 @@ export class McpAuthStore {
     return true;
   }
 
+  /**
+   * Remove every entry of `name` other than the one under `keep` (its current
+   * URL and oauth fingerprint): a grant made under an older URL or oauth block
+   * still holds a refresh token, and the change withdrew it. Returns how many
+   * were removed.
+   */
+  pruneServer(name: string, keep: string): number {
+    const map = this.load();
+    const keys = Object.keys(map).filter((k) => k !== keep && (k === name || k.startsWith(`${name}|`)));
+    if (keys.length === 0) return 0;
+    for (const k of keys) delete map[k];
+    this.write(map);
+    return keys.length;
+  }
+
   private write(map: McpAuthMap): void {
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;

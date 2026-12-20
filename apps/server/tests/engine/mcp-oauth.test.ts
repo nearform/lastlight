@@ -445,6 +445,23 @@ describe("McpOAuthService — sign-in", () => {
     expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toEqual([]);
   });
 
+  it("a grant made under an older oauth block is neither used nor refreshed, and is deleted when the config loads", async () => {
+    servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
+    const svc = service();
+    await signIn(svc);
+    const map = JSON.parse(readFileSync(storePath(), "utf8"));
+    for (const entry of Object.values(map) as McpOAuthState[]) entry.tokensExpireAt = Date.now() - 1000;
+    writeFileSync(storePath(), JSON.stringify(map));
+    servers.tracker = { url: fake.url, oauth: { scope: "read" } };
+    // A caller still holding the old block (a run frozen before the change) gets nothing, and no refresh runs.
+    expect(await svc.accessToken("tracker", { url: fake.url, oauth: { scope: "read write" } }, { minValiditySeconds: 60 })).toBeUndefined();
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toHaveLength(1);
+    // The next config load (a new service over the live block) deletes the stale grant.
+    service();
+    expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toEqual([]);
+  });
+
   it("a sign-in started under another oauth block cannot complete", async () => {
     servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
     const svc = service();

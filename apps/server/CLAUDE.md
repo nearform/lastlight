@@ -1672,7 +1672,9 @@ pi agent config (`pi:`, operator-only):
   request's origin. A loopback server URL (`localhost` / `127.0.0.1` /
   `[::1]`) is accepted on gondolin/none only and joins no egress allowlist.
   A turn signs in with the url + `oauth` block frozen at dispatch, and drops a
-  server the live config no longer has at that url. The signed-in account is
+  server the live config no longer has at that url or whose `scope` /
+  `clientId` / `authServerMetadataUrl` changed since; grants made under an older
+  url or block are deleted when the config loads. The signed-in account is
   the identity every run using the server acts as: use a service account.
   Contract: `spec/03-integrations.md` → "MCP OAuth".
 
