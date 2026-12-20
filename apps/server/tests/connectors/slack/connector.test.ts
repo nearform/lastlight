@@ -390,6 +390,22 @@ describe("SlackConnector webhook receiver", () => {
     expect(actions[0].workflowRunId).toBe("run-xyz");
   });
 
+  it("escapes the clicker's name in the rewritten approval message", async () => {
+    const updates: any[] = [];
+    (conn as any).web.users.info = async () => ({ user: { real_name: "<!channel> <@U9>", team_id: "T1" } });
+    (conn as any).web.chat.update = async (p: any) => { updates.push(p); };
+    conn.onApprovalAction(async () => {});
+    await postInteraction(approvePayload({ trigger_id: "t-esc" }));
+    await settle();
+    expect(updates).toHaveLength(1);
+    const context = updates[0].blocks.at(-1).elements[0].text as string;
+    for (const text of [updates[0].text as string, context]) {
+      expect(text).not.toContain("<!channel>");
+      expect(text).not.toContain("<@U9>");
+      expect(text).toContain("&lt;!channel&gt;");
+    }
+  });
+
   it("routes a reject click with the rejected decision", async () => {
     const actions: any[] = [];
     conn.onApprovalAction(async (a) => { actions.push(a); });

@@ -592,7 +592,7 @@ function cloneFresh(
   try {
     hostGit(
       cloneCwd,
-      [...authArgs, "clone", "--branch", pre.branch, "--depth", depth, ...shallowArgs, url, repoDir],
+      [...authArgs, "clone", "--branch", pre.branch, "--depth", depth, ...shallowArgs, "--", url, repoDir],
       { timeout: 120_000 },
     );
     normalizeOrigin(repoDir, pre);
@@ -670,8 +670,8 @@ function cloneFromFetchRef(
   scrub: (s: unknown) => string,
 ): void {
   try {
-    hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir], { timeout: 120_000 });
-    hostGit(repoDir, [...authArgs, "fetch", "--depth", depth, url, pre.headFetchRef!], { timeout: 120_000 });
+    hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, "--", url, repoDir], { timeout: 120_000 });
+    hostGit(repoDir, [...authArgs, "fetch", "--depth", depth, "--", url, pre.headFetchRef!], { timeout: 120_000 });
     hostGit(repoDir, ["checkout", "-B", pre.branch, "FETCH_HEAD"], { timeout: 30_000 });
     normalizeOrigin(repoDir, pre);
     ensureBaseAvailable(repoDir, pre, authArgs, url, scrub);
@@ -723,7 +723,7 @@ function cloneDefaultAndCreateBranch(
   scrub: (s: unknown) => string,
 ): void {
   try {
-    hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, url, repoDir], { timeout: 120_000 });
+    hostGit(cloneCwd, [...authArgs, "clone", "--depth", depth, ...shallowArgs, "--", url, repoDir], { timeout: 120_000 });
     hostGit(repoDir, ["checkout", "-B", pre.branch], { timeout: 30_000 });
     normalizeOrigin(repoDir, pre);
     writeRunMarker(harnessDir, pre.runId);
@@ -793,8 +793,8 @@ function ensureBaseAvailable(
   // Always with an EXPLICIT `--depth`: a bare fetch into a shallow repository
   // has awkward depth semantics and can deepen much further than intended.
   const fetchBoth = (depthArgs: string[]): void => {
-    try { run([...authArgs, "fetch", ...depthArgs, url, dest]); } catch { /* best-effort */ }
-    try { run([...authArgs, "fetch", ...depthArgs, url, pre.headFetchRef ?? pre.branch]); } catch { /* best-effort */ }
+    try { run([...authArgs, "fetch", ...depthArgs, "--", url, dest]); } catch { /* best-effort */ }
+    try { run([...authArgs, "fetch", ...depthArgs, "--", url, pre.headFetchRef ?? pre.branch]); } catch { /* best-effort */ }
   };
   // Put the base into `remote.origin.fetch`, so the ref we materialize below is
   // also REFRESHABLE by a plain `git fetch origin <base>` — the fix prompt's own
@@ -817,7 +817,7 @@ function ensureBaseAvailable(
     }
   };
   if (!configuredRefspecs().includes(dest)) {
-    try { run(["remote", "set-branches", "--add", "origin", base], 15_000); } catch { /* best-effort */ }
+    try { run(["remote", "set-branches", "--add", "--", "origin", base], 15_000); } catch { /* best-effort */ }
   }
   try {
     fetchBoth(["--depth", "50"]);
@@ -891,10 +891,12 @@ function refreshExistingClone(
   const depth = pre.shallow ? ["--depth", "1"] : ["--depth", "50"];
   const start = Date.now();
   try {
+    // Every host fetch and clone here ends its options with `--`, so a branch
+    // or ref name is only ever a positional.
     // Fetch the branch from the plain URL directly (auth via the one-shot `-c`
     // extraheader) so we don't depend on the stored remote — and never persist
     // any credential into .git/config.
-    hostGit(repoDir, [...authArgs, "fetch", ...depth, url, pre.headFetchRef ?? pre.branch], { timeout: 120_000 });
+    hostGit(repoDir, [...authArgs, "fetch", ...depth, "--", url, pre.headFetchRef ?? pre.branch], { timeout: 120_000 });
     // `-f`: the sanitizer deleted the agent's index, so the checkout builds a
     // fresh one from FETCH_HEAD's tree (files the old head tracked are then
     // untracked, and the clean below removes them).

@@ -554,7 +554,7 @@ describe("prePopulateWorkspace same-run base refresh (stuck-PR recovery)", () =>
     expect(gitVerbs()).toEqual(["read-tree", "config", "remote", "fetch", "fetch", "merge-base"]);
     expect(calledArgs().find((a) => gitVerb(a) === "read-tree")).toEqual(["read-tree", "HEAD"]);
     const setBranches = calledArgs().find((a) => a.includes("set-branches"))!;
-    expect(setBranches).toEqual(["remote", "set-branches", "--add", "origin", "main"]);
+    expect(setBranches).toEqual(["remote", "set-branches", "--add", "--", "origin", "main"]);
     expect(cwdOf((a) => a.includes("set-branches"))).toBe(join(workDir, REPO));
   });
 

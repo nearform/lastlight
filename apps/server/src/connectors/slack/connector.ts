@@ -9,6 +9,7 @@ import type { EventEnvelope } from "../types.js";
 import type { SlackReactionEvent } from "../../engine/feedback/slack.js";
 import { hasMarkdownImage, markdownToSlackBlocks, markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { logger } from "../../logging/logger.js";
+import { slackSafe } from "../../notify/slack-safe.js";
 import { SMALL_WEBHOOK_MAX_BODY_BYTES, webhookBodyLimit, webhookMaxBodyBytes } from "../webhook-ingress.js";
 
 const log = logger("slack");
@@ -610,13 +611,16 @@ export class SlackConnector extends MessagingConnector {
     const original = Array.isArray(payload.message?.blocks) ? payload.message.blocks : [];
     // Drop the interactive actions block; append a resolution status line.
     const kept = original.filter((b: any) => b?.type !== "actions");
+    // The name is a Slack profile field the clicker controls: escaped like any
+    // other text we did not write.
+    const status = `${verb} by ${slackSafe(sender, { noLinks: true })}`;
     await this.web.chat.update({
       channel,
       ts,
-      text: `${verb} by ${sender}`,
+      text: status,
       blocks: [
         ...kept,
-        { type: "context", elements: [{ type: "mrkdwn", text: `${verb} by ${sender}` }] },
+        { type: "context", elements: [{ type: "mrkdwn", text: status }] },
       ],
     });
   }
