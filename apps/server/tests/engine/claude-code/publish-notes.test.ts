@@ -92,6 +92,35 @@ describe("readNotesDir", () => {
   });
 });
 
+describe("readNotesDir walk bounds", () => {
+  it("stops at the entry cap however many are directories, reading nothing", async () => {
+    const ws = workspace();
+    for (let i = 0; i < 300; i++) mkdirSync(join(ws, ".lastlight", "issue-7", `d${i}`));
+    const r = await readNotesDir(ws);
+    expect(r.files).toEqual([]);
+    expect(r.refused).toEqual([{ path: ".lastlight", reason: "too_many" }]);
+  });
+
+  it("stops at the depth cap", async () => {
+    const ws = workspace();
+    mkdirSync(join(ws, ".lastlight", ...Array.from({ length: 40 }, (_, i) => `l${i}`)), { recursive: true });
+    const r = await readNotesDir(ws);
+    expect(r.refused).toEqual([{ path: ".lastlight", reason: "too_many" }]);
+  });
+
+  it("keeps a bounded list of refused entries", async () => {
+    const ws = workspace();
+    for (let i = 0; i < 100; i++) symlinkSync("/etc/passwd", join(ws, ".lastlight", "issue-7", `l${i}.md`));
+    const r = await readNotesDir(ws);
+    expect(r.files).toEqual([]);
+    expect(r.refused.length).toBeLessThanOrEqual(21);
+    expect(r.refused.at(-1)).toEqual({ path: ".lastlight", reason: "too_many" });
+    await expect(publishClaudeNotes({
+      gh: fakeGh(), owner: "o", repo: "r", branch: "feature", workspace: ws, message: "m",
+    })).rejects.toSatisfy((e: unknown) => e instanceof NotesRefusedError && e.refused.length <= 21);
+  });
+});
+
 describe("notesRootUnder", () => {
   it("returns the canonical notes dir only when it is exactly workspace/dir", () => {
     const ws = workspace();
