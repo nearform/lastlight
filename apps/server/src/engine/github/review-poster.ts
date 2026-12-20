@@ -1515,6 +1515,11 @@ export function resolveEvent(doc: ReviewFindingsDoc): ReviewEvent {
   const event = doc.event || (findings.length === 0 ? "APPROVE" : "COMMENT");
   if (event === "APPROVE" && worstAxis(doc.verdict) === "fail")
     return "COMMENT";
+  // A must-fix finding is a defect still in the head code, whatever tier it
+  // was filed at: one recorded `internal` because the PR's discussion already
+  // raised it is not posted again, but it is not answered either.
+  if (event === "APPROVE" && findings.some((f) => f?.importance === "must-fix"))
+    return "COMMENT";
   return event;
 }
 

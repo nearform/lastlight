@@ -781,8 +781,8 @@ Four things about it that are decisions, not implementation detail:
   loading off. The file is PARSED as YAML (`yarnrcPluginsReason`), never
   matched line by line, so a flow mapping or a quoted/escaped key cannot hide
   the list; a file this parse might read differently from yarn (legacy
-  header, parse error, duplicate key, anchor/alias/merge key, non-mapping top
-  level) refuses too. The environment also overrides the `.npmrc` keys that run code
+  header, parse error, duplicate key, anchor/alias/merge key, a non-scalar
+  mapping key, non-mapping top level) refuses too. The environment also overrides the `.npmrc` keys that run code
   (`git`, `script-shell`, `node-options`; npm and pnpm rank `npm_config_*`
   above a project `.npmrc`) and sets `COREPACK_ENV_FILE=0` +
   `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0`, because corepack otherwise reads
@@ -1265,9 +1265,12 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   workflow, a Dockerfile, Rust…) skipped as unreadable, binary, minified or
   oversized — decided on content the PR author writes — also lands in
   `uncovered[]` and `degraded[]`, as does any changed file with head lines that
-  ended up in no unit and any file with changed lines dropped over the unit
-  ceiling: `coverage: "full"` means every changed file in git's changed list
-  (lockfiles and unchanged renames aside) has a unit. `sites --finalize` never
+  ended up in no unit, any file with changed lines dropped over the unit
+  ceiling, every deleted file, every lockfile skipped by name, and every
+  change with no hunk (a pure rename, a mode change): `coverage: "full"` means
+  every changed file in git's changed list has a unit. `changedPaths` reads
+  `git diff --name-status -z`, so a non-ASCII path is the raw path, the same
+  key as the patch map. `sites --finalize` never
   APPROVEs while `uncovered[]` is non-empty, `units.json` is missing or
   unreadable, or it is empty without `nothing to survey`
   (`unitsCoverageGap`).
@@ -1572,7 +1575,8 @@ signal: where many independent units pointed is where an investigator looks.
   `existingCode` = that line's text, severity must-fix → Important,
   worth-mentioning → Minor, a `nit` or an `alreadyRaised` item (select saw the
   point in the PR's prior discussion) filed at tier `internal`, category
-  `defect`; every hypothesis row id in `internal[]`, so `reconcile`'s
+  `defect` — an `alreadyRaised` must-fix still holds the APPROVE (raised is
+  not answered); every hypothesis row id in `internal[]`, so `reconcile`'s
   conservation holds. A missing or invalid `selected.json` falls back to one
   item per pooled finding at the investigator's own importance, so a failed
   `select` still posts.

@@ -153,7 +153,9 @@ const PR_EXCERPT_CONTEXT = 2;
 
 /**
  * Generated files a reviewer never reads line by line — "not findings" by the
- * survey skill's own table. Skipped by NAME, and listed in `skipped[]`.
+ * survey skill's own table. Skipped by NAME, and listed in `skipped[]` and
+ * `uncovered[]`: a lockfile decides what an install fetches, so leaving it
+ * unread is a coverage gap.
  */
 const GENERATED_FILES = new Set([
   "package-lock.json",
@@ -1468,13 +1470,18 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
   const allFunctions = new Map<string, FunctionLike[]>();
   for (const change of changed) {
     const { path } = change;
+    // A deletion and a lockfile have no head line any unit shows, but each
+    // changes what the PR does (a removed CI check, a re-pinned dependency),
+    // so each is a coverage gap: never a reason to approve on nothing seen.
     if (change.status === "deleted") {
       deleted.push(path);
+      uncovered(path, "it was deleted, so no unit shows its removal");
       continue;
     }
     const base = path.split("/").pop() ?? path;
     if (GENERATED_FILES.has(base)) {
       skipped.push({ file: path, reason: "generated lockfile — not a review site" });
+      uncovered(path, "it is a lockfile, whose content the survey does not read");
       continue;
     }
     const text = showFile(repo, headSha, path);
@@ -1503,7 +1510,12 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     const touched = new Set<number>([...diff.changed].filter((l) => l >= 1 && l <= lines.length));
     for (const at of diff.removed.keys()) touched.add(Math.min(Math.max(1, at), Math.max(1, lines.length)));
     if (touched.size === 0) {
-      skipped.push({ file: path, reason: change.status === "renamed" ? "renamed without a content change" : "no textual change" });
+      // A pure rename, a mode change, or a path the patch map does not hold:
+      // what changed is where the file sits or whether it runs, and no unit
+      // shows that.
+      const why = change.status === "renamed" ? "renamed without a content change" : "no textual change";
+      skipped.push({ file: path, reason: why });
+      uncovered(path, `${why}, so no unit shows what changed`);
       continue;
     }
     const fns = functionLikes(path, text);

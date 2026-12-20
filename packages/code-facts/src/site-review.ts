@@ -1109,6 +1109,7 @@ export function finalizeSiteFindings(opts: { dir: string; repo: string }): Final
   let recorded = 0;
   let converged = 0;
   let convergedMustFix = 0;
+  let raisedMustFix = 0;
   let late = 0;
   for (const item of selection.items) {
     const primary = byId.get(item.primary ?? item.findings[0]);
@@ -1159,6 +1160,10 @@ export function finalizeSiteFindings(opts: { dir: string; repo: string }): Final
     if (nit || withheld) recorded++;
     else posted++;
     if (withheld) converged++;
+    // Already raised by someone is not answered: the defect is still in the
+    // head code, so it is filed internal (not re-posted) and still holds the
+    // approval.
+    if (item.alreadyRaised && item.importance === "must-fix") raisedMustFix++;
     if (withheld && item.importance === "must-fix") convergedMustFix++;
     else if (verdict === "late" && !nit) late++;
   }
@@ -1200,7 +1205,9 @@ export function finalizeSiteFindings(opts: { dir: string; repo: string }): Final
       ? null
       : convergedMustFix > 0
         ? `${convergedMustFix} must-fix finding(s) withheld on unchanged code`
-        : unanswered.length
+        : raisedMustFix > 0
+          ? `${raisedMustFix} must-fix finding(s) already raised in the PR's discussion and still open`
+          : unanswered.length
           ? `area(s) not investigated: ${unanswered.map((s) => `${s.siteId} (${s.outcome})`).join(", ")}`
           : coverageGap;
   const event = posted === 0 && approvalHeld === null ? "APPROVE" : "COMMENT";

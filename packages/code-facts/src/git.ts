@@ -200,17 +200,27 @@ const STATUS_MAP: Record<string, ChangeStatus> = {
   C: "renamed",
 };
 
-/** The PR's own changed files: `merge-base(base, head)` → `head`. */
+/**
+ * The PR's own changed files: `merge-base(base, head)` → `head`.
+ *
+ * Read with `-z`, so every path is the raw bytes git stores: without it git
+ * C-quotes a path holding a non-ASCII byte, a tab, a newline or a `"`, and the
+ * quoted spelling names a different file (or none) at head, while the patch
+ * map ({@link unifiedDiff}) keys on the raw path.
+ */
 export function changedPaths(repo: string, base: string, head: string): ChangedPath[] {
-  const raw = git(repo, ["diff", "--name-status", "-M", diffRange(repo, base, head)]);
+  const raw = git(repo, ["-c", "core.quotePath=false", "diff", "--name-status", "-z", "-M", diffRange(repo, base, head)]);
+  const fields = raw.split("\0");
   const out: ChangedPath[] = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    const code = parts[0]?.[0] ?? "";
-    // A rename line is `R100\told\tnew` — the NEW path is the one that exists
-    // at head, and it is the only one a reference query can resolve.
-    const path = parts.length >= 3 ? parts[2] : parts[1];
+  for (let i = 0; i < fields.length; ) {
+    const status = fields[i++] ?? "";
+    if (!status) continue;
+    const code = status[0] ?? "";
+    // A rename or copy record is `R100\0old\0new` — the NEW path is the one
+    // that exists at head, and it is the only one a reference query can resolve.
+    const twoPaths = code === "R" || code === "C";
+    const path = twoPaths ? fields[i + 1] : fields[i];
+    i += twoPaths ? 2 : 1;
     if (!path) continue;
     out.push({ path, status: STATUS_MAP[code] ?? "other" });
   }
@@ -238,6 +248,8 @@ const HUNK_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
  */
 export function diffHunks(repo: string, base: string, head: string): FileHunks[] {
   const raw = git(repo, [
+    "-c",
+    "core.quotePath=false",
     "diff",
     "--no-color",
     "--no-ext-diff",

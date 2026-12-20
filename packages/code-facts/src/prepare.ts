@@ -298,8 +298,8 @@ const MAX_YARNRC_BYTES = 64 * 1024;
  * by line: a flow mapping, a quoted or escaped key, an explicit `? plugins`
  * key all declare plugins to yarn. Anything this parse could read differently
  * from yarn's, or cannot read at all, refuses: the legacy header, a parse
- * error, a duplicate key, an anchor, alias or merge key, a top level that is
- * not a mapping. Only a top-level `plugins` that is an empty list passes.
+ * error, a duplicate key, an anchor, alias or merge key, a mapping key that is
+ * not a scalar, a top level that is not a mapping. Only a top-level `plugins` that is an empty list passes.
  */
 export function yarnrcPluginsReason(text: string): string | null {
   const unknown = (why: string) =>
@@ -315,12 +315,17 @@ export function yarnrcPluginsReason(text: string): string | null {
     Node: (_key, node) => {
       if (node.anchor || isAlias(node)) tricky = true;
       if (isMap(node)) {
-        for (const pair of node.items) if (isScalar(pair.key) && pair.key.value === "<<") tricky = true;
+        // A collection key (`? [plugins]`) is stringified differently by this
+        // parser and by yarn's js-yaml, which reads it as `plugins`: refuse
+        // any key that is not a plain scalar.
+        for (const pair of node.items) {
+          if (!isScalar(pair.key) || pair.key.value === "<<") tricky = true;
+        }
       }
       return tricky ? visit.BREAK : undefined;
     },
   });
-  if (tricky) return unknown("uses anchors, aliases or merge keys");
+  if (tricky) return unknown("uses anchors, aliases, merge keys or a non-scalar key");
   const contents = doc.contents;
   if (contents === null || (isScalar(contents) && contents.value === null)) return null;
   if (!isMap(contents)) return unknown("is not a mapping at the top level");

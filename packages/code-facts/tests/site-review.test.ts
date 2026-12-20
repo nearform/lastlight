@@ -425,6 +425,29 @@ describe("sites --check-select and --finalize", () => {
     expect(s.notes.join("\n")).toMatch(/site-002 \(missing\)/);
   });
 
+  it("never approves over a must-fix the PR's discussion already raised, though it stays internal", () => {
+    const raised = (importance: string) => {
+      const ws = workspace();
+      writeSitePlan(ws.dir);
+      writeFindings(ws.dir, "site-001", [finding("site-001", 12)]);
+      writeFindings(ws.dir, "site-002", [provenNone(ws.dir, "site-002")]);
+      writeSiteMerge(ws.dir, ws.repo);
+      writeFileSync(
+        join(ws.dir, "sites", "selected.json"),
+        JSON.stringify({ items: [{ findings: ["F1"], title: "Inverted guard", importance, alreadyRaised: "a comment on the PR" }] }),
+      );
+      const r = finalizeSiteFindings({ dir: ws.dir, repo: ws.repo });
+      const doc = JSON.parse(readFileSync(join(ws.dir, "findings.json"), "utf8"));
+      return { r, doc };
+    };
+    const mustFix = raised("must-fix");
+    expect(mustFix.doc.findings[0]).toMatchObject({ tier: "internal", importance: "must-fix" });
+    expect(mustFix.r).toMatchObject({ posted: 0, event: "COMMENT" });
+    expect(mustFix.doc.event).toBe("COMMENT");
+    // A worth-mentioning point already raised does not hold the approval.
+    expect(raised("worth-mentioning").r).toMatchObject({ posted: 0, event: "APPROVE" });
+  });
+
   it("never approves over a units coverage gap, or without a units document", () => {
     const answered = (): { repo: string; dir: string } => {
       const ws = workspace();

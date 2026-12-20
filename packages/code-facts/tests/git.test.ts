@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  makeFixture,
   makeGitShapesFixture,
   makeRemotelessFixture,
   type Fixture,
@@ -51,6 +52,24 @@ describe("changedPaths — the status codes a diff can carry", () => {
   it("reports an edited file as `modified`", () => {
     const changed = changedPaths(fixture.dir, fixture.base, fixture.head);
     expect(changed.find((c) => c.path === fixture.pureDeletion)?.status).toBe("modified");
+  });
+});
+
+describe("changedPaths — paths as git stores them", () => {
+  it("returns a non-ASCII path unquoted, beside a file literally named its quoted spelling", () => {
+    const quoted = '"x\\303\\251.ts"';
+    const fixture = makeFixture(
+      "nonascii",
+      { message: "base", files: { "src/xé.ts": "export const a = 1;\n", [`src/${quoted}`]: "export const decoy = 1;\n" } },
+      { message: "head", files: { "src/xé.ts": "export const a = 2;\n", "src/tab\tname.ts": "export const t = 1;\n" } },
+    );
+    try {
+      const changed = changedPaths(fixture.dir, fixture.base, fixture.head);
+      expect(changed.map((c) => c.path).sort()).toEqual(["src/tab\tname.ts", "src/xé.ts"]);
+      expect(changed.find((c) => c.path === "src/xé.ts")?.status).toBe("modified");
+    } finally {
+      fixture.cleanup();
+    }
   });
 });
 

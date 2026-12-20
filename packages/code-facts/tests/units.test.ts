@@ -14,6 +14,7 @@
  * test runs the real `all` → `seed` → `units` → `units-ingest` → `discharge`
  * chain end to end.
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ import { checkProbes, requiresProbe } from "../src/probes.js";
 import { EXIT_DEGRADED, EXIT_OK, EXIT_UNAVAILABLE } from "../src/errors.js";
 import { readHypothesisSet } from "../src/hypotheses.js";
 import { runExtractor } from "../src/run.js";
+import { unitsCoverageGap } from "../src/site-review.js";
 import type { AllDocument } from "../src/schema.js";
 import { seedObligations, type Obligation } from "../src/seed.js";
 import { deriveVerdict, type SurveyEvidence } from "../src/survey-verdict.js";
@@ -2214,6 +2216,87 @@ describe("units — every changed source file is in a unit, or the document says
       expect(exitCode).toBe(EXIT_DEGRADED);
       const reasons = document.degraded.map((d) => d.reason).join("\n");
       for (const f of uncovered) expect(reasons).toContain(f);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+});
+
+describe("units — a change with no head line to show is a coverage gap, never a quiet skip", () => {
+  const gapFor = (fixture: Fixture, name: string): { uncovered: string[]; gap: string | null; doc: UnitsDocument } => {
+    const dir = workspace(fixture, factsFor(fixture), [], name);
+    const { document } = buildUnits({ dir, repo: fixture.dir });
+    writeFileSync(join(dir, "units.json"), JSON.stringify(document));
+    return { uncovered: (document.uncovered ?? []).map((u) => u.file).sort(), gap: unitsCoverageGap(dir), doc: document };
+  };
+
+  it("names every deleted file, so a delete-only PR cannot be approved on nothing surveyed", () => {
+    const fixture = makeFixture(
+      "units-delete-only",
+      { message: "base", files: { "src/ok.ts": "export const a = 1;\n", ".github/workflows/check.yml": "on: push\n" } },
+      { message: "head", files: { ".github/workflows/check.yml": null } },
+    );
+    try {
+      const { uncovered, gap } = gapFor(fixture, "delete-only");
+      expect(uncovered).toEqual([".github/workflows/check.yml"]);
+      expect(gap).toMatch(/check\.yml/);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("names a changed lockfile it skips by name", () => {
+    const fixture = makeFixture(
+      "units-lockfile-only",
+      { message: "base", files: { "package.json": "{}\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" } },
+      { message: "head", files: { "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages: {}\n" } },
+    );
+    try {
+      const { uncovered, gap, doc } = gapFor(fixture, "lockfile-only");
+      expect(doc.skipped.map((s) => s.file)).toEqual(["pnpm-lock.yaml"]);
+      expect(uncovered).toEqual(["pnpm-lock.yaml"]);
+      expect(gap).toMatch(/pnpm-lock\.yaml/);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("names a pure rename and a mode-only change", () => {
+    const fixture = makeFixture(
+      "units-rename-mode",
+      { message: "base", files: { "samples/ci.yml": "on: push\njobs: {}\n", "tools/run.sh": "echo hi\n" } },
+      { message: "head", files: { "samples/ci.yml": null, ".github/workflows/ci.yml": "on: push\njobs: {}\n" } },
+    );
+    try {
+      // A third commit flips only the executable bit.
+      const run = (args: string[]) =>
+        execFileSync("git", args, {
+          cwd: fixture.dir,
+          encoding: "utf8",
+          env: { ...process.env, GIT_AUTHOR_NAME: "f", GIT_AUTHOR_EMAIL: "f@e.c", GIT_COMMITTER_NAME: "f", GIT_COMMITTER_EMAIL: "f@e.c", GIT_CONFIG_GLOBAL: "/dev/null" },
+        });
+      run(["update-index", "--chmod=+x", "tools/run.sh"]);
+      run(["commit", "-q", "-m", "mode"]);
+      const head = run(["rev-parse", "HEAD"]).trim();
+      const { uncovered, gap } = gapFor({ ...fixture, head }, "rename-mode");
+      expect(uncovered).toEqual([".github/workflows/ci.yml", "tools/run.sh"]);
+      expect(gap).not.toBeNull();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("surveys a changed non-ASCII path, even beside a file literally named its quoted spelling", () => {
+    const quoted = '"x\\303\\251.ts"';
+    const fixture = makeFixture(
+      "units-nonascii",
+      { message: "base", files: { "xé.ts": "export const a = 1;\n", [quoted]: "export const decoy = 1;\n" } },
+      { message: "head", files: { "xé.ts": "export function grant(): boolean {\n  return true;\n}\n" } },
+    );
+    try {
+      const { uncovered, doc } = gapFor(fixture, "nonascii");
+      expect(uncovered).toEqual([]);
+      expect(doc.units.map((u) => u.file)).toContain("xé.ts");
     } finally {
       fixture.cleanup();
     }

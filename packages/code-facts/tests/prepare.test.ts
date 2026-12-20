@@ -291,6 +291,9 @@ describe("scripts off means no repository-supplied code runs in the install", ()
       "nodeLinker: a\nnodeLinker: b\n", // duplicate keys (yarn keeps the last)
       "# yarn lockfile v1\nplugins x.cjs\n", // yarn's legacy grammar, not YAML
       "- plugins\n", // not a mapping at the top
+      "plugins: []\n? [plugins]\n: [./x.cjs]\n", // a sequence key yarn reads as `plugins`
+      "plugins: []\n? {plugins: 1}\n: [./x.cjs]\n", // a mapping key
+      "nodeLinker: a\n? [a, b]\n: c\n", // any collection key, whatever it stringifies to
     ];
     for (const text of [...loading, ...unknown]) {
       const repo = tree({
