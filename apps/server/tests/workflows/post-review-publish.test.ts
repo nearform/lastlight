@@ -98,6 +98,7 @@ describe("publishReviewPost — only this run's own review is recorded", () => {
   interface HeadReview { id: number; state: string; body: string; submittedAt: string }
   function recordingGitHub(foreign: HeadReview[] = []) {
     const atHead: HeadReview[] = [...foreign];
+    const dismissed: number[] = [];
     let nextId = 100;
     const client = {
       getBotReviewHistory: async () => ({
@@ -108,11 +109,17 @@ describe("publishReviewPost — only this run's own review is recorded", () => {
       }),
       createPullRequestReview: async (_o: string, _r: string, _n: number, review: { body: string; event: string }) => {
         const id = nextId++;
-        atHead.push({ id, state: review.event, body: review.body, submittedAt: "2026-12-20T10:00:00Z" });
+        const state = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" }[review.event] ?? review.event;
+        atHead.push({ id, state, body: review.body, submittedAt: "2026-12-20T10:00:00Z" });
         return { id };
       },
+      dismissPullRequestReview: async (_o: string, _r: string, _n: number, reviewId: number) => {
+        dismissed.push(reviewId);
+        const r = atHead.find((x) => x.id === reviewId);
+        if (r) r.state = "DISMISSED";
+      },
     } as unknown as GitHubClient;
-    return { client, atHead };
+    return { client, atHead, dismissed };
   }
   function memoryRecorder() {
     const intents: string[] = [];
@@ -154,5 +161,29 @@ describe("publishReviewPost — only this run's own review is recorded", () => {
     expect(again).toMatchObject({ success: true, posted: "already" });
     expect(r.posted).toEqual([100, 100]);
     expect(g.atHead.map((x) => x.id)).toEqual([100, 56]);
+  });
+
+  it("a retry does not take a copied nonce on a review of another event as this run's: it fails and dismisses it", async () => {
+    const g = recordingGitHub();
+    const r = memoryRecorder();
+    await publishReviewPost(PLAN, g.client, r.recorder);
+    // Another holder of a bot token copies the run's marker onto an APPROVE.
+    g.atHead.push({ ...ROGUE, id: 57, body: withReviewIntentMarker("LGTM", r.intents[0]!) });
+    await expect(publishReviewPost(PLAN, g.client, r.recorder)).rejects.toThrow(/nonce/);
+    expect(g.dismissed).toEqual([57]);
+    expect(r.posted).toEqual([100]);
+    // Once that copy is dismissed, the next retry finds the run's own review.
+    expect(await publishReviewPost(PLAN, g.client, r.recorder)).toMatchObject({ success: true, posted: "already" });
+    expect(r.posted).toEqual([100, 100]);
+  });
+
+  it("a lone nonce-carrying review whose state is not the planned event is not recorded", async () => {
+    const g = recordingGitHub();
+    const r = memoryRecorder();
+    r.intents.push("b".repeat(32));
+    g.atHead.push({ ...ROGUE, id: 58, body: withReviewIntentMarker("LGTM", "b".repeat(32)) });
+    await expect(publishReviewPost(PLAN, g.client, r.recorder)).rejects.toThrow(/nonce/);
+    expect(g.dismissed).toEqual([58]);
+    expect(r.posted).toEqual([]);
   });
 });

@@ -56,6 +56,10 @@ export interface OwnReviewDeps {
   /** Reads of a covered review before it is judged unrecorded (default 12, 5 s apart). */
   attempts?: number;
   waitMs?: number;
+  /** Tries at a failed dismissal before it is reported (default 5, the pause doubling from {@link dismissWaitMs}). */
+  dismissAttempts?: number;
+  /** First pause before a dismissal is tried again (default 30 s). */
+  dismissWaitMs?: number;
 }
 
 export async function checkOwnReview(deps: OwnReviewDeps, review: OwnReview): Promise<OwnReviewVerdict> {
@@ -65,8 +69,21 @@ export async function checkOwnReview(deps: OwnReviewDeps, review: OwnReview): Pr
   const pr = { owner: review.owner, repo: review.repo, prNumber: review.prNumber };
   const where = { repo: `${review.owner}/${review.repo}`, prNumber: review.prNumber, reviewId: review.reviewId };
   for (let i = 0; i < attempts; i++) {
-    // No run of our own: every open intent of a live run counts.
-    const record = await readReviewRecord(deps.store, pr, "");
+    // No run of our own: every open intent of a live run counts. A record
+    // that cannot be read is read again; once the reads run out the review
+    // is judged as not posted (fail closed: an unverified review never stands).
+    let record: Awaited<ReturnType<typeof readReviewRecord>>;
+    try {
+      record = await readReviewRecord(deps.store, pr, "");
+    } catch (err) {
+      if (i === attempts - 1) {
+        log.error("The review record could not be read; judging the review as not posted by the harness", { ...where, err });
+        break;
+      }
+      log.warn("The review record could not be read; reading again", { ...where, err });
+      await wait(deps.waitMs ?? 5000);
+      continue;
+    }
     if (record.postedIds.has(review.reviewId)) return "recorded";
     const covered =
       !!review.commitId &&
@@ -82,11 +99,23 @@ export async function checkOwnReview(deps: OwnReviewDeps, review: OwnReview): Pr
   const state = review.state.toUpperCase();
   log.error("A formal review was submitted by the bot that the harness did not post", { ...where, state });
   if (!DISMISSABLE.has(state)) return "not-dismissable";
-  try {
-    await deps.github.dismissPullRequestReview(review.owner, review.repo, review.prNumber, review.reviewId, ROGUE_REVIEW_DISMISS_MESSAGE);
-    return "dismissed";
-  } catch (err) {
-    log.error("Could not dismiss a review the harness did not post", { ...where, err });
-    return "dismiss-failed";
+  // A failed dismissal (a 5xx, or a quota the client already waited out and
+  // retried once) is tried again with a doubling pause, so a transient refusal
+  // does not leave the review standing.
+  const tries = Math.max(1, deps.dismissAttempts ?? 5);
+  let pause = deps.dismissWaitMs ?? 30_000;
+  for (let i = 0; ; i++) {
+    try {
+      await deps.github.dismissPullRequestReview(review.owner, review.repo, review.prNumber, review.reviewId, ROGUE_REVIEW_DISMISS_MESSAGE);
+      return "dismissed";
+    } catch (err) {
+      if (i === tries - 1) {
+        log.error("Could not dismiss a review the harness did not post; it is still standing", { ...where, attempts: tries, err });
+        return "dismiss-failed";
+      }
+      log.warn("Could not dismiss a review the harness did not post; trying again", { ...where, attempt: i + 1, err });
+      await wait(pause);
+      pause *= 2;
+    }
   }
 }

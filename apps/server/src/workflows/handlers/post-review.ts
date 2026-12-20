@@ -14,6 +14,7 @@ import {
   unknownImpact,
   internalJargon,
   worstAxis,
+  normalizeReviewEvent,
   type AttentionBoundary,
   type DiffFile,
   type InlineComment,
@@ -51,6 +52,7 @@ import {
 import { resolveHostRepoDir } from "./host-repo-dir.js";
 import { hostGit, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
 import type { ReviewRecorder, ReviewRecordView } from "./review-record.js";
+import { ROGUE_REVIEW_DISMISS_MESSAGE } from "./review-guard.js";
 
 const log = logger("post-review");
 
@@ -632,8 +634,12 @@ export type ReviewPublishResult =
 /**
  * Has THIS run's review already landed on the plan's head? Read off GitHub
  * just now. With a review record (`nonces` from this run's intents), the
- * answer is a review on the head whose body carries one of those nonces
- * (`review-intent-marker.ts`): nothing else is taken as this run's, so a review
+ * answer is the one standing (not dismissed) review on the head whose body
+ * carries one of those nonces (`review-intent-marker.ts`), and only when its
+ * state is the event this run planned. More than one such review, or one of
+ * another event, means the marker was copied (it is public once the review
+ * lands): every dismissable one is dismissed and the step fails, so its retry
+ * reads the head again. Nothing else is taken as this run's, so a review
  * another run's agent submitted under the bot's account is neither recorded
  * nor allowed to stand in for this run's post. Without a record (no state DB:
  * an eval), the older rule: a review of ours on the head that the dispatch
@@ -652,15 +658,55 @@ async function alreadyPosted(
   if (!history) return null;
   if (nonces) {
     const mine = new Set(nonces);
-    const own = (history.atHeadAll ?? []).find((r) => {
+    // Oldest first: the run's own POST precedes any copy of its marker.
+    const carrying = [...(history.atHeadAll ?? [])].reverse().filter((r) => {
       const nonce = reviewIntentNonce(r.body);
       return nonce !== null && mine.has(nonce);
     });
-    if (!own) return null;
-    return { reason: `already-posted: this run's ${own.state} is on this head`, id: typeof own.id === "number" ? own.id : null };
+    const standing = carrying.filter((r) => String(r.state).toUpperCase() !== "DISMISSED");
+    if (standing.length === 0) return null;
+    // The nonce is public once the review lands, so it alone does not prove
+    // authorship: a match counts only when it is the one standing review that
+    // carries a run nonce and its state is the event this run planned.
+    const expected = new Set([reviewStateOf(plan.review.event), reviewStateOf(plan.bodyOnly.event)]);
+    const own = standing[0]!;
+    if (standing.length === 1 && expected.has(String(own.state).toUpperCase())) {
+      return { reason: `already-posted: this run's ${own.state} is on this head`, id: typeof own.id === "number" ? own.id : null };
+    }
+    await dismissNonceCarriers(plan, github, standing);
+    throw new Error(
+      `post-review: ${standing.length} review(s) on ${plan.headSha.slice(0, 7)} carry this run's nonce but not as one review of the planned event; not recording any of them`,
+    );
   }
   const post = resolveReviewPost({ atHead: history.atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
   return post.decision === "skip" ? { reason: post.reason, id: null } : null;
+}
+
+/** The `state` GitHub gives a review submitted with `event`. */
+function reviewStateOf(event: ReviewEvent): string {
+  return event === "APPROVE" ? "APPROVED" : event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED";
+}
+
+/**
+ * Dismiss every dismissable review that carries one of the run's nonces when
+ * they cannot be told apart from a copy: none is recorded, so none may stand
+ * with an approval or a change request. A failed dismissal is logged; the
+ * step fails either way and its retry reads the head again.
+ */
+async function dismissNonceCarriers(
+  plan: ReviewPostPlan,
+  github: GitHubClient,
+  reviews: ReadonlyArray<{ id: number | null; state: string }>,
+): Promise<void> {
+  for (const r of reviews) {
+    const state = String(r.state).toUpperCase();
+    if (typeof r.id !== "number" || (state !== "APPROVED" && state !== "CHANGES_REQUESTED")) continue;
+    try {
+      await github.dismissPullRequestReview(plan.owner, plan.repo, plan.prNumber, r.id, ROGUE_REVIEW_DISMISS_MESSAGE);
+    } catch (err) {
+      log.error("Could not dismiss a review that carries this run's nonce", { repo: `${plan.owner}/${plan.repo}`, prNumber: plan.prNumber, reviewId: r.id, err });
+    }
+  }
 }
 
 /**
@@ -829,6 +875,9 @@ export class GitHubPostReviewHandler {
       const text = readAgentText(hostRepoDir, `${PR_REVIEW_REL}/findings.json`, { maxBytes: REVIEW_DOC_MAX_BYTES });
       if (text === undefined) throw new Error("no such file");
       doc = JSON.parse(text) as ReviewFindingsDoc;
+      // The event as GitHub will apply it, before any floor reads it: the
+      // floors compare against the exact upper-case names.
+      if (doc && typeof doc === "object") doc = { ...doc, event: normalizeReviewEvent(doc.event) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // A missing/unreadable file after a completed review means the review
@@ -878,10 +927,11 @@ export class GitHubPostReviewHandler {
     // review — a committed findings.json survives every phase that fails to
     // overwrite it. Decided before anything in the document is acted on, a
     // `skip` included.
-    let apiFiles: DiffFile[] | null | undefined;
-    const prFiles = async (): Promise<DiffFile[] | null> =>
-      apiFiles !== undefined ? apiFiles : (apiFiles = await this.apiDiffFiles(github, owner, repo, prNumber));
-    const committed = await this.committedReviewOutput(hostRepoDir, localHeadSha, dispatchedHeadSha, prFiles);
+    let apiDiff: ApiDiff | null | undefined;
+    const prDiff = async (): Promise<ApiDiff | null> =>
+      apiDiff !== undefined ? apiDiff : (apiDiff = await this.apiDiff(github, owner, repo, prNumber));
+    const prFiles = async (): Promise<DiffFile[] | null> => (await prDiff())?.files ?? null;
+    const committed = await this.committedReviewOutput(hostRepoDir, localHeadSha, dispatchedHeadSha, prDiff);
     if (committed) return planFail(committed);
 
     if (doc.skip) {
@@ -1751,7 +1801,7 @@ export class GitHubPostReviewHandler {
     repoDir: string,
     localHeadSha: string | undefined,
     dispatchedHeadSha: string | undefined,
-    prFiles: () => Promise<DiffFile[] | null>,
+    prDiff: () => Promise<ApiDiff | null>,
   ): Promise<string | null> {
     const prefix = `${PR_REVIEW_REL}/`;
     const refuse = (paths: string[]): string =>
@@ -1773,28 +1823,57 @@ export class GitHubPostReviewHandler {
       }
       if (answered) return tracked.size ? refuse([...tracked]) : null;
     }
-    const files = await prFiles();
-    if (!files) {
+    const diff = await prDiff();
+    if (!diff) {
       return `post-review: could not read the pull request's file list to confirm ${prefix} holds only this run's output — not posting`;
     }
-    const touched = files.map((f) => f.path).filter((p) => p.startsWith(prefix) || p === PR_REVIEW_REL);
+    // The parsed files carry only entries with a `+++` header; a binary file,
+    // a pure rename or a mode-only change has none, so the raw headers are
+    // read too, and any entry naming the directory on either side counts.
+    const touched = [
+      ...diff.files.map((f) => f.path).filter((p) => p.startsWith(prefix) || p === PR_REVIEW_REL),
+      ...diffHeadersTouching(diff.raw, PR_REVIEW_REL),
+    ];
     return touched.length ? refuse(touched) : null;
   }
 
-  private async apiDiffFiles(
+  private async apiDiff(
     github: GitHubClient,
     owner: string,
     repo: string,
     prNumber: number,
-  ): Promise<DiffFile[] | null> {
+  ): Promise<ApiDiff | null> {
     try {
-      return parseDiffFiles(
-        await github.getPullRequestDiff(owner, repo, prNumber),
-      );
+      const raw = await github.getPullRequestDiff(owner, repo, prNumber);
+      return { raw, files: parseDiffFiles(raw) };
     } catch (err) {
       return this.diffFailed(err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+/** The PR's diff from the API: the raw text and its parsed `+++` entries. */
+interface ApiDiff {
+  raw: string;
+  files: DiffFile[];
+}
+
+/**
+ * The header lines of a unified diff (`diff --git`, `---` / `+++`,
+ * `rename` / `copy from|to`, `Binary files … differ`) that name `rel` or a
+ * path under it, on either side, quoted or not. Read conservatively: a header
+ * is a match when the path appears in it at all, so an entry without a `+++`
+ * line (deleted, binary, renamed, mode-only) is not missed.
+ */
+function diffHeadersTouching(raw: string, rel: string): string[] {
+  const escaped = rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const names = new RegExp(`(?:^|[\\s"])(?:[ab]/)?${escaped}(?:/|"|\\s|$)`);
+  const headers = /^(?:diff --git |--- |\+\+\+ |rename from |rename to |copy from |copy to |Binary files )/;
+  const out: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (headers.test(line) && names.test(line)) out.push(JSON.stringify(line.slice(0, 200)));
+  }
+  return out;
 }
 
 /**

@@ -133,6 +133,14 @@ describe("mayMerge", () => {
       /^too-few-checks: 1 settled/,
     ],
     [
+      // Green check runs say nothing about a red status context nobody could read.
+      "green check runs with unreadable commit statuses never merge",
+      { checksState: "passing", settledCheckCount: 3, checksStatusReadable: false },
+      {},
+      false,
+      /^checks-unknown:/,
+    ],
+    [
       "an operator who turned the requirement off gets today's behaviour",
       { checksState: "failing" },
       { requireSettledChecks: false },
@@ -1510,6 +1518,38 @@ describe("isGeneratedPath", () => {
       expect(isGeneratedPath(path, everything), path).toBe(false);
     }
     expect(isGeneratedPath("src/api.generated.json", everything)).toBe(true);
+  });
+
+  it("never treats a build script, build file or CI config as generated, whatever the config", () => {
+    const everything = ["**", "**/*"];
+    for (const path of [
+      "configure",
+      "configure.ac",
+      "gradlew",
+      "mvnw",
+      "Makefile.in",
+      "sub/Makefile.am",
+      "CMakeLists.txt",
+      "cmake/deps.cmake",
+      "m4/ax_check.m4",
+      "BUILD",
+      "BUILD.bazel",
+      "WORKSPACE",
+      "WORKSPACE.bazel",
+      "MODULE.bazel",
+      "tools/defs.bzl",
+      ".bazelrc",
+      ".gitmodules",
+      ".drone.yml",
+      ".cirrus.yml",
+      ".woodpecker.yml",
+      ".woodpecker/build.yaml",
+      "buildspec.yml",
+      "meson.build",
+    ]) {
+      expect(isGeneratedPath(path, everything), path).toBe(false);
+      expect(hasMaterialChange([path], everything), path).toBe(true);
+    }
   });
 
   it("never treats an install manifest or toolchain pin as generated, whatever the config", () => {

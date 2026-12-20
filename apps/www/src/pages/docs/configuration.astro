@@ -841,8 +841,10 @@ dependencies:
 		Three limits apply whatever the list says. Some paths are
 		<strong>never</strong> generated: anything under <code>.github/</code>,
 		shell, batch and PowerShell scripts, <code>Dockerfile*</code> and
-		<code>*.Dockerfile</code>, Makefiles, other CI config
-		(<code>.gitlab-ci.yml</code>, <code>Jenkinsfile</code>, …) and install
+		<code>*.Dockerfile</code>, Makefiles, build scripts and build files
+		(<code>configure</code>, <code>gradlew</code>, <code>CMakeLists.txt</code>,
+		<code>BUILD.bazel</code>, …), <code>.gitmodules</code>, other CI config
+		(<code>.gitlab-ci.yml</code>, <code>Jenkinsfile</code>, <code>.drone.yml</code>, …) and install
 		config (<code>.npmrc</code>, <code>.yarnrc.yml</code>,
 		<code>.pnpmfile.cjs</code>), and any source, markup or compiled file by
 		extension (<code>.ts</code>, <code>.js</code>, <code>.py</code>,

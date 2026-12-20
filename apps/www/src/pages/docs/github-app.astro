@@ -68,7 +68,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<tr>
 				<td><strong>Commit statuses</strong> <em>(recommended)</em></td>
 				<td>Read</td>
-				<td>Read the classic commit <em>statuses</em> a repo's CI may post (CircleCI, Jenkins, other external CI) alongside check runs, so the auto-merge and fix gating see the full CI picture. Distinct from <strong>Checks</strong> above — GitHub exposes statuses and check runs as two permissions over two APIs, and one does not imply the other. Optional: without it Last Light judges CI on check runs alone and says so once in the log, rather than losing the CI signal entirely.</td>
+				<td>Read the classic commit <em>statuses</em> a repo's CI may post (CircleCI, Jenkins, other external CI) alongside check runs, so the auto-merge and fix gating see the full CI picture. Distinct from <strong>Checks</strong> above — GitHub exposes statuses and check runs as two permissions over two APIs, and one does not imply the other. Without it Last Light judges CI on check runs alone for its triggers and says so once in the log, but it never auto-merges a dependency PR whose statuses it could not read: a red status context could be hiding behind green check runs.</td>
 			</tr>
 			<tr>
 				<td><strong>Actions</strong> <em>(recommended)</em></td>

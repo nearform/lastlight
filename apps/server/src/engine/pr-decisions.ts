@@ -404,6 +404,7 @@ function runLockDrop<T>(decision: T, state: PrState, inputs: Record<string, unkn
 export function mayMerge(state: PrState, cfg: DependenciesConfig): Decision<boolean> {
   const inputs = {
     checksState: state.checksState,
+    checksStatusReadable: state.checksStatusReadable !== false,
     settledCheckCount: state.settledCheckCount,
     minSettledChecks: cfg.minSettledChecks,
     requireSettledChecks: cfg.requireSettledChecks,
@@ -426,6 +427,15 @@ export function mayMerge(state: PrState, cfg: DependenciesConfig): Decision<bool
     return {
       decision: false,
       reason: "no-checks: the head commit has no checks or statuses at all",
+      inputs,
+    };
+  }
+  // A status leg that could not be read hides any red status context: the
+  // check runs alone are not enough to merge on.
+  if (state.checksStatusReadable === false) {
+    return {
+      decision: false,
+      reason: "checks-unknown: the head commit's statuses could not be read",
       inputs,
     };
   }

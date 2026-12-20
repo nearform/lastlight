@@ -95,6 +95,44 @@ const NEVER_GENERATED_BASENAMES = new Set([
   ".nvmrc",
   ".node-version",
   ".python-version",
+  // Build scripts and build files a build or CI runs: autotools and the
+  // Gradle / Maven wrappers, CMake, Bazel, Meson, SCons, Ant.
+  "configure",
+  "configure.ac",
+  "configure.in",
+  "makefile.in",
+  "makefile.am",
+  "gnumakefile.in",
+  "gradlew",
+  "mvnw",
+  "cmakelists.txt",
+  "build",
+  "build.bazel",
+  "workspace",
+  "workspace.bazel",
+  "module.bazel",
+  ".bazelrc",
+  ".bazelversion",
+  "meson.build",
+  "meson_options.txt",
+  "meson.options",
+  "sconstruct",
+  "sconscript",
+  "build.xml",
+  // Which other repositories a checkout fetches.
+  ".gitmodules",
+  // More CI configs.
+  ".drone.yml",
+  ".drone.yaml",
+  ".cirrus.yml",
+  ".cirrus.yaml",
+  ".cirrus.star",
+  ".woodpecker.yml",
+  ".woodpecker.yaml",
+  "buildspec.yml",
+  "buildspec.yaml",
+  "bitrise.yml",
+  "codemagic.yaml",
 ]);
 
 /**
@@ -116,6 +154,9 @@ const NEVER_GENERATED_SUFFIXES = [
   ".bat",
   ".cmd",
   ".mk",
+  ".cmake",
+  ".m4",
+  ".bzl",
   ".dockerfile",
   ".containerfile",
   // Install manifests by extension: Ruby gemspecs, .NET project files.
@@ -154,6 +195,7 @@ const NEVER_GENERATED_DIRS = new Set([
   ".husky",
   ".devcontainer",
   ".gitlab",
+  ".woodpecker",
   // Package-manager config directories (registry, sources, wrappers).
   ".cargo",
   ".mvn",

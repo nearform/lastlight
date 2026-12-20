@@ -130,7 +130,7 @@ describe("GitHubClient.getChecksSummary — excludeApp (the self-gating deadlock
     // the bot satisfy its own evidence bar on a repo with no CI at all.
     const c = clientWith(fakeOctokit([ours("completed", "success")], noStatus));
     const summary = await c.getChecksSummary("o", "r", "sha", { excludeApp: "last-light" });
-    expect(summary).toEqual({ state: "none", settledCount: 0, pendingCount: 0 });
+    expect(summary).toEqual({ state: "none", settledCount: 0, pendingCount: 0, statusReadable: true });
   });
 
   it("never masks a REAL failure — excluding ours cannot turn red into green", async () => {
@@ -276,6 +276,7 @@ describe("GitHubClient.getChecksSummary — superseded re-runs", () => {
       state: "passing",
       settledCount: 2,
       pendingCount: 0,
+      statusReadable: true,
     });
   });
 
@@ -447,6 +448,9 @@ describe("GitHubClient.getChecksSummary — App without `Commit statuses: read`"
       state: "passing",
       settledCount: 2,
       pendingCount: 0,
+      // …and says the statuses were not read, so a merge decision does not
+      // take this green as the whole CI signal.
+      statusReadable: false,
     });
   });
 
@@ -459,6 +463,7 @@ describe("GitHubClient.getChecksSummary — App without `Commit statuses: read`"
       state: "none",
       settledCount: 0,
       pendingCount: 0,
+      statusReadable: false,
     });
   });
 

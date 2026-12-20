@@ -142,4 +142,37 @@ describe("checkOwnReview", () => {
     expect(verdict).toBe("dismissed");
     expect(gh.dismissed).toEqual([[9001, ROGUE_REVIEW_DISMISS_MESSAGE]]);
   });
+
+  it("a record it cannot read is read again, then judged as not posted: the review is dismissed, never left standing", async () => {
+    const gh = github();
+    let reads = 0;
+    const broken: ReviewRecordStore = {
+      activity: { record: async () => undefined as never, list: async () => { reads++; throw new Error("database is locked"); } },
+      runs: { getRun: async () => null },
+    };
+    const waits: number[] = [];
+    const verdict = await checkOwnReview({ github: gh.client, store: broken, wait: async (ms) => void waits.push(ms), attempts: 3 }, REVIEW);
+    expect(verdict).toBe("dismissed");
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(waits.length).toBeGreaterThanOrEqual(2);
+    expect(gh.dismissed).toEqual([[9001, ROGUE_REVIEW_DISMISS_MESSAGE]]);
+  });
+
+  it("a dismissal that fails is tried again before it is reported as failed", async () => {
+    let calls = 0;
+    const flaky = {
+      dismissPullRequestReview: async () => {
+        if (++calls < 3) throw Object.assign(new Error("API rate limit exceeded"), { status: 403 });
+      },
+    };
+    const waits: number[] = [];
+    expect(await checkOwnReview({ github: flaky, store: store([[]]), wait: async (ms) => void waits.push(ms) }, REVIEW)).toBe("dismissed");
+    expect(calls).toBe(3);
+    expect(waits).toHaveLength(2);
+
+    let tries = 0;
+    const down = { dismissPullRequestReview: async () => { tries++; throw new Error("502"); } };
+    expect(await checkOwnReview({ github: down, store: store([[]]), wait: async () => {}, dismissAttempts: 4 }, REVIEW)).toBe("dismiss-failed");
+    expect(tries).toBe(4);
+  });
 });

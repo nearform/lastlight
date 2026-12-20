@@ -315,6 +315,8 @@ The same shape again, one API over: `Checks: read` gets the harness **check runs
 
 **The additive half must not be able to fail the whole read** (issue #277). The two calls were a `Promise.all`, which rejects on the first rejection — so an App holding `checks` but not `statuses` 403'd on the status leg and discarded the check-runs result *it was permitted to read*, losing its entire CI signal rather than the legacy half of it. Nothing surfaced it: `statuses` is requested by no scoped-token profile, so the token still mints (no 422) and the 403 arrives at call time; the run then completes and records `success = true` while every CI gate reads blind. It is now a `Promise.allSettled` — a rejected check-runs leg still throws, a rejected status leg degrades to "no status contexts", and the ref is judged on check runs alone.
 
+**A merge decision does not take that degraded verdict.** `getChecksSummary` reports `statusReadable: false` when the status leg rejected for any reason (the missing grant, a 5xx, a rate limit); `resolvePrState` carries it as `PrState.checksStatusReadable`, and `mayMerge` refuses (`checks-unknown`) while it is false, because a red status context it could not read may be what a green set of check runs hides. Trigger-side callers keep the check-runs-only verdict. So dependency auto-merge (with `dependencies.requireSettledChecks` on, the default) needs `Commit statuses: read`.
+
 That degradation is stated rather than inferred, and stated **once per owner per process**: the grant is per installation and the read runs on every `pr.synchronize` and every check settle, so a line per call buries the finding in tens of identical warnings a day.
 
 ### App permission: organization `Members: read` (optional, opt-in)

@@ -2237,6 +2237,12 @@ export class GitHubClient {
    * change it never reviewed would be suppressed forever.
    *
    * One paginated call serves both, so the extra fact is free.
+   *
+   * `opts.ownIds`: when given, `atHead` and `latest` come only from a review
+   * whose id is in it (the harness's review record) and that is not
+   * DISMISSED, so a review another holder of a bot token submitted under the
+   * bot's account is not taken for one the harness posted. `atHeadAll` stays
+   * every bot review on the head.
    */
   async getBotReviewHistory(
     owner: string,
@@ -2244,6 +2250,7 @@ export class GitHubClient {
     pullNumber: number,
     headSha: string,
     botLogin = "last-light[bot]",
+    opts: { ownIds?: ReadonlySet<number> } = {},
   ): Promise<{
     atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null;
     latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null;
@@ -2286,9 +2293,12 @@ export class GitHubClient {
     for (let i = reviews.length - 1; i >= 0; i--) {
       const r = reviews[i]!;
       if (r.user?.login !== botLogin) continue;
+      const counts =
+        !opts.ownIds || (opts.ownIds.has(Number(r.id)) && String(r.state).toUpperCase() !== "DISMISSED");
       if (r.commit_id === headSha) {
         atHeadAll.push({ id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null });
       }
+      if (!counts) continue;
       if (!latest && r.commit_id) {
         latest = {
           state: r.state,
@@ -2783,6 +2793,13 @@ export class GitHubClient {
      * timestamp. Dates the review sweep's grace window.
      */
     pendingSince?: string | null;
+    /**
+     * False when the commit-status leg could not be read (a missing
+     * `Commit statuses: read`, a 5xx, a rate limit): `state` then judges the
+     * ref on its check runs alone, which a trigger may act on but a merge
+     * decision must not (`mayMerge`).
+     */
+    statusReadable: boolean;
   }> {
     const kit = await this.kit(owner);
     // `allSettled`, not `all` — the two legs need different permissions and
@@ -2806,6 +2823,7 @@ export class GitHubClient {
     // `state` below inert (both the pending and the failing test are gated on
     // there being contexts), so the ref is judged purely on its check runs and
     // the unreadable half can neither fail it nor pad `settledCount`.
+    const statusReadable = statusRes.status === "fulfilled";
     const status: { state: string; statuses?: Array<unknown> } =
       statusRes.status === "fulfilled" ? statusRes.value.data : { state: "success", statuses: [] };
     // Drop OUR OWN check runs when the caller is deciding whether to TRIGGER
@@ -2823,7 +2841,7 @@ export class GitHubClient {
     const settledCount = runs.length - runPendingCount + (statusPending ? 0 : statuses.length);
 
     if (runs.length === 0 && statuses.length === 0 && checksComplete) {
-      return { state: "none", settledCount: 0, pendingCount: 0 };
+      return { state: "none", settledCount: 0, pendingCount: 0, statusReadable };
     }
 
     // Runs GitHub reported but the pages did not deliver are unknown, so the
@@ -2833,7 +2851,7 @@ export class GitHubClient {
       const runFailingRead = runs.some(
         (r) => r.conclusion === "failure" || r.conclusion === "timed_out",
       );
-      if (!runFailingRead) return { state: "pending", settledCount, pendingCount, pendingSince: null };
+      if (!runFailingRead) return { state: "pending", settledCount, pendingCount, pendingSince: null, statusReadable };
     }
 
     if (runPendingCount > 0 || statusPending) {
@@ -2848,16 +2866,16 @@ export class GitHubClient {
           : []),
       ].filter((t): t is string => typeof t === "string" && t.length > 0);
       const pendingSince = stamps.length > 0 ? stamps.reduce((a, b) => (a < b ? a : b)) : null;
-      return { state: "pending", settledCount, pendingCount, pendingSince };
+      return { state: "pending", settledCount, pendingCount, pendingSince, statusReadable };
     }
 
     const runFailing = runs.some(
       (r) => r.conclusion === "failure" || r.conclusion === "timed_out",
     );
     const statusFailing = status.state === "failure" || status.state === "error";
-    if (runFailing || statusFailing) return { state: "failing", settledCount, pendingCount };
+    if (runFailing || statusFailing) return { state: "failing", settledCount, pendingCount, statusReadable };
 
-    return { state: "passing", settledCount, pendingCount };
+    return { state: "passing", settledCount, pendingCount, statusReadable };
   }
 
   /**

@@ -1117,7 +1117,9 @@ Two consequences worth stating outright:
   full repo-relative paths only (a linear segment-wise matcher,
   `src/engine/generated-paths.ts`), and `isNeverGeneratedPath` excludes
   `.github/`, scripts (`*.sh`, `*.ps1`, `*.bat`, …), `Dockerfile*`,
-  `*.Dockerfile`, Makefiles, other CI/install config, the install
+  `*.Dockerfile`, Makefiles and Makefile templates, build scripts and files
+  (`configure`, `gradlew`, `mvnw`, CMake, Bazel, Meson), `.gitmodules`, other
+  CI/install config (including Drone, Cirrus, Woodpecker, CodeBuild), the install
   manifests (`package.json`, `go.mod`, `Cargo.toml`, `pyproject.toml`,
   `requirements*.txt`, `Gemfile`, `*.gemspec`, `composer.json`, `pom.xml`,
   `build.gradle*`, `*.csproj`, toolchain pins such as `.tool-versions`, …)

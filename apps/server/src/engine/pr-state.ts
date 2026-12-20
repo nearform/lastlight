@@ -48,6 +48,7 @@ import { REQUIRES_HUMAN_LABEL } from "../cron/dependabot-discovery.js";
 import { logger } from "../logging/logger.js";
 import { isLockfilePath, verifyLockfileDelta } from "./lockfile-delta.js";
 import { isNeverGeneratedPath } from "./generated-paths.js";
+import { recordedReviewIds } from "../workflows/handlers/review-record.js";
 
 const log = logger("pr-state");
 
@@ -208,6 +209,12 @@ export interface PrState {
    * "nothing looked at it" (09 → D10, `dependencies.minSettledChecks`).
    */
   settledCheckCount: number;
+  /**
+   * `false` when the head's commit statuses could not be read, so
+   * {@link checksState} judged it on check runs alone. A merge decision reads
+   * that as unknown (`mayMerge`). Absent (an older snapshot) reads as readable.
+   */
+  checksStatusReadable?: boolean;
   /**
    * ISO time the head's CI has been pending since (the oldest still-pending
    * check), or `null` when it is not pending or the read carried no timestamp.
@@ -715,6 +722,14 @@ export async function resolvePrState(
       // `resolveMergeDisposition` and `resolveReviewTrigger` alike — the review
       // would be waiting on itself (07 §7.2).
       const checkOpts = { excludeApp: appSlug(deps) };
+      // Only a review the harness recorded posting counts as one of ours (the
+      // dedup, the re-review baseline, the prior verdict): another holder of a
+      // bot token can submit under the bot's account. An unreadable record
+      // counts none, which dispatches a review rather than suppressing one.
+      const ownIds = await recordedReviewIds(deps.db, { owner, repo, prNumber }).catch((err: unknown) => {
+        note("readReviewRecord", err);
+        return new Set<number>();
+      });
       const [summary, baseState, review, author] = await Promise.all([
         github
           .getChecksSummary(owner, repo, state.headSha, checkOpts)
@@ -731,7 +746,7 @@ export async function resolvePrState(
             })
           : Promise.resolve("none" as ChecksState),
         github
-          .getBotReviewHistory(owner, repo, prNumber, state.headSha, deps.botLogin)
+          .getBotReviewHistory(owner, repo, prNumber, state.headSha, deps.botLogin, { ownIds })
           .catch((err: unknown) => {
             note("getBotReviewHistory", err);
             // Both halves null = "not reviewed", which dispatches a review
@@ -747,6 +762,7 @@ export async function resolvePrState(
       if (summary) {
         state.checksState = summary.state;
         state.settledCheckCount = summary.settledCount;
+        state.checksStatusReadable = summary.statusReadable !== false;
         state.checksPendingSince = summary.pendingSince ?? null;
       }
       state.baseChecksState = baseState;

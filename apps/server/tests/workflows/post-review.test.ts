@@ -67,8 +67,10 @@ function startMock(): {
   comparedBaseheads: string[];
   setCompareFiles: (files: string[]) => void;
   setPriorReviews: (reviews: unknown[]) => void;
+  setPrDiff: (diff: string) => void;
 } {
   const reviews: RecordedReview[] = [];
+  let prDiff = PR_DIFF;
   const comparedBaseheads: string[] = [];
   let compareFiles: string[] = [];
   let priorReviews: unknown[] = [];
@@ -112,7 +114,7 @@ function startMock(): {
         // charset=utf-8 so Octokit parses the body as text (a string), matching
         // real GitHub — without it Octokit returns an ArrayBuffer.
         res.writeHead(200, { "content-type": "application/vnd.github.diff; charset=utf-8" });
-        res.end(PR_DIFF);
+        res.end(prDiff);
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
@@ -131,6 +133,9 @@ function startMock(): {
     },
     setPriorReviews: (reviews: unknown[]) => {
       priorReviews = reviews;
+    },
+    setPrDiff: (diff: string) => {
+      prDiff = diff;
     },
   };
 }
@@ -172,6 +177,7 @@ describe("post-review action (runPostReview)", () => {
   let comparedBaseheads: string[];
   let setCompareFiles: (files: string[]) => void;
   let setPriorReviews: (reviews: unknown[]) => void;
+  let setPrDiff: (diff: string) => void;
   let stateDir: string;
   let savedToken: string | undefined;
 
@@ -182,6 +188,7 @@ describe("post-review action (runPostReview)", () => {
     comparedBaseheads = mock.comparedBaseheads;
     setCompareFiles = mock.setCompareFiles;
     setPriorReviews = mock.setPriorReviews;
+    setPrDiff = mock.setPrDiff;
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     stateDir = mkdtempSync(join(tmpdir(), "post-review-"));
@@ -270,6 +277,24 @@ describe("post-review action (runPostReview)", () => {
     const { executor } = makeExecutor(taskId);
     const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
+    expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
+  });
+
+  it("normalises the agent's event before the floors: a lower-case approve still meets the CHANGES_REQUESTED floor", async () => {
+    const human = (state: string, at: string) => ({ user: { login: "alice", type: "User" }, state, commit_id: "old", submitted_at: at, body: "" });
+    setPriorReviews([human("CHANGES_REQUESTED", "2026-01-01T00:00:00Z")]);
+    const taskId = "widget-42-pr-review";
+    seedFindings(taskId, "widget", { summary: "Looks good.", event: "approve", findings: [] });
+    const { executor } = makeExecutor(taskId);
+    expect((await executor.execute()).status).toBe("succeeded");
+    expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
+  });
+
+  it("posts an event outside APPROVE / COMMENT / REQUEST_CHANGES as a COMMENT", async () => {
+    const taskId = "widget-42-pr-review";
+    seedFindings(taskId, "widget", { summary: "Looks good.", event: "Approved", findings: [] });
+    const { executor } = makeExecutor(taskId);
+    expect((await executor.execute()).status).toBe("succeeded");
     expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
   });
 
@@ -639,6 +664,25 @@ describe("post-review action (runPostReview)", () => {
         const { executor, rep } = makeExecutor(taskId);
         expect((await executor.execute()).status).toBe("failed");
         expect(rep.failed[0]).toMatch(/commits files under \.lastlight\/pr-review\//);
+        expect(reviews).toHaveLength(0);
+      });
+
+      it("with no checkout (k8s), refuses a PR whose diff touches the review dir without a +++ header", async () => {
+        withReviewConfig({ trigger: "on-request" });
+        const entries = [
+          // A binary file added under the dir: no ---/+++ pair.
+          ["diff --git a/.lastlight/pr-review/findings.json b/.lastlight/pr-review/findings.json", "new file mode 100644", "index 0000000..1234567", "Binary files /dev/null and b/.lastlight/pr-review/findings.json differ"],
+          // A pure rename into the dir: no hunks, no ---/+++ pair.
+          ["diff --git a/notes.json b/.lastlight/pr-review/findings.json", "similarity index 100%", "rename from notes.json", "rename to .lastlight/pr-review/findings.json"],
+        ];
+        for (const [i, entry] of entries.entries()) {
+          setPrDiff([...PR_DIFF.split("\n").filter(Boolean), ...entry, ""].join("\n"));
+          const taskId = `widget-42-k8s-committed-${i}`;
+          seedFindings(taskId, "widget", { summary: "LGTM", event: "APPROVE", findings: [] });
+          const { executor, rep } = makeExecutor(taskId);
+          expect((await executor.execute()).status, entry[0]).toBe("failed");
+          expect(rep.failed[0]).toMatch(/commits files under \.lastlight\/pr-review\//);
+        }
         expect(reviews).toHaveLength(0);
       });
 

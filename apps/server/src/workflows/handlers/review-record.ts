@@ -111,6 +111,23 @@ export async function ownRecordedReviewIds(
 }
 
 /**
+ * Every review id the harness recorded posting on the PR, by any run. Throws
+ * when the record cannot be read.
+ */
+export async function recordedReviewIds(
+  store: { activity: Pick<ActivityStore, "list"> },
+  pr: ReviewRecordPr,
+): Promise<Set<number>> {
+  const { activity } = await store.activity.list({ targetType: "pr", targetId: targetId(pr), limit: READ_LIMIT, action: "review.post" });
+  const ids = new Set<number>();
+  for (const row of activity) {
+    const id = Number(row.detail?.reviewId);
+    if (row.outcome === "ok" && Number.isSafeInteger(id) && id > 0) ids.add(id);
+  }
+  return ids;
+}
+
+/**
  * Read the PR's record. Throws when it cannot be read: the guard must not
  * decide on a record it has not seen (its step's retry policy applies).
  */
