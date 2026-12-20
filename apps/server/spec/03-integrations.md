@@ -170,6 +170,10 @@ with no permission logic on our side — and it is why reviewing fork PRs is saf
 to do by default: the same human decision that lets fork code run in Actions is
 the one that lets it reach the review sandbox.
 
+### Every page of check runs
+
+`checks.listForRef` serves 30 runs per page by default, and a head with a large matrix carries more. Every aggregate read (`getChecksSummary`, `getCiFailureReport`) pages through the listing at 100 per page, up to 1000 runs. When the runs read fall short of the `total_count` GitHub reports, `getChecksSummary` answers `pending` unless a run it did read failed: an unread run is unknown, so a partial listing can never come back `passing` and open the dependency auto-merge gate.
+
 ### Superseded check re-runs
 
 `checks.listForRef?filter=latest` de-dupes per check **suite**, not per check

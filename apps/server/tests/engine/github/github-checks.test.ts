@@ -513,3 +513,77 @@ describe("GitHubClient.getBaseChecksState", () => {
     expect(spy).toHaveBeenCalledWith("o", "r", "release/2.x", {});
   });
 });
+
+/**
+ * The check-run listing is paginated: GitHub returns 30 runs per page by
+ * default, and a head with a large matrix carries more. The aggregate feeds the
+ * dependency auto-merge gate, so it must read every page, and a listing it
+ * could not read in full must never come back `passing`.
+ */
+describe("GitHubClient.getChecksSummary — paginated check runs", () => {
+  type Page = { page?: number; per_page?: number };
+  /** Serves `runs` in pages of `per_page`, reporting the full total_count. */
+  function pagedOctokit(runs: Run[], opts: { totalCount?: number; maxPage?: number } = {}) {
+    const calls: Page[] = [];
+    return {
+      calls,
+      octokit: {
+        rest: {
+          checks: {
+            listForRef: async (p: Page) => {
+              calls.push(p);
+              const per = p.per_page ?? 30;
+              const page = p.page ?? 1;
+              const slice =
+                opts.maxPage !== undefined && page > opts.maxPage
+                  ? []
+                  : runs.slice((page - 1) * per, page * per);
+              return { data: { total_count: opts.totalCount ?? runs.length, check_runs: slice } };
+            },
+          },
+          repos: { getCombinedStatusForRef: async () => ({ data: noStatus }) },
+        },
+      },
+    };
+  }
+  const green = (i: number): Run => ({
+    name: `job ${i}`,
+    status: "completed",
+    conclusion: "success",
+    app: { slug: "github-actions" },
+    started_at: "2026-08-06T10:00:00Z",
+    id: i,
+  });
+
+  it("sees a failing run beyond the first page", async () => {
+    const runs = Array.from({ length: 140 }, (_, i) => green(i));
+    runs[130] = { ...runs[130]!, conclusion: "failure" };
+    const { octokit } = pagedOctokit(runs);
+    const c = clientWith(octokit);
+    const summary = await c.getChecksSummary("o-paged", "r", "sha");
+    expect(summary.state).toBe("failing");
+    expect(summary.settledCount).toBe(140);
+  });
+
+  it("sees a pending run beyond the first page", async () => {
+    const runs = Array.from({ length: 45 }, (_, i) => green(i));
+    runs[44] = { ...runs[44]!, status: "in_progress", conclusion: null };
+    const { octokit } = pagedOctokit(runs);
+    expect(await clientWith(octokit).getChecksConclusion("o-paged-p", "r", "sha")).toBe("pending");
+  });
+
+  it("reports 'pending', never 'passing', when the listing comes back short of total_count", async () => {
+    const runs = Array.from({ length: 150 }, (_, i) => green(i));
+    // GitHub stops serving after page 1 while still claiming 150 runs.
+    const { octokit } = pagedOctokit(runs, { maxPage: 1 });
+    expect(await clientWith(octokit).getChecksConclusion("o-short", "r", "sha")).toBe("pending");
+  });
+
+  it("the CI failure report also reads every page", async () => {
+    const runs = Array.from({ length: 120 }, (_, i) => green(i));
+    runs[110] = { ...runs[110]!, conclusion: "failure" };
+    const { octokit } = pagedOctokit(runs);
+    const report = await clientWith(octokit).getCiFailureReport("o-paged-r", "r", "sha");
+    expect(report.jobs).toHaveLength(1);
+  });
+});

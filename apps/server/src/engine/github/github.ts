@@ -443,6 +443,46 @@ function excludingApp<T extends { app?: { slug?: string | null } | null }>(
   return opts.excludeApp ? runs.filter((r) => r.app?.slug !== opts.excludeApp) : runs;
 }
 
+/** Page size and page cap for {@link listAllCheckRuns}: up to 1000 runs. */
+const CHECK_RUNS_PER_PAGE = 100;
+const MAX_CHECK_RUN_PAGES = 10;
+
+type CheckRunsPage = Awaited<ReturnType<Octokit["rest"]["checks"]["listForRef"]>>["data"];
+
+/**
+ * Every check run on `ref` (`filter: "latest"`), read page by page.
+ *
+ * `checks.listForRef` serves 30 runs by default, and a head with a large
+ * matrix carries more, so a single call can miss a red or still-running job.
+ * `complete` is false when the pages read fall short of the `total_count`
+ * GitHub reported (the page cap was hit, or a page came back short), so a
+ * caller deciding a merge can treat the unread remainder as unknown.
+ */
+async function listAllCheckRuns(
+  kit: Octokit,
+  owner: string,
+  repo: string,
+  ref: string,
+): Promise<{ runs: CheckRunsPage["check_runs"]; complete: boolean }> {
+  const runs: CheckRunsPage["check_runs"] = [];
+  let total = 0;
+  for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page++) {
+    const { data } = await kit.rest.checks.listForRef({
+      owner,
+      repo,
+      ref,
+      filter: "latest",
+      per_page: CHECK_RUNS_PER_PAGE,
+      page,
+    });
+    const batch = data.check_runs ?? [];
+    runs.push(...batch);
+    total = typeof data.total_count === "number" ? data.total_count : runs.length;
+    if (runs.length >= total || batch.length < CHECK_RUNS_PER_PAGE) break;
+  }
+  return { runs, complete: runs.length >= total };
+}
+
 /** A check run, as much of it as the de-dupe below needs. */
 type IdentifiableRun = {
   name?: string | null;
@@ -2640,11 +2680,12 @@ export class GitHubClient {
     // while the run still recorded success. Check runs alone are a usable
     // signal, so the status leg degrades to "no status contexts" instead.
     const [checksRes, statusRes] = await Promise.allSettled([
-      kit.rest.checks.listForRef({ owner, repo, ref, filter: "latest" }),
+      listAllCheckRuns(kit, owner, repo, ref),
       kit.rest.repos.getCombinedStatusForRef({ owner, repo, ref }),
     ]);
     if (checksRes.status === "rejected") throw checksRes.reason;
-    const checks = checksRes.value.data;
+    const checks = { check_runs: checksRes.value.runs };
+    const checksComplete = checksRes.value.complete;
     if (statusRes.status === "rejected") noteMissingCombinedStatus(owner, statusRes.reason);
     // The degraded shape is EMPTY, not green: `statuses: []` makes every use of
     // `state` below inert (both the pending and the failing test are gated on
@@ -2666,8 +2707,18 @@ export class GitHubClient {
     const pendingCount = runPendingCount + (statusPending ? statuses.length : 0);
     const settledCount = runs.length - runPendingCount + (statusPending ? 0 : statuses.length);
 
-    if (runs.length === 0 && statuses.length === 0) {
+    if (runs.length === 0 && statuses.length === 0 && checksComplete) {
       return { state: "none", settledCount: 0, pendingCount: 0 };
+    }
+
+    // Runs GitHub reported but the pages did not deliver are unknown, so the
+    // ref cannot be judged settled: report `pending` (never `passing` or
+    // `failing` from a partial read), dated from no particular entry.
+    if (!checksComplete && runPendingCount === 0 && !statusPending) {
+      const runFailingRead = runs.some(
+        (r) => r.conclusion === "failure" || r.conclusion === "timed_out",
+      );
+      if (!runFailingRead) return { state: "pending", settledCount, pendingCount, pendingSince: null };
     }
 
     if (runPendingCount > 0 || statusPending) {
@@ -2749,8 +2800,8 @@ export class GitHubClient {
    * **Bounded on purpose.** `resolvePrState` awaits this synchronously on the
    * dispatch path a webhook handler takes, BEFORE any disposition is taken — so
    * it is paid in full even on dispatches that go on to skip as
-   * `already-reviewed` / `on-hold` / `run-in-flight`. `checks.listForRef`
-   * returns up to 30 runs, and the first cut of this method downloaded every
+   * `already-reviewed` / `on-hold` / `run-in-flight`. The check-run listing
+   * is read in full ({@link listAllCheckRuns}), and the first cut of this method downloaded every
    * failed one's FULL log concurrently, uncapped and with no deadline: thirty
    * multi-megabyte strings resident at once, on a host with a 2 GB agent cap and
    * no swap. Hence {@link CI_LOG_FETCH_CONCURRENCY},
@@ -2764,12 +2815,7 @@ export class GitHubClient {
     opts: ChecksQueryOptions = {},
   ): Promise<CiFailureReport> {
     const kit = await this.kit(owner);
-    const { data } = await kit.rest.checks.listForRef({
-      owner,
-      repo,
-      ref,
-      filter: "latest",
-    });
+    const data = { check_runs: (await listAllCheckRuns(kit, owner, repo, ref)).runs };
 
     // Superseded attempts are dropped BEFORE the failure filter, or the report
     // hands the fix agent a red job that has since been re-run green — a real
@@ -3188,9 +3234,9 @@ const MAX_CI_LOG_EXCERPT_BYTES = 16_000;
 const MAX_CI_LOG_SCAN_BYTES = 512 * 1024;
 
 /**
- * How many failed checks we resolve at once. `checks.listForRef` defaults to 30
- * runs and each resolution holds a whole job log in memory, so unbounded
- * `Promise.all` means up to 30 concurrent multi-megabyte strings — see
+ * How many failed checks we resolve at once. A ref can carry many failed runs
+ * and each resolution holds a whole job log in memory, so unbounded
+ * `Promise.all` means dozens of concurrent multi-megabyte strings — see
  * {@link GitHubClient.getCiFailureReport} for why that lands on the dispatch
  * path whether or not the dispatch goes anywhere.
  */
