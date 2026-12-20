@@ -94,10 +94,11 @@ jobs:
           include-hidden-files: true
 
   # Deploy the built site. The only job holding CLOUDFLARE_API_TOKEN; it never
-  # installs the workspace: it checks out only wrangler.jsonc, downloads
-  # dist-site/, and runs a pinned wrangler (fetched with lifecycle scripts off —
-  # an assets-only deploy needs neither workerd nor esbuild's install step).
-  # Keep the wrangler version in step with the lockfile's.
+  # installs the workspace: it checks out only wrangler.jsonc and the
+  # .github/deploy-tools install, downloads dist-site/, and runs the wrangler
+  # that install's committed lockfile pins (npm ci, lifecycle scripts off — an
+  # assets-only deploy needs neither workerd nor esbuild's install step).
+  # Keep that wrangler version in step with pnpm-lock.yaml's.
   deploy:
     needs: build
     runs-on: ubuntu-latest
@@ -110,13 +111,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: apps/evals/wrangler.jsonc
+          sparse-checkout: |
+            apps/evals/wrangler.jsonc
+            .github/deploy-tools/package.json
+            .github/deploy-tools/package-lock.json
           sparse-checkout-cone-mode: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           check-latest: true
+
+      # Before the site is downloaded, and without the token: only the
+      # lockfile's packages, with no install scripts.
+      - name: Install wrangler from the committed lockfile
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .github/deploy-tools
 
       - name: Download the site
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -125,8 +135,7 @@ jobs:
           path: apps/evals/dist-site
 
       - name: Deploy to Cloudflare
-        run: npx --yes wrangler@4.171.0 deploy
+        run: ../../.github/deploy-tools/node_modules/.bin/wrangler deploy
         working-directory: apps/evals
         env:
-          npm_config_ignore_scripts: "true"
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

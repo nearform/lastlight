@@ -187,9 +187,12 @@ run; nothing in the build needs one). That job uploads the tarballs or the built
 site as an artifact. The npm `npm` job downloads the tarballs and runs
 `npm publish <tarball> --access public --provenance` (same order, same
 skip-if-already-published check); each site's `deploy` job checks out only its
-`wrangler.jsonc`, downloads the site and runs `npx --yes wrangler@<version>
-deploy` with lifecycle scripts off. The wrangler version is pinned in both site
-workflows: bump it there when the lockfile's wrangler moves.
+`wrangler.jsonc` and `.github/deploy-tools/`, installs wrangler from that
+directory's committed `package-lock.json` (`npm ci --ignore-scripts`), downloads
+the site and runs that wrangler's `deploy`. When the workspace lockfile's
+wrangler moves, bump `.github/deploy-tools/package.json` to the same exact
+version and regenerate its lockfile with
+`npm install --package-lock-only --ignore-scripts` in that directory.
 
 Both environments allow only `main` and the release tag patterns (`v*`,
 `agentic-pi-v*`), and a repository ruleset limits who may create those tags. So
