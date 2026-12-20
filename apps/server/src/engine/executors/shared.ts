@@ -349,6 +349,39 @@ export function serverArtifacts(config: ExecutorConfig, hostRepoDir: string): Se
 }
 
 /**
+ * How a run learns the GitHub repository id of its target (installed at boot,
+ * `setArtifactRepoIdResolver`); unset ⇒ nothing is recorded, and the unsigned
+ * public media route serves none of the repo's artifacts.
+ */
+export type ArtifactRepoIdResolver = (owner: string, repo: string) => Promise<number>;
+let artifactRepoIdResolver: ArtifactRepoIdResolver | undefined;
+
+export function setArtifactRepoIdResolver(fn: ArtifactRepoIdResolver | undefined): void {
+  artifactRepoIdResolver = fn;
+}
+
+/**
+ * Record, beside the repo's stored artifacts, the GitHub repository id they
+ * are written for — once per repo (the first id stays; see
+ * `BuildAssetStore.recordRepoId`). Best-effort: a failed lookup records
+ * nothing, which only keeps the unsigned media route closed.
+ */
+export async function recordArtifactRepo(art: ServerArtifacts | undefined): Promise<void> {
+  const resolve = artifactRepoIdResolver;
+  if (!art || !resolve) return;
+  const { owner, repo } = art.ref;
+  try {
+    if (art.store.repoIdOf(owner, repo) !== undefined) return;
+    const outcome = art.store.recordRepoId(owner, repo, await resolve(owner, repo));
+    if (outcome === "conflict") {
+      log.warn("artifacts stored under this repo name belong to another repository id; it stays recorded", { repo: `${owner}/${repo}` });
+    }
+  } catch (err: unknown) {
+    log.warn("Could not record the repository id of build assets", { repo: `${owner}/${repo}`, err });
+  }
+}
+
+/**
  * Caps on one stage/harvest of a run's docs. The harvest side reads a
  * directory the agent wrote, so "a handful of markdown files" is a hope, not a
  * bound; screenshots are the largest thing legitimately there.

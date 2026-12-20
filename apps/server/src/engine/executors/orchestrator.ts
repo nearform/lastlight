@@ -90,6 +90,7 @@ import {
   skillBundleKey,
   snapshotArtifacts,
   stageArtifactsIn,
+  recordArtifactRepo,
   UnsafeBundlePathError,
 } from "./shared.js";
 
@@ -1217,6 +1218,7 @@ async function withWorkspaceArtifacts<T>(
     ctx.config,
     hostRepoDirFor(prov, ctx.prePopulate, ctx.config.buildAssetsRelocated === true),
   );
+  await recordArtifactRepo(artifacts);
   stageArtifactsIn(artifacts);
   try {
     return await fn();
@@ -1239,6 +1241,7 @@ async function withCommandArtifacts<T>(
     ctx.config,
     hostRepoDirFor(prov, ctx.prePopulate, ctx.config.buildAssetsRelocated === true),
   );
+  await recordArtifactRepo(artifacts);
   const before = snapshotArtifacts(artifacts);
   try {
     return await fn();

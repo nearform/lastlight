@@ -1507,7 +1507,8 @@ Runtime:
   on the authenticated route, 404 on the public media route). The public media
   route needs a `?sig=` the harness adds when it posts a run's message
   (`src/admin/artifact-url.ts`; HMAC from `ADMIN_SECRET`, no expiry); a URL
-  with no `sig` is served only for a managed repo GitHub reports public
+  with no `sig` is served only for a managed repo GitHub reports public, whose
+  GitHub id equals the one recorded beside its artifacts (`.repo-id`)
   (`src/admin/artifact-visibility.ts`, fail closed). Equivalent config:
   `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root

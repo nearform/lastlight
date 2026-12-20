@@ -1933,9 +1933,9 @@ describe("public artifact route: unsigned URLs on public repos", () => {
   const goodSig = () =>
     artifactSig(artifactUrlKey("test-secret"), { owner: "acme", repo: "widget", key: "issue-1", doc: "home.png" });
   // A GitHub client whose only used method is the visibility read, counted.
-  const fakeGithub = (answer: () => Promise<"public" | "private" | "internal">) => {
-    const getRepoVisibility = vi.fn(async (_owner: string, _repo: string) => answer());
-    return { client: { getRepoVisibility } as unknown as GitHubClient, getRepoVisibility };
+  const fakeGithub = (answer: () => Promise<"public" | "private" | "internal">, id = 42) => {
+    const getRepoVisibility = vi.fn(async (_owner: string, _repo: string) => ({ visibility: await answer(), id }));
+    return { client: { getRepoIdentity: getRepoVisibility } as unknown as GitHubClient, getRepoVisibility };
   };
   const mount = (github: GitHubClient) => {
     const app = new Hono();
@@ -1948,6 +1948,7 @@ describe("public artifact route: unsigned URLs on public repos", () => {
     dir = mkdtempSync(join(tmpdir(), "ll-public-unsigned-"));
     new BuildAssetStore(dir).write({ owner: "acme", repo: "widget", issueKey: "issue-1" }, "home.png", "PNG-BYTES");
     new BuildAssetStore(dir).write({ owner: "other", repo: "thing", issueKey: "issue-1" }, "home.png", "PNG-BYTES");
+    new BuildAssetStore(dir).recordRepoId("acme", "widget", 42);
     setStoredRepoApproval({ requireApproval: false, approved: ["acme/widget"] });
   });
   afterEach(() => {
@@ -1991,6 +1992,18 @@ describe("public artifact route: unsigned URLs on public repos", () => {
     const res = await get(mount(gh.client), "/admin/api/public/artifacts/other/thing/issue-1/home.png");
     expect(res.status).toBe(404);
     expect(gh.getRepoVisibility).not.toHaveBeenCalled();
+  });
+
+  it("404s an unsigned URL when the public repo under the name is not the one the artifacts were recorded for", async () => {
+    const res = await get(mount(fakeGithub(async () => "public", 4242).client), base);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toContain("PNG-BYTES");
+  });
+
+  it("404s an unsigned URL when no repository id was recorded with the artifacts", async () => {
+    setStoredRepoApproval({ requireApproval: false, approved: ["acme/widget", "other/thing"] });
+    const res = await get(mount(fakeGithub(async () => "public").client), "/admin/api/public/artifacts/other/thing/issue-1/home.png");
+    expect(res.status).toBe(404);
   });
 
   it("404s a wrong signature even on a public repo", async () => {

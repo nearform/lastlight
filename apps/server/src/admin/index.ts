@@ -59,7 +59,8 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   // A URL needs `?sig=`, an HMAC over owner/repo/key/doc the harness adds when
   // it posts a run's message (artifact-url.ts). The one exception: a URL with
   // NO signature (an embed posted before signing existed) is served when the
-  // repo is managed and PUBLIC on GitHub (artifact-visibility.ts) — anything
+  // repo is managed, PUBLIC on GitHub and still the repository id recorded
+  // with its artifacts (artifact-visibility.ts) — anything
   // else, or a lookup that fails, needs the signature. A wrong signature is a
   // 404 everywhere. Every refusal is a plain 404, so the route says nothing
   // about what exists.
@@ -69,8 +70,9 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   const urlKey = config.adminSecret ? artifactUrlKey(config.adminSecret) : null;
   const github = config.github;
   const mayServeUnsigned = createUnsignedArtifactGate({
-    lookup: github ? (owner, repo) => github.getRepoVisibility(owner, repo) : null,
+    lookup: github ? (owner, repo) => github.getRepoIdentity(owner, repo) : null,
     isManaged: isManagedRepo,
+    recordedRepoId: (owner, repo) => publicArtifactStore?.repoIdOf(owner, repo),
   });
   app.get("/admin/api/public/artifacts/:owner/:repo/:key/:doc", async (c) => {
     const { owner, repo, key, doc } = c.req.param();

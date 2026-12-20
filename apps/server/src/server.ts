@@ -51,6 +51,7 @@ import { discoverIssuesReadyForAgent } from "./cron/issue-discovery.js";
 import { mountAdmin } from "./admin/index.js";
 import { mcpCallbackHandler } from "./admin/mcp-routes.js";
 import { McpAuthStore } from "./engine/mcp-auth-store.js";
+import { setArtifactRepoIdResolver } from "./engine/executors/shared.js";
 import { MCP_CALLBACK_PATH, McpOAuthService } from "./engine/mcp-oauth.js";
 import { getMcpTokenProvider, setMcpTokenProvider } from "./engine/mcp-token-provider.js";
 import { cleanupOrphanedSandboxes } from "./sandbox/index.js";
@@ -635,6 +636,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     : config.githubToken
       ? GitHubClient.withToken(config.githubToken)
       : null;
+  // Server-mode artifacts record the GitHub repository id they were written
+  // for; the unsigned public media route serves only while the name still
+  // answers with that id (admin/artifact-visibility.ts).
+  setArtifactRepoIdResolver(github ? async (owner, repo) => (await github.getRepoIdentity(owner, repo)).id : undefined);
 
   // The `last-light/review` check is a PROJECTION OF RUN STATE (09 → S2): this
   // is the one wiring that makes every terminal transition — a durable run's
@@ -2157,6 +2162,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // may have installed its own since).
     if (getInstalledBlobStore() === blobStore) installBlobStore(undefined);
     if (getMcpTokenProvider() === mcpOAuth.tokenProvider) setMcpTokenProvider(undefined);
+    setArtifactRepoIdResolver(undefined);
     if (!telemetryShutdownStarted) {
       telemetryShutdownStarted = true;
       await shutdownTelemetry();

@@ -1903,15 +1903,19 @@ export class GitHubClient {
   }
 
   /**
-   * Whether a repo is public on GitHub: `"public"`, `"private"` or
-   * `"internal"` (an enterprise repo visible to the enterprise only). Throws
-   * when the repo can't be read (no installation, 404, network error).
+   * The repository GitHub serves under `owner/repo` now: its numeric `id`
+   * (stable across renames and never reused, unlike the name) and whether it
+   * is public — `"public"`, `"private"` or `"internal"` (an enterprise repo
+   * visible to the enterprise only). Throws when the repo can't be read (no
+   * installation, 404, network error).
    */
-  async getRepoVisibility(owner: string, repo: string): Promise<"public" | "private" | "internal"> {
+  async getRepoIdentity(owner: string, repo: string): Promise<{ id: number; visibility: "public" | "private" | "internal" }> {
     const kit = await this.kit(owner);
     const { data } = await kit.rest.repos.get({ owner, repo });
-    if (data.private) return data.visibility === "internal" ? "internal" : "private";
-    return data.visibility === "internal" || data.visibility === "private" ? data.visibility : "public";
+    const visibility = data.private
+      ? data.visibility === "internal" ? "internal" : "private"
+      : data.visibility === "internal" || data.visibility === "private" ? data.visibility : "public";
+    return { id: Number(data.id), visibility };
   }
 
   /**

@@ -176,6 +176,9 @@ function isInside(parent: string, child: string): boolean {
   return c === p || c.startsWith(p + sep);
 }
 
+/** Beside a repo's run dirs: the GitHub repository id its artifacts were written for. */
+const REPO_ID_FILE = ".repo-id";
+
 export class BuildAssetStore {
   readonly root: string;
 
@@ -267,6 +270,41 @@ export class BuildAssetStore {
     const rel = this.relFile(ref, file);
     writeAgentFile(this.ensureRoot(), rel, content);
     this.invalidate(ref.owner, ref.repo);
+  }
+
+  /**
+   * The GitHub repository id recorded for `<owner>/<repo>`'s artifacts (in
+   * `<owner>/<repo>/.repo-id`), or undefined when none was recorded. The
+   * unsigned public media route serves only while GitHub still reports this id
+   * for the name, so a repo that later takes the name never reads them.
+   */
+  repoIdOf(owner: string, repo: string): number | undefined {
+    assertSafeSegment(owner, "owner");
+    assertSafeSegment(repo, "repo");
+    const root = this.realRoot();
+    if (!root) return undefined;
+    let buf: Buffer | undefined;
+    try {
+      buf = readAgentFile(root, `${owner}/${repo}/${REPO_ID_FILE}`, { maxBytes: 64 });
+    } catch (err: unknown) {
+      if (err instanceof AgentFsError) return undefined;
+      throw err;
+    }
+    const text = buf?.toString("utf-8").trim() ?? "";
+    return /^[1-9][0-9]{0,15}$/.test(text) ? Number(text) : undefined;
+  }
+
+  /**
+   * Record the repository id for `<owner>/<repo>`'s artifacts. The first id
+   * stays: a different id later (another repository under the same name) is
+   * answered `"conflict"` and changes nothing.
+   */
+  recordRepoId(owner: string, repo: string, id: number): "recorded" | "same" | "conflict" {
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`invalid repository id: ${id}`);
+    const current = this.repoIdOf(owner, repo);
+    if (current !== undefined) return current === id ? "same" : "conflict";
+    writeAgentFile(this.ensureRoot(), `${owner}/${repo}/${REPO_ID_FILE}`, `${id}\n`);
+    return "recorded";
   }
 
   /** List the `<owner>/<repo>` run keys present in the store (issueKeys). */

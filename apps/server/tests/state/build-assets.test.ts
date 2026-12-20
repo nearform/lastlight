@@ -304,3 +304,39 @@ describe("BuildAssetStore path traversal", () => {
     expect(() => store.listKeys("..", "widget")).toThrow();
   });
 });
+
+describe("the repository id recorded with a repo's artifacts", () => {
+  it("records the first id, keeps it when a different repository later answers to the name, and lists it as no key", () => {
+    const store = new BuildAssetStore(root);
+    expect(store.repoIdOf("acme", "widget")).toBeUndefined();
+    store.write(REF, "a.md", "x");
+    expect(store.recordRepoId("acme", "widget", 42)).toBe("recorded");
+    expect(store.recordRepoId("acme", "widget", 42)).toBe("same");
+    expect(store.recordRepoId("acme", "widget", 99)).toBe("conflict");
+    expect(store.repoIdOf("acme", "widget")).toBe(42);
+    expect(store.listKeys("acme", "widget")).toEqual(["issue-42"]);
+  });
+
+  it("a run records the id its resolver reports before the phase, once per repository", async () => {
+    const { recordArtifactRepo, setArtifactRepoIdResolver } = await import("#src/engine/executors/shared.js");
+    const store = new BuildAssetStore(root);
+    const calls: string[] = [];
+    setArtifactRepoIdResolver(async (owner, repo) => {
+      calls.push(`${owner}/${repo}`);
+      return 42;
+    });
+    try {
+      const art = { store, ref: REF, dir: join(root, "x"), repoDir: root };
+      await recordArtifactRepo(art);
+      await recordArtifactRepo(art);
+      expect(store.repoIdOf("acme", "widget")).toBe(42);
+      expect(calls).toEqual(["acme/widget"]);
+      // No resolver installed: nothing recorded, nothing thrown.
+      setArtifactRepoIdResolver(undefined);
+      await recordArtifactRepo({ ...art, ref: { owner: "acme", repo: "other", issueKey: "issue-1" } });
+      expect(store.repoIdOf("acme", "other")).toBeUndefined();
+    } finally {
+      setArtifactRepoIdResolver(undefined);
+    }
+  });
+});

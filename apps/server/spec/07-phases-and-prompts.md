@@ -413,11 +413,16 @@ message (`ctx.notify` → `bootDurable`'s `notify`, `signArtifactUrls` in
 `src/admin/artifact-url.ts`), appending `?sig=` — a base64url HMAC-SHA256 over
 the decoded `owner/repo/key/doc` with a key derived from `ADMIN_SECRET`
 (label `artifact-url:v1`). The public route answers `404` to a wrong signature,
-and to a missing one unless the repo is managed and public on GitHub: an
+and to a missing one unless the repo is managed and public on GitHub and
+GitHub's numeric id for it equals the id recorded beside its artifacts: an
 unsigned URL (a comment posted before signing) still renders there, because
 the media isn't secret (`src/admin/artifact-visibility.ts`; the visibility
-read is cached per repo, and a private repo or a failed read needs the
-signature). Signed URLs do not expire, so old comments keep rendering; rotating
+read is cached per repo, and a private repo, a failed read, no recorded id or
+another id needs the signature). The id is recorded in
+`<owner>/<repo>/.repo-id` by the first server-mode phase on the repo
+(`recordArtifactRepo`) and never replaced, so a repository that later takes a
+released name does not read the earlier one's media; a repo whose artifacts
+predate the record serves unsigned URLs again after its next server-mode run. Signed URLs do not expire, so old comments keep rendering; rotating
 `ADMIN_SECRET` revokes them all. The public route serves raster
 images and videos only (`.svg` answers 404; the authenticated route serves it as
 `text/plain`), and every artifact response carries `X-Content-Type-Options:

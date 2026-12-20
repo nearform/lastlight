@@ -3,9 +3,12 @@
  *
  * Comments posted before artifact URLs were signed embed unsigned URLs. Those
  * keep working only where the media isn't secret: a repository that is PUBLIC
- * on GitHub. Everything else (a private or internal repo, a repo that isn't
- * managed, a lookup that fails or has no client) answers `false`, so the route
- * fails closed and needs a valid signature.
+ * on GitHub AND is the same repository (by GitHub's numeric id) its artifacts
+ * were recorded for — a repo that later takes a released owner/repo name
+ * never reads an earlier repo's media. Everything else (a private or internal
+ * repo, a repo that isn't managed, no recorded id, another id, a lookup that
+ * fails or has no client) answers `false`, so the route fails closed and needs
+ * a valid signature.
  *
  * The route is unauthenticated, so this must not turn it into a GitHub request
  * amplifier: an unmanaged repo is refused before any lookup, answers are cached
@@ -14,11 +17,19 @@
 
 export type RepoVisibility = "public" | "private" | "internal";
 
+/** What GitHub reports for a name now: the repository's visibility and numeric id. */
+export interface RepoIdentity {
+  visibility: RepoVisibility;
+  id: number;
+}
+
 export interface UnsignedArtifactGateDeps {
-  /** Reads the repo's visibility from GitHub; throws when it can't. Unset ⇒ never public. */
-  lookup?: ((owner: string, repo: string) => Promise<RepoVisibility>) | null;
+  /** Reads the repo's visibility and id from GitHub; throws when it can't. Unset ⇒ never public. */
+  lookup?: ((owner: string, repo: string) => Promise<RepoIdentity>) | null;
   /** The managed-repo allowlist (`isManagedRepo`). */
   isManaged: (fullName: string) => boolean;
+  /** The repository id recorded with the repo's stored artifacts (`BuildAssetStore.repoIdOf`); undefined ⇒ never unsigned. */
+  recordedRepoId: (owner: string, repo: string) => number | undefined;
   now?: () => number;
   /** How long an answer from GitHub is reused. Default 10 min. */
   ttlMs?: number;
@@ -35,12 +46,13 @@ export function createUnsignedArtifactGate(deps: UnsignedArtifactGateDeps): MayS
   const ttlMs = deps.ttlMs ?? 10 * 60_000;
   const errorTtlMs = deps.errorTtlMs ?? 60_000;
   const maxEntries = Math.max(1, deps.maxEntries ?? 1000);
-  const cache = new Map<string, { isPublic: boolean; expiresAt: number }>();
-  const inflight = new Map<string, Promise<boolean>>();
+  // The cached answer is the public repo's id, or null for "not public / unknown".
+  const cache = new Map<string, { publicId: number | null; expiresAt: number }>();
+  const inflight = new Map<string, Promise<number | null>>();
 
-  const remember = (key: string, isPublic: boolean, ttl: number): void => {
+  const remember = (key: string, publicId: number | null, ttl: number): void => {
     cache.delete(key);
-    cache.set(key, { isPublic, expiresAt: now() + ttl });
+    cache.set(key, { publicId, expiresAt: now() + ttl });
     while (cache.size > maxEntries) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
@@ -53,28 +65,36 @@ export function createUnsignedArtifactGate(deps: UnsignedArtifactGateDeps): MayS
     if (!lookup || !owner || !repo) return false;
     const fullName = `${owner}/${repo}`;
     if (!deps.isManaged(fullName)) return false;
+    let recorded: number | undefined;
+    try {
+      recorded = deps.recordedRepoId(owner, repo);
+    } catch {
+      return false;
+    }
+    if (recorded === undefined) return false;
     const key = fullName.toLowerCase();
 
     const hit = cache.get(key);
-    if (hit && hit.expiresAt > now()) return hit.isPublic;
+    if (hit && hit.expiresAt > now()) return hit.publicId === recorded;
     if (hit) cache.delete(key);
 
-    const pending = inflight.get(key);
-    if (pending) return pending;
-
-    const request = (async () => {
-      try {
-        const isPublic = (await lookup(owner, repo)) === "public";
-        remember(key, isPublic, ttlMs);
-        return isPublic;
-      } catch {
-        remember(key, false, errorTtlMs);
-        return false;
-      } finally {
-        inflight.delete(key);
-      }
-    })();
-    inflight.set(key, request);
-    return request;
+    let pending = inflight.get(key);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const found = await lookup(owner, repo);
+          const publicId = found.visibility === "public" && Number.isSafeInteger(found.id) ? found.id : null;
+          remember(key, publicId, ttlMs);
+          return publicId;
+        } catch {
+          remember(key, null, errorTtlMs);
+          return null;
+        } finally {
+          inflight.delete(key);
+        }
+      })();
+      inflight.set(key, pending);
+    }
+    return (await pending) === recorded;
   };
 }
