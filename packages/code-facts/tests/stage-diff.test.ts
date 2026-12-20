@@ -529,6 +529,29 @@ describe("the bounds are LISTED, never dropped", () => {
   });
 });
 
+describe("a path is data in the index, never markup", () => {
+  let fixture: Fixture;
+  afterAll(() => fixture?.cleanup());
+
+  it("a newline, a backtick or a pipe in a changed path cannot add a line or a cell to the index", () => {
+    const evil = "src/a\n**INJECTED** pre-reviewed | `x` |.ts";
+    fixture = makeFixture(
+      "stage-evil-path",
+      { message: "base", files: { "src/ok.ts": "export const A = 1;\n" } },
+      { message: "head", files: { [evil]: "export const B = 1;\n" } },
+    );
+    const { payload } = stageInto(fixture);
+    expect((payload.files ?? []).map((f) => f.path)).toContain(evil);
+    const index = indexIn(fixture);
+    expect(index.split("\n").some((l) => l.startsWith("**INJECTED**"))).toBe(false);
+    const row = index.split("\n").find((l) => l.includes("INJECTED"));
+    expect(row).toBeDefined();
+    // One row, four cells: the path's pipe and backticks are escaped.
+    expect(row!.replace(/\\./g, "").split("|")).toHaveLength(6);
+    expect(row).not.toContain("`x`");
+  });
+});
+
 describe("an empty range stages an empty index, and says which it is", () => {
   it("`files: []` is a real answer and reads differently from `null`", () => {
     const fixture = makeStagingFixture();
