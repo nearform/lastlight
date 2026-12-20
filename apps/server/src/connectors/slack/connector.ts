@@ -118,6 +118,8 @@ export class SlackConnector extends MessagingConnector {
   private bolt: App | null = null;
   private slackConfig: SlackConnectorConfig;
   private userCache = new Map<string, string>(); // userId → username
+  /** userId → the user's own team / enterprise, as `users.info` reports them. */
+  private userWorkspaceCache = new Map<string, { teamId?: string; enterpriseId?: string }>();
   /** Bounded set of processed Events API delivery ids, to drop Slack retries. */
   private seenEventIds = new Set<string>();
   private seenEventOrder: string[] = [];
@@ -241,24 +243,51 @@ export class SlackConnector extends MessagingConnector {
    * ("everyone") must still mean everyone in OUR workspace: the sender's team
    * (or enterprise) must be the bot's own or the configured team id, unless
    * `SLACK_ALLOWED_WORKSPACE` is `*` or `SLACK_ALLOWED_USERS` names the user.
-   * Fails closed when neither the home workspace nor a team id is known.
+   *
+   * The sender's team is `userTeam` — a field naming the SENDER's own
+   * workspace (`user_team` on an event, `user.team_id` on a click) — else
+   * the team `users.info` reports for the user. Never the event's `team` /
+   * `team.id`, which names the workspace the event happened in: ours, for a
+   * Slack Connect user in a shared channel. The enterprise comes only from
+   * `users.info`. Fails closed with no user, or when neither the home
+   * workspace nor a team id is known.
    */
-  private async fromAllowedWorkspace(
-    userId: string,
-    teamId: string | undefined,
-    enterpriseId: string | undefined,
-  ): Promise<boolean> {
+  private async fromAllowedWorkspace(userId: string, userTeam: string | undefined): Promise<boolean> {
     if (userId && this.config.allowedUsers.includes(userId)) return true;
     const want = this.slackConfig.allowedWorkspace?.trim();
     if (want === "*") return true;
+    if (!userId) return false;
     const accepted = new Set<string>();
     if (want && SLACK_TEAM_ID_RE.test(want)) accepted.add(want);
     const home = await this.homeWorkspace();
     if (home.teamId) accepted.add(home.teamId);
     if (home.enterpriseId) accepted.add(home.enterpriseId);
-    const ok = (Boolean(teamId) && accepted.has(teamId!)) || (Boolean(enterpriseId) && accepted.has(enterpriseId!));
-    if (!ok) log.info("Ignoring a Slack user from outside the allowed workspace", { platformUserId: userId, teamId, enterpriseId });
+    if (accepted.size === 0) {
+      log.info("Ignoring a Slack user: the allowed workspace is unknown", { platformUserId: userId });
+      return false;
+    }
+    if (userTeam && accepted.has(userTeam)) return true;
+    const own = await this.userWorkspace(userId);
+    const teamId = userTeam ?? own.teamId;
+    const ok = (Boolean(teamId) && accepted.has(teamId!)) || (Boolean(own.enterpriseId) && accepted.has(own.enterpriseId!));
+    if (!ok) log.info("Ignoring a Slack user from outside the allowed workspace", { platformUserId: userId, teamId, enterpriseId: own.enterpriseId });
     return ok;
+  }
+
+  /** The user's own team and enterprise from `users.info` (cached); empty when the read fails. */
+  private async userWorkspace(userId: string): Promise<{ teamId?: string; enterpriseId?: string }> {
+    const cached = this.userWorkspaceCache.get(userId);
+    if (cached) return cached;
+    try {
+      const result = await this.web.users.info({ user: userId });
+      const user = result.user as { team_id?: unknown; enterprise_user?: { enterprise_id?: unknown } } | undefined;
+      const found = { teamId: str(user?.team_id), enterpriseId: str(user?.enterprise_user?.enterprise_id) };
+      if (found.teamId || found.enterpriseId) this.userWorkspaceCache.set(userId, found);
+      return found;
+    } catch (err: unknown) {
+      log.warn("Could not read a Slack user's workspace", { platformUserId: userId, err });
+      return {};
+    }
   }
 
   async stop(): Promise<void> {
@@ -505,9 +534,9 @@ export class SlackConnector extends MessagingConnector {
     // rewritten, so a refused click leaves the buttons in place for someone
     // who is allowed to press them.
     const clickerId = typeof payload.user?.id === "string" ? payload.user.id : "";
-    const clickerTeam = str(payload.user?.team_id) ?? str(payload.team?.id);
-    const clickerEnterprise = str(payload.user?.enterprise_id) ?? str(payload.enterprise?.id);
-    if (!this.isAllowedUser(clickerId) || !(await this.fromAllowedWorkspace(clickerId, clickerTeam, clickerEnterprise))) {
+    // The clicker's own team only: `payload.team` is the workspace the click happened in.
+    const clickerTeam = str(payload.user?.team_id);
+    if (!this.isAllowedUser(clickerId) || !(await this.fromAllowedWorkspace(clickerId, clickerTeam))) {
       log.info("Ignoring approval click from a user outside the allowlist", {
         platformUserId: clickerId,
         actionId,
@@ -600,18 +629,23 @@ export class SlackConnector extends MessagingConnector {
     } else if (event.type === "app_mention") {
       await this.onAppMention(event);
     } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
-      this.onReactionEvent(event);
+      await this.onReactionEvent(event);
     }
   }
 
   /**
    * A raw `reaction_added` / `reaction_removed` event, from either mode.
-   * Synchronous and swallowing: recording a thumb must never delay an ack or
-   * surface as a webhook error, which would make Slack retry it.
+   * Swallowing: recording a thumb must never surface as a webhook error, which
+   * would make Slack retry it (webhook mode runs this after the ack). The
+   * reacting user must be named and pass the same workspace check as a
+   * message or a click.
    */
-  private onReactionEvent(event: SlackReactionEvent): void {
+  private async onReactionEvent(event: SlackReactionEvent & { user_team?: unknown }): Promise<void> {
     if (!this.reactionHandler) return;
     try {
+      const user = str(event?.user);
+      if (!user) return;
+      if (!(await this.fromAllowedWorkspace(user, str(event.user_team)))) return;
       this.reactionHandler(event);
     } catch (err: unknown) {
       log.warn("Reaction handler failed", { type: event?.type, err });
@@ -656,7 +690,7 @@ export class SlackConnector extends MessagingConnector {
     if (!this.bolt) return;
     for (const type of ["reaction_added", "reaction_removed"] as const) {
       this.bolt.event(type, async ({ event }) => {
-        this.onReactionEvent(event as unknown as SlackReactionEvent);
+        await this.onReactionEvent(event as unknown as SlackReactionEvent);
       });
     }
   }
@@ -699,9 +733,9 @@ export class SlackConnector extends MessagingConnector {
       if (!msg.thread_ts) return;
     }
 
-    // `user_team` is the sender's own workspace; `team` alone can name ours
-    // for a Slack Connect message.
-    if (!(await this.fromAllowedWorkspace(msg.user, str(msg.user_team) ?? str(msg.team), str(msg.enterprise)))) return;
+    // `user_team` is the sender's own workspace; `team` can name ours for a
+    // Slack Connect message, so it is never read (users.info decides instead).
+    if (!(await this.fromAllowedWorkspace(msg.user, str(msg.user_team)))) return;
 
     const username = await this.resolveUsername(msg.user);
 
@@ -723,7 +757,7 @@ export class SlackConnector extends MessagingConnector {
   /** A raw Slack `app_mention` event (always a channel mention). */
   private async onAppMention(event: any): Promise<void> {
     if (!event.user || !event.text) return;
-    if (!(await this.fromAllowedWorkspace(event.user, str(event.user_team) ?? str(event.team), str(event.enterprise)))) return;
+    if (!(await this.fromAllowedWorkspace(event.user, str(event.user_team)))) return;
 
     const username = await this.resolveUsername(event.user);
 

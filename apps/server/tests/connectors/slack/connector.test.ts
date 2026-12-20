@@ -93,7 +93,7 @@ describe("SlackConnector webhook receiver", () => {
     // Stub the Web API client so nothing hits the network during processing.
     (conn as any).web = {
       auth: { test: async () => ({ user_id: "UBOT", team_id: "T1" }) },
-      users: { info: async () => ({ user: { name: "alice" } }) },
+      users: { info: async () => ({ user: { name: "alice", team_id: "T1" } }) },
       assistant: { threads: { setStatus: async () => {} } },
       reactions: { add: async () => {} },
       chat: { postMessage: async () => ({ ts: "x" }), update: async () => {} },
@@ -452,6 +452,51 @@ describe("SlackConnector webhook receiver", () => {
       await settle();
       await settle();
       expect(events).toHaveLength(2);
+    });
+
+    it("judges a sender without `user_team` by their own team from users.info, never by the event's `team` (messages, mentions, clicks, reactions)", async () => {
+      // The sender's home team as Slack reports it for the user.
+      (conn as any).web.users.info = async ({ user }: { user: string }) =>
+        ({ user: { name: user, team_id: user === "UEXT" ? "TEXT" : "T1" } });
+      const actions: any[] = [];
+      conn.onApprovalAction(async (a) => { actions.push(a); });
+      const reactions: any[] = [];
+      conn.onReactionAction((e) => { reactions.push(e); });
+      const reaction = (id: string, user: string | undefined) =>
+        post(JSON.stringify({
+          type: "event_callback",
+          event_id: id,
+          team_id: "T1",
+          event: { type: "reaction_added", ...(user ? { user } : {}), reaction: "+1", item: { type: "message", channel: "C1", ts: "1.1" }, event_ts: "2.2" },
+        }));
+
+      // `team` names our workspace; the sender is not from it.
+      await dm("EvY1", { team: "T1" });
+      await post(JSON.stringify({
+        type: "event_callback",
+        event_id: "EvY2",
+        event: { type: "app_mention", channel: "C1", user: "UEXT", team: "T1", ts: "EvY2.1", text: "<@UBOT> build" },
+      }));
+      await postInteraction(approvePayload({ trigger_id: "ty1", team: { id: "T1" }, user: { id: "UEXT" } }));
+      await reaction("EvY3", "UEXT");
+      await reaction("EvY4", undefined);
+      await settle();
+      await settle();
+      expect(events).toHaveLength(0);
+      expect(actions).toHaveLength(0);
+      expect(reactions).toHaveLength(0);
+
+      // A sender of our own workspace, the same way, still gets through.
+      await post(JSON.stringify({
+        type: "event_callback",
+        event_id: "EvY5",
+        event: { type: "message", channel: "D1", channel_type: "im", user: "U1", team: "T1", ts: "EvY5.1", text: "hi" },
+      }));
+      await reaction("EvY6", "U1");
+      await settle();
+      await settle();
+      expect(events).toHaveLength(1);
+      expect(reactions).toHaveLength(1);
     });
 
     it("refuses everyone when the home workspace is unknown and no team id is configured", async () => {
