@@ -194,4 +194,13 @@ describe("DEPENDENCY_PR_ACTIONS_EFFECT", () => {
     expect(r).toMatchObject({ ok: false });
     expect(calls).toEqual([]);
   });
+
+  it("creates the hold label for the picker but never applies or removes it, whatever the turn asks", async () => {
+    const { calls, github } = fakeGitHub();
+    await run(github, VARS, { verdict: "TRIVIAL", impact: "none", addLabels: ["lastlight-ignore", "requires-human"] });
+    expect(calls).toContainEqual(["ensureLabel", "acme", "widget", "lastlight-ignore", "24292f"]);
+    const touched = calls.filter((c) => c[0] === "addLabels" || c[0] === "removeLabel").flatMap((c) => [c[4]].flat());
+    expect(touched).not.toContain("lastlight-ignore");
+    expect(touched).toContain("requires-human");
+  });
 });

@@ -27,6 +27,19 @@ import type { AppEffect, Json } from "lastlight-workflow-engine/durable";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import type { GitHubClient } from "../../../engine/github/github.js";
 import { postOnce, type RunIssue } from "./issue-actions.js";
+import {
+  DEP_FUNCTIONAL_LABEL,
+  DEP_MAJOR_HIGH_COLOR,
+  DEP_MAJOR_HIGH_LABEL,
+  DEP_MAJOR_LOW_COLOR,
+  DEP_MAJOR_LOW_LABEL,
+  DEP_MAJOR_MEDIUM_COLOR,
+  DEP_MAJOR_MEDIUM_LABEL,
+  DEP_TRIVIAL_LABEL,
+  HOLD_LABEL,
+  HOLD_LABEL_COLOR,
+  REQUIRES_HUMAN_LABEL,
+} from "../../../cron/dependabot-discovery.js";
 
 /** Label, comment, rebase-request and merge the run's dependency PR. */
 export const DEPENDENCY_PR_ACTIONS_EFFECT = "github:dependency-pr-actions";
@@ -37,17 +50,21 @@ export type Impact = "none" | "low" | "medium" | "high";
 const IMPACT_RANK: Record<Impact, number> = { none: 0, low: 1, medium: 2, high: 3 };
 const isImpact = (v: unknown): v is Impact => typeof v === "string" && v in IMPACT_RANK;
 
-/** The labels the harness owns on a dependency PR, with their colours. */
+/**
+ * The labels the harness owns on a dependency PR, with their colours (the
+ * vocabulary is `cron/dependabot-discovery.ts`'s). The hold label is only
+ * created, so a maintainer finds it in the picker: never applied or removed.
+ */
 export const DEPENDENCY_LABEL_COLORS: Readonly<Record<string, string>> = {
-  "dependency-trivial": "0e8a16",
-  "dependency-functional": "fbca04",
-  "requires-human": "b60205",
-  "dependency-major-low": "0e8a16",
-  "dependency-major-medium": "fbca04",
-  "dependency-major-high": "b60205",
-  "lastlight-ignore": "24292f",
+  [DEP_TRIVIAL_LABEL]: "0e8a16",
+  [DEP_FUNCTIONAL_LABEL]: "fbca04",
+  [REQUIRES_HUMAN_LABEL]: "b60205",
+  [DEP_MAJOR_LOW_LABEL]: DEP_MAJOR_LOW_COLOR,
+  [DEP_MAJOR_MEDIUM_LABEL]: DEP_MAJOR_MEDIUM_COLOR,
+  [DEP_MAJOR_HIGH_LABEL]: DEP_MAJOR_HIGH_COLOR,
+  [HOLD_LABEL]: HOLD_LABEL_COLOR,
 };
-const MAJOR_LABELS = ["dependency-major-low", "dependency-major-medium", "dependency-major-high"] as const;
+const MAJOR_LABELS = [DEP_MAJOR_LOW_LABEL, DEP_MAJOR_MEDIUM_LABEL, DEP_MAJOR_HIGH_LABEL] as const;
 const MAX_COMMENT = 8_000;
 
 /**
@@ -160,7 +177,7 @@ function readArgs(args: Json): DependencyPrArgs {
     ...(a.verdict === "TRIVIAL" || a.verdict === "FUNCTIONAL" ? { verdict: a.verdict } : {}),
     ...(isImpact(a.impact) ? { impact: a.impact } : {}),
     ...(a.branch === "rebase" || a.branch === "recreate" ? { branch: a.branch } : {}),
-    addLabels: Array.isArray(a.addLabels) ? a.addLabels.filter((l): l is string => l === "requires-human") : [],
+    addLabels: Array.isArray(a.addLabels) ? a.addLabels.filter((l): l is string => l === REQUIRES_HUMAN_LABEL) : [],
     comment: str(a.comment),
     auditComment: str(a.auditComment),
   };
@@ -179,14 +196,14 @@ function verdictLabels(verdict: Verdict | undefined, impact: Impact | undefined)
   const add: string[] = [];
   const remove: string[] = [];
   if (verdict === "TRIVIAL") {
-    add.push("dependency-trivial");
-    remove.push("dependency-functional", "requires-human");
+    add.push(DEP_TRIVIAL_LABEL);
+    remove.push(DEP_FUNCTIONAL_LABEL, REQUIRES_HUMAN_LABEL);
   } else if (verdict === "FUNCTIONAL") {
-    add.push("dependency-functional", "requires-human");
-    remove.push("dependency-trivial");
+    add.push(DEP_FUNCTIONAL_LABEL, REQUIRES_HUMAN_LABEL);
+    remove.push(DEP_TRIVIAL_LABEL);
   }
   if (impact && impact !== "none") {
-    const tier = `dependency-major-${impact}`;
+    const tier = { low: DEP_MAJOR_LOW_LABEL, medium: DEP_MAJOR_MEDIUM_LABEL, high: DEP_MAJOR_HIGH_LABEL }[impact];
     add.push(tier);
     remove.push(...MAJOR_LABELS.filter((l) => l !== tier));
   } else if (impact === "none") {
@@ -216,6 +233,9 @@ async function apply(deps: DependencyPrDeps, runId: string, vars: Record<string,
       ((pr as { labels?: Array<{ name?: string } | string> }).labels ?? []).map((l) => (typeof l === "string" ? l : (l.name ?? ""))),
     );
     const dispatchLabels = new Set(Array.isArray(vars.prLabels) ? vars.prLabels.filter((l): l is string => typeof l === "string") : []);
+
+    // 0. The hold label exists in the repo's picker (created, never applied).
+    await github.ensureLabel(t.owner, t.repo, HOLD_LABEL, HOLD_LABEL_COLOR).catch(() => undefined);
 
     // 1. Verdict labels (plus `requires-human` when the turn asked for it).
     const { add, remove } = verdictLabels(args.verdict, args.impact);
@@ -274,9 +294,9 @@ async function apply(deps: DependencyPrDeps, runId: string, vars: Record<string,
     } else if (/not allowed/i.test(am.reason)) {
       merge = "not-allowed";
       reason = am.reason;
-      await github.addLabels(t.owner, t.repo, t.issueNumber, ["requires-human"]);
+      await github.addLabels(t.owner, t.repo, t.issueNumber, [REQUIRES_HUMAN_LABEL]);
       applied.push("+requires-human");
-      if (!dispatchLabels.has("requires-human")) {
+      if (!dispatchLabels.has(REQUIRES_HUMAN_LABEL)) {
         await postOnce(deps, github, t, runId, NOT_ALLOWED_COMMENT);
         applied.push("comment");
       }
