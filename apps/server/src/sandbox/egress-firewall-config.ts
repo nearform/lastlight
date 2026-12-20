@@ -220,6 +220,36 @@ function corednsMatchLineForEntry(entry: string): string {
   return `        match (^|\\.)${escapedHost}\\.$`;
 }
 
+/**
+ * Concurrent connections one sandbox address may hold open through a shared
+ * egress firewall. Every sandbox of one egress mode shares that firewall, so
+ * without a per-address cap one sandbox could hold the whole connection table
+ * (and, on the open firewall, start a DNS-over-HTTPS lookup per connection).
+ * Generous for a package install's parallel downloads.
+ */
+export const FIREWALL_CONNECTIONS_PER_CLIENT = 128;
+
+/** The worker sizing both firewalls share: room for many sandboxes at their cap. */
+const FIREWALL_WORKER_LIMITS = `worker_processes auto;
+# Each proxied connection holds two descriptors; the default soft limit (1024)
+# would cap the worker below its connection count.
+worker_rlimit_nofile 16384;
+
+events { worker_connections 4096; }
+`;
+
+/** The per-address zone (stream context). */
+const FIREWALL_PER_CLIENT_ZONE = `
+  # One sandbox may not hold more than its share of this shared firewall.
+  limit_conn_zone $binary_remote_addr zone=fw_per_client:1m;`;
+
+/**
+ * The per-address cap and a short ClientHello wait (server context): a
+ * connection that never sends its ClientHello is closed in 5 s, not 30.
+ */
+const FIREWALL_PER_CLIENT_SERVER = `    limit_conn fw_per_client ${FIREWALL_CONNECTIONS_PER_CLIENT};
+    preread_timeout 5s;`;
+
 /** Build the strict nginx.conf — ssl_preread + map on SNI allowlist. */
 export function renderNginxStrictConf(): string {
   const mapLines = mergeAllowlist(dockerSandboxAllowlist()).map(nginxMapLine).join("\n");
@@ -228,8 +258,7 @@ export function renderNginxStrictConf(): string {
 
 error_log /dev/stderr warn;
 pid /tmp/nginx.pid;
-
-events { worker_connections 1024; }
+${FIREWALL_WORKER_LIMITS}
 
 # Streams (TCP/UDP). \`ssl_preread\` reads the TLS ClientHello without
 # terminating the session, exposing the SNI hostname as
@@ -238,6 +267,7 @@ events { worker_connections 1024; }
 stream {
   log_format basic '$remote_addr -> $ssl_preread_server_name -> $upstream_addr status=$status';
   access_log /dev/stdout basic;
+${FIREWALL_PER_CLIENT_ZONE}
 
   # Runtime resolver for upstream hostnames (docker's embedded DNS).
   resolver 127.0.0.11 valid=30s ipv6=off;
@@ -258,6 +288,7 @@ ${mapLines}
 
   server {
     listen 443;
+${FIREWALL_PER_CLIENT_SERVER}
     ssl_preread on;
     proxy_pass $upstream_target;
     proxy_connect_timeout 5s;
@@ -290,12 +321,12 @@ load_module /usr/lib/nginx/modules/ngx_stream_js_module.so;
 
 error_log /dev/stderr warn;
 pid /tmp/nginx.pid;
-
-events { worker_connections 1024; }
+${FIREWALL_WORKER_LIMITS}
 
 stream {
   log_format basic '$remote_addr -> $egress_open_sni -> $upstream_addr status=$status';
   access_log /dev/stdout basic;
+${FIREWALL_PER_CLIENT_ZONE}
 
   # Resolves only the DNS-over-HTTPS host the guard queries. Client SNIs are
   # never handed to this resolver: the upstream is always an IP literal.
@@ -311,6 +342,7 @@ stream {
 
   server {
     listen 443;
+${FIREWALL_PER_CLIENT_SERVER}
     js_preread guard.preread;
     proxy_pass $egress_open_target;
     proxy_connect_timeout 5s;
@@ -641,6 +673,16 @@ function resolveSignalBackend(env: NodeJS.ProcessEnv, signal: OtlpSignal): Signa
  * likewise wired to `debug` so the collector still boots cleanly and accepts
  * connections — sandboxes simply never send what isn't routed.
  */
+/** The largest OTLP request (HTTP body or gRPC message) the collector accepts. */
+const OTEL_COLLECTOR_MAX_REQUEST_MIB = 8;
+
+/**
+ * The memory the collector may hold before its memory_limiter refuses data.
+ * Below the compose service's `mem_limit` (512m), which
+ * `tests/sandbox/docker-compose.test.ts` pins.
+ */
+export const OTEL_COLLECTOR_MEMORY_LIMIT_MIB = 384;
+
 export function renderOtelCollectorConfig(opts: { active: boolean; env?: NodeJS.ProcessEnv }): string {
   const env = opts.env ?? process.env;
   const exporterBlocks: string[] = [];
@@ -662,7 +704,7 @@ export function renderOtelCollectorConfig(opts: { active: boolean; env?: NodeJS.
         : "";
       exporterBlocks.push(`  ${exporterName}:\n    ${backend.endpointField}: ${yamlQuote(backend.endpoint)}${headerLines}`);
     }
-    pipelineBlocks.push(`    ${signal}:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [${exporterName}]`);
+    pipelineBlocks.push(`    ${signal}:\n      receivers: [otlp]\n      processors: [memory_limiter, batch]\n      exporters: [${exporterName}]`);
   }
 
   if (needsDebug) exporterBlocks.push(`  debug:\n    verbosity: normal`);
@@ -683,15 +725,26 @@ export function renderOtelCollectorConfig(opts: { active: boolean; env?: NodeJS.
 # source of truth is src/sandbox/egress-firewall-config.ts.
 #
 ${statusComment}
+# Every sandbox on the host shares this collector, so what one can make it
+# hold is bounded: each request's size, the gRPC streams per connection, and
+# (memory_limiter, first in every pipeline) the memory it may fill before it
+# refuses data. The compose service's mem_limit sits above limit_mib.
 receivers:
   otlp:
     protocols:
       http:
         endpoint: 0.0.0.0:${OTEL_COLLECTOR_OTLP_HTTP_PORT}
+        max_request_body_size: ${OTEL_COLLECTOR_MAX_REQUEST_MIB * 1024 * 1024}
       grpc:
         endpoint: 0.0.0.0:${OTEL_COLLECTOR_OTLP_GRPC_PORT}
+        max_recv_msg_size_mib: ${OTEL_COLLECTOR_MAX_REQUEST_MIB}
+        max_concurrent_streams: 16
 
 processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: ${OTEL_COLLECTOR_MEMORY_LIMIT_MIB}
+    spike_limit_mib: ${Math.floor(OTEL_COLLECTOR_MEMORY_LIMIT_MIB / 4)}
   batch: {}
 
 exporters:

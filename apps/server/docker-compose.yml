@@ -297,6 +297,9 @@ services:
   otel-collector:
     image: otel/opentelemetry-collector:0.115.0
     restart: unless-stopped
+    # Every sandbox on the host shares this collector: cap what it can take from
+    # host memory. The generated config's memory_limiter refuses data below it.
+    mem_limit: 512m
     # Runs as the image's default non-root UID (10001). The harness `lastlight`
     # user is pinned to that same UID (Dockerfile `useradd -u 10001`), so the
     # collector reads the mode-0600 config the harness writes as its owner —

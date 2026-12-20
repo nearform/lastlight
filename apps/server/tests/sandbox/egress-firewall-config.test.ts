@@ -456,6 +456,51 @@ describe("otel collector config", () => {
   });
 });
 
+describe("shared sidecars bound what one sandbox can take", () => {
+  /** The `server { … }` block of a stream config (one per firewall). */
+  const serverBlock = (conf: string) => conf.slice(conf.indexOf("  server {"));
+
+  it.each([
+    ["strict", renderNginxStrictConf],
+    ["open", renderNginxOpenConf],
+  ])("the %s firewall caps connections per sandbox address and sizes the worker above it", (_mode, render) => {
+    const conf = render();
+    expect(conf).toContain("worker_processes auto;");
+    const connections = Number(conf.match(/worker_connections (\d+);/)![1]);
+    expect(connections).toBeGreaterThanOrEqual(4096);
+    expect(Number(conf.match(/worker_rlimit_nofile (\d+);/)![1])).toBeGreaterThanOrEqual(2 * connections);
+    const zone = conf.match(/limit_conn_zone \$binary_remote_addr zone=(\w+):\d+[km];/);
+    expect(zone).not.toBeNull();
+    const server = serverBlock(conf);
+    const perClient = Number(server.match(new RegExp(`limit_conn ${zone![1]} (\\d+);`))![1]);
+    expect(perClient).toBeGreaterThan(0);
+    // Room for many sandboxes at their cap on one worker.
+    expect(connections / perClient).toBeGreaterThanOrEqual(16);
+    const preread = Number(server.match(/preread_timeout (\d+)s;/)![1]);
+    expect(preread).toBeLessThanOrEqual(10);
+  });
+
+  it("the collector refuses data under memory pressure and bounds each request", () => {
+    for (const active of [true, false]) {
+      const cfg = parseYaml(
+        renderOtelCollectorConfig({ active, env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.com" } }),
+      ) as any;
+      const limiter = cfg.processors.memory_limiter;
+      expect(limiter.check_interval).toBeTruthy();
+      expect(limiter.limit_mib).toBeGreaterThan(0);
+      expect(limiter.spike_limit_mib).toBeGreaterThan(0);
+      for (const pipeline of Object.values(cfg.service.pipelines) as Array<{ processors: string[] }>) {
+        expect(pipeline.processors[0]).toBe("memory_limiter");
+      }
+      const http = cfg.receivers.otlp.protocols.http;
+      const grpc = cfg.receivers.otlp.protocols.grpc;
+      expect(http.max_request_body_size).toBeGreaterThan(0);
+      expect(grpc.max_recv_msg_size_mib).toBeGreaterThan(0);
+      expect(grpc.max_concurrent_streams).toBeGreaterThan(0);
+    }
+  });
+});
+
 describe("apex + subdomain match sanity", () => {
   // Pin behaviour: a bare entry like "github.com" must match both
   // the apex and any subdomain in both backends.

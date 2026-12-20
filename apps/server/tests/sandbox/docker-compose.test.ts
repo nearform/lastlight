@@ -9,6 +9,7 @@ import {
   NGINX_STRICT_IP,
   OTEL_COLLECTOR_UID,
   otelCollectorIp,
+  renderOtelCollectorConfig,
 } from "#src/sandbox/egress-firewall-config.js";
 import { modelGatewayIp } from "#src/sandbox/model-gateway.js";
 import { SANDBOX_NETWORKS, type SandboxEgressMode } from "#src/sandbox/sandbox-networks.js";
@@ -41,6 +42,7 @@ interface ComposeService {
   user?: string;
   command?: string[] | string;
   volumes?: unknown[];
+  mem_limit?: string;
 }
 interface ComposeFile {
   services: Record<string, ComposeService>;
@@ -201,6 +203,14 @@ describe("docker-compose egress topology", () => {
       // without root. If this ever regresses to `user: "0:0"`, we'd be running
       // a sandbox-facing service as root unnecessarily.
       expect(compose.services["otel-collector"]?.user).toBeUndefined();
+    });
+
+    it("has a memory cap above the memory_limiter's limit (a flood is refused, not grown into host memory)", () => {
+      const raw = compose.services["otel-collector"]?.mem_limit;
+      expect(raw).toMatch(/^\d+m$/);
+      const capMib = Number(raw!.slice(0, -1));
+      const cfg = parse(renderOtelCollectorConfig({ active: false })) as { processors: { memory_limiter: { limit_mib: number } } };
+      expect(capMib).toBeGreaterThan(cfg.processors.memory_limiter.limit_mib);
     });
   });
 
