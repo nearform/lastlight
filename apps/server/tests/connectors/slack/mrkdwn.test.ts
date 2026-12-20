@@ -4,6 +4,7 @@ import {
   markdownToSlackBlocks,
   markdownToSlackMrkdwn,
 } from '#src/connectors/slack/mrkdwn.js';
+import { slackSafe } from '#src/notify/slack-safe.js';
 
 describe('markdownToSlackMrkdwn', () => {
   it('converts h1 headers to bold', () => {
@@ -255,6 +256,13 @@ describe('markdownToSlackMrkdwn: Slack control sequences in the text', () => {
     const once = markdownToSlackMrkdwn('a &lt;!channel&gt; b [#1](https://gh/1) <https://gh/2|two> <!here>');
     expect(markdownToSlackMrkdwn(once)).toBe(once);
     expect(controls(once)).toEqual(['<https://gh/1|#1>', '<https://gh/2|two>']);
+  });
+
+  it('escapes a link URL\'s & once, whether or not the caller escaped it first', () => {
+    const md = 'Live run: [watch](https://ll.example/admin/?run=1&tab=runs)';
+    const expected = 'Live run: <https://ll.example/admin/?run=1&amp;tab=runs|watch>';
+    expect(markdownToSlackMrkdwn(md)).toBe(expected);
+    expect(markdownToSlackMrkdwn(slackSafe(md))).toBe(expected);
   });
 
   it('keeps a line-leading > as a quote', () => {
