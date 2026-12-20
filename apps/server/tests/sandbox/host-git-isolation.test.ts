@@ -11,7 +11,7 @@ import { __prePopulateWorkspaceForTest as prePopulateWorkspaceRaw } from "#src/s
 const harnessOf = (workDir: string): string => `${workDir}.harness`;
 const prePopulateWorkspace = (workDir: string, pre: Parameters<typeof prePopulateWorkspaceRaw>[1]): void =>
   prePopulateWorkspaceRaw(workDir, pre, harnessOf(workDir));
-import { sanitizeAgentGitDir } from "#src/sandbox/host-git.js";
+import { rebuildIndexFromHead, sanitizeAgentGitDir } from "#src/sandbox/host-git.js";
 
 /**
  * Host-side git on a REUSED workspace must treat the checkout's `.git/` as
@@ -119,6 +119,7 @@ describe.runIf(gitAvailable)("host git on a reused workspace ignores what the ag
     else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
     delete process.env.LASTLIGHT_HOST_GIT_CONFIG_GLOBAL;
     await new Promise<void>((r) => bait.close(() => r()));
+    execFileSync("chmod", ["-R", "u+rwx", root]);
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -168,6 +169,77 @@ describe.runIf(gitAvailable)("host git on a reused workspace ignores what the ag
     expect(readdirSync(markers)).toEqual([]);
     expect(baitRequests).toEqual([]);
     expect(git(repoDir, "rev-parse", "origin/main")).toBe(base);
+  });
+
+  /**
+   * An index entry the agent staged that the next head does not have: a host
+   * `reset --hard` that read the agent's index would unlink it by name. It sits
+   * under `node_modules/`, which the refresh's `git clean` keeps, so the file
+   * surviving shows the host never consumed the planted index.
+   */
+  function plantIndexAndOperationState(): string {
+    const kept = join(repoDir, "node_modules", "kept.txt");
+    mkdirSync(join(repoDir, "node_modules"), { recursive: true });
+    writeFileSync(kept, "dependency\n");
+    git(repoDir, "add", "-f", "node_modules/kept.txt");
+    const gitDir = join(repoDir, ".git");
+    const head = git(repoDir, "rev-parse", "HEAD");
+    for (const f of ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "index.lock"]) {
+      writeFileSync(join(gitDir, f), `${head}\n`);
+    }
+    for (const d of ["sequencer", "rebase-merge", "rebase-apply"]) {
+      mkdirSync(join(gitDir, d, "inner"), { recursive: true });
+      writeFileSync(join(gitDir, d, "inner", "todo"), "pick x\n");
+      execFileSync("chmod", ["500", join(gitDir, d)]);
+    }
+    return kept;
+  }
+
+  function expectNoOperationState(): void {
+    const gitDir = join(repoDir, ".git");
+    for (const f of ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "index.lock", "sequencer", "rebase-merge", "rebase-apply"]) {
+      expect(existsSync(join(gitDir, f)), f).toBe(false);
+    }
+  }
+
+  it("sanitizing deletes the agent's index and in-progress operation state; the index is rebuilt from HEAD's tree", () => {
+    provision("run-1");
+    plantIndexAndOperationState();
+    expect(git(repoDir, "ls-files")).toContain("node_modules/kept.txt");
+
+    expect(sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO })).toEqual({ ok: true });
+
+    expectNoOperationState();
+    expect(existsSync(join(repoDir, ".git", "index"))).toBe(false);
+    rebuildIndexFromHead(repoDir);
+    expect(git(repoDir, "ls-files").split("\n")).toEqual(git(repoDir, "ls-tree", "-r", "--name-only", "HEAD").split("\n"));
+  });
+
+  it("a different run's refresh never resets through the index the agent left", () => {
+    provision("run-1");
+    const kept = plantIndexAndOperationState();
+    const head = advance("pr-head", "second-push");
+
+    provision("run-2");
+
+    expect(git(repoDir, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(kept, "utf-8")).toBe("dependency\n");
+    expectNoOperationState();
+    // Tracked as the new head says; the dependency the agent staged is untracked.
+    expect(git(repoDir, "status", "--porcelain")).toBe("?? node_modules/");
+  });
+
+  it("the same run's preserve path keeps the working tree and rebuilds the index from HEAD", () => {
+    provision("run-1");
+    const kept = plantIndexAndOperationState();
+    writeFileSync(join(repoDir, "README.md"), "edited in an earlier phase\n");
+
+    provision("run-1");
+
+    expect(readFileSync(kept, "utf-8")).toBe("dependency\n");
+    expect(readFileSync(join(repoDir, "README.md"), "utf-8")).toBe("edited in an earlier phase\n");
+    expectNoOperationState();
+    expect(git(repoDir, "status", "--porcelain")).toBe("M README.md\n?? node_modules/");
   });
 
   it("keeps a shallow clone and its base refspec working after sanitizing", () => {

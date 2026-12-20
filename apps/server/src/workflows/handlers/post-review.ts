@@ -1559,6 +1559,9 @@ export class GitHubPostReviewHandler {
         ...(mockGitHub ? { allowFileOrigin: true } : { owner, repo }),
         baseBranch: baseRef,
         origin: "if-present",
+        // Only rev-parse, rev-list, fetch and tree-to-tree diffs run here:
+        // none reads the index or writes the working tree.
+        keepWorkState: true,
       });
       if (res.ok) return true;
       log.warn("Not using the local checkout: its git directory cannot be trusted", { repoDir, reason: res.reason });

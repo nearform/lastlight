@@ -1,13 +1,13 @@
 import { execFileSync } from "child_process";
-import { lstatSync, mkdirSync, rmSync } from "fs";
+import { lstatSync, mkdirSync } from "fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { DockerSandbox, pkgCacheVolume, repoCacheVolume, type WorkspaceMount } from "./docker.js";
 import { stampCacheVolumeUse } from "./cache-volume-prune.js";
 import { SANDBOX_IMAGE, isSandboxAvailable } from "./images.js";
 import type { SandboxEgressMode } from "./sandbox-networks.js";
 import { githubBasicAuthB64, githubExtraheaderArgs } from "./git-http-auth.js";
-import { hostGit, sanitizeAgentGitDir } from "./host-git.js";
-import { removeAgentPath } from "./agent-fs.js";
+import { hostGit, rebuildIndexFromHead, sanitizeAgentGitDir } from "./host-git.js";
+import { removeAgentPath, removeAgentTree } from "./agent-fs.js";
 import {
   clearCheckoutManifests,
   readRunMarker,
@@ -426,8 +426,13 @@ export function prePopulateWorkspace(
       // The base refresh below is credentialed host git on a tree the agent
       // has had, so its `.git/` is made safe first (`host-git.ts`). A `.git`
       // that cannot be made safe is discarded and re-cloned.
-      if (needsBaseRefresh(pre) && !sanitizeOrDiscard(repoDir, pre)) {
-        return cloneFresh(workDir, repoDir, url, authArgs, pre, harnessDir, scrub);
+      if (needsBaseRefresh(pre)) {
+        if (!sanitizeOrDiscard(repoDir, pre)) {
+          return cloneFresh(workDir, repoDir, url, authArgs, pre, harnessDir, scrub);
+        }
+        // The sanitizer deleted the agent's index; the checkout goes back to
+        // the agent with no host checkout in between, so give it one from HEAD.
+        rebuildIndexFromHead(repoDir);
       }
       // Preserve the checkout — but NOT the base ref. `origin/<base>` was
       // fetched when this run's FIRST phase provisioned, and the fix phase
@@ -459,7 +464,7 @@ export function prePopulateWorkspace(
       // stale feature branch. Discard it and re-clone from the default branch
       // (below) so the re-triggered build starts again off current `main`.
       try {
-        rmSync(repoDir, { recursive: true, force: true });
+        removeAgentTree(repoDir);
         log.info("Recreating from the default branch (discarded stale workspace)", {
           repoDir,
           lastRun: lastRun ?? "unknown",
@@ -635,7 +640,7 @@ function cloneFresh(
  */
 function discardCheckout(repoDir: string): void {
   try {
-    rmSync(repoDir, { recursive: true, force: true });
+    removeAgentTree(repoDir);
     mkdirSync(repoDir, { recursive: true });
   } catch (err) {
     log.warn("Could not discard the checkout", { repoDir, err });
@@ -890,7 +895,10 @@ function refreshExistingClone(
     // extraheader) so we don't depend on the stored remote — and never persist
     // any credential into .git/config.
     hostGit(repoDir, [...authArgs, "fetch", ...depth, url, pre.headFetchRef ?? pre.branch], { timeout: 120_000 });
-    hostGit(repoDir, ["checkout", "-B", pre.branch, "FETCH_HEAD"], { timeout: 30_000 });
+    // `-f`: the sanitizer deleted the agent's index, so the checkout builds a
+    // fresh one from FETCH_HEAD's tree (files the old head tracked are then
+    // untracked, and the clean below removes them).
+    hostGit(repoDir, ["checkout", "-f", "-B", pre.branch, "FETCH_HEAD"], { timeout: 30_000 });
     hostGit(repoDir, ["reset", "--hard", "FETCH_HEAD"], { timeout: 30_000 });
     // -x removes ignored files (stale dist/, .turbo, coverage, …); -e keeps the
     // dependency trees warm so install is incremental. `node_modules` with no

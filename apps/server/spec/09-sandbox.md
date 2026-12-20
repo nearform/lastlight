@@ -517,11 +517,15 @@ no `ext::`, no credential helpers, no submodule recursion, no signing), and,
 before any git touches an existing checkout (the same-run preserve path
 included), the script ports `sanitizeAgentGitDir`: a tampered layout (the
 checkout or `.git` a symlink or not a directory, symlinked config / objects /
-refs / hooks / info, `commondir`, object alternates) is discarded and cloned
-again; otherwise `.git/config` is rebuilt from a template (core basics, origin
+refs / hooks / info, `commondir`, object alternates, a `HEAD` / `index` /
+`packed-refs` / `shallow` that is not a regular, singly-linked file, a symlink
+or special file under `refs/` or `objects/`) is discarded and cloned again;
+otherwise `.git/config` is rebuilt from a template (core basics, origin
 pinned to `https://github.com/<owner>/<repo>.git`, the plain
 `+refs/heads/<b>:refs/remotes/origin/<b>` refspecs it had, the head branch's
-tracking), `.git/hooks` is emptied and `.git/info/attributes` removed.
+tracking), `.git/hooks` is emptied, `.git/info/attributes` removed, and the
+index and operation state deleted as the host sanitizer does (the refresh's
+`checkout -f` builds a fresh index; the same-run path runs `read-tree HEAD`).
 
 **Reuse is marker-gated**, mirroring the host `prePopulateWorkspace`
 (`src/sandbox/index.ts`). When the PVC already holds a checkout (`.git`
@@ -1412,7 +1416,7 @@ URL `http://<gateway IP on its network>/<prefix>` (`172.30.1.40` strict,
 sandbox on the host can reach it; reachability is not authority. `prepareRun`
 mints one token per phase (`grantGatewayAccess`: `llgw_` + 64 random hex
 digits, registered for redaction) and records its grant as
-`$STATE_DIR/proxy/gateway-tokens/<sha256(token)>`, mode 0644 in a 0755
+`$STATE_DIR/proxy/gateway/gateway-tokens/<sha256(token)>`, mode 0644 in a 0755
 directory, holding only an expiry (24 h) and the granted scopes. A turn that
 resolves a gated provider's model adds that provider's prefix
 (`resolveModelCredentials`); an open web-search step adds `web-search`. The
@@ -1973,6 +1977,21 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    write through a link the agent left. `post-review`'s base fetches also pass
    `--no-write-fetch-head`.
 
+   The index is the agent's too, and a host `checkout` or `reset --hard`
+   unlinks every index entry its target lacks, by the entry's name. So the
+   sanitizer deletes `.git/index` (and a split index's `sharedindex.*`), every
+   in-progress operation's state (`MERGE_*`, `CHERRY_PICK_HEAD`,
+   `REVERT_HEAD`, `REBASE_HEAD`, `AUTO_MERGE`, `BISECT_*`, `sequencer/`,
+   `rebase-merge/`, `rebase-apply/`) and lock files. The reuse refresh then
+   runs `checkout -f -B <branch> FETCH_HEAD`, which builds the index from
+   FETCH_HEAD's tree (files only the old head tracked become untracked and the
+   clean removes them); the checkpoint restore's `checkout --force` does the
+   same from its target; the same-run preserve path rebuilds the index with
+   `read-tree HEAD` (`rebuildIndexFromHead`; the working tree is untouched,
+   staged changes come back unstaged). A checkpoint take and `post-review`,
+   whose host git never reads the index or writes the working tree, keep it
+   (`keepWorkState`).
+
    **Agent-writable files: `src/sandbox/agent-fs.ts`.** Every other host-side
    read, write, append, copy or delete under a workspace goes through this one
    module (`readAgentFile` / `readAgentText`, `writeAgentFile`,
@@ -2142,7 +2161,13 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    (`src/cron/sandbox-sweep.ts`, config `cleanup.sandbox.*`) removes non-live
    dirs older than `retentionHours` and LRU-evicts beyond `maxDirs`, bounding
    the reusable per-PR cache. Replaces the retired host cron
-   (`scripts/cleanup-sandboxes.sh`, now manual-only).
+   (`scripts/cleanup-sandboxes.sh`, now manual-only). The agent can leave a
+   directory without owner write or search permission, which a plain
+   recursive rm cannot empty, so the reaper (and every other removal of an
+   agent-written tree: a discarded checkout, an artifact upload's scratch dir)
+   uses `removeAgentTree` (`agent-fs.ts`): when the rm fails it walks the tree
+   with `lstat`, never following a link, gives each real directory owner rwx,
+   and removes again.
 6. **Boot-time cleanup** — `cleanupOrphanedSandboxes()` (`sandbox/index.ts:12–26`)
    kills any leftover `lastlight-sandbox-*` containers from prior
    crashes.

@@ -29,6 +29,7 @@ import {
   readAgentFile,
   readAgentText,
   removeAgentPath,
+  removeAgentTree,
   walkAgentFiles,
   writeAgentFile,
 } from "../../src/sandbox/agent-fs.js";
@@ -51,7 +52,11 @@ beforeEach(() => {
   mkdirSync(outside);
   writeFileSync(join(outside, "secret"), "host-secret");
 });
-afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterEach(() => {
+  // A case that leaves a directory without owner write/search must not leave the temp dir behind.
+  execFileSync("chmod", ["-R", "u+rwx", base]);
+  rmSync(base, { recursive: true, force: true });
+});
 
 const mkfifo = (p: string) => execFileSync("mkfifo", [p]);
 
@@ -235,6 +240,49 @@ describe("appendAgentFile", () => {
   });
 });
 
+/** Lock every directory in `paths` (mode applied deepest first, so the walk below can still reach them). */
+function lockDirs(paths: [string, number][]): void {
+  for (const [p, mode] of [...paths].reverse()) execFileSync("chmod", [mode.toString(8), p]);
+}
+
+describe("removeAgentTree", () => {
+  it("removes a tree whose directories lack owner write or search permission", () => {
+    const ws = join(root, "task");
+    mkdirSync(join(ws, "ro/none/deep"), { recursive: true });
+    writeFileSync(join(ws, "ro/big"), "x".repeat(1024));
+    writeFileSync(join(ws, "ro/none/deep/f"), "x");
+    lockDirs([[join(ws, "ro"), 0o500], [join(ws, "ro/none"), 0o000]]);
+    // The plain recursive rm the harness used before cannot remove it.
+    expect(() => rmSync(ws, { recursive: true, force: true })).toThrow();
+
+    removeAgentTree(ws);
+
+    expect(existsSync(ws)).toBe(false);
+  });
+
+  it("never changes the mode of what a symlink in the tree names", () => {
+    const ws = join(root, "task");
+    mkdirSync(join(ws, "ro"), { recursive: true });
+    mkdirSync(join(outside, "locked"));
+    symlinkSync(join(outside, "locked"), join(ws, "ro", "link"));
+    symlinkSync(join(outside, "locked"), join(ws, "link-top"));
+    lockDirs([[join(outside, "locked"), 0o500], [join(ws, "ro"), 0o500]]);
+
+    removeAgentTree(ws);
+
+    expect(existsSync(ws)).toBe(false);
+    expect(lstatSync(join(outside, "locked")).mode & 0o777).toBe(0o500);
+  });
+
+  it("is a no-op for a missing path and unlinks a symlink at the path itself", () => {
+    expect(() => removeAgentTree(join(root, "nope"))).not.toThrow();
+    symlinkSync(outside, join(root, "link"));
+    removeAgentTree(join(root, "link"));
+    expect(existsSync(join(root, "link"))).toBe(false);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+});
+
 describe("removeAgentPath", () => {
   it("unlinks a symlink leaf, never its target", () => {
     symlinkSync(outside, join(root, "link"));
@@ -251,6 +299,14 @@ describe("removeAgentPath", () => {
     expect(removeAgentPath(root, "d")).toBe(true);
     expect(existsSync(join(root, "d"))).toBe(false);
     expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("removes a directory that lacks owner write permission", () => {
+    mkdirSync(join(root, "d/e"), { recursive: true });
+    writeFileSync(join(root, "d/e/f"), "x");
+    lockDirs([[join(root, "d"), 0o500], [join(root, "d/e"), 0o500]]);
+    expect(removeAgentPath(root, "d")).toBe(true);
+    expect(existsSync(join(root, "d"))).toBe(false);
   });
 
   it("refuses a symlinked parent component", () => {

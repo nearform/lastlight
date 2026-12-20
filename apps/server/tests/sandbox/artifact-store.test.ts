@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -155,6 +156,34 @@ describe("ArtifactStore", () => {
 
     await expect(store.unpack(token, createReadStream(tarPath))).rejects.toThrow();
     expect(existsSync(join(root, ".lastlight"))).toBe(false);
+  });
+
+  it("removes its scratch dir even when the bundle restores a directory without owner write", async () => {
+    const root = freshRoot();
+    const backend = new LocalArtifactBackend(() => root);
+    const store = createArtifactStore(backend);
+    const token = store.register("run-ro");
+    // A directory member mode 0500 with a file inside it, then an entry outside
+    // .lastlight/ so the unpack fails after extraction.
+    const dirHeader = ustarHeader("locked/", 0, "5");
+    dirHeader.write("0000500\0", 100, "utf8");
+    let sum = 0;
+    dirHeader.write("        ", 148, "utf8");
+    for (const byte of dirHeader) sum += byte;
+    dirHeader.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "utf8");
+    const tarPath = rawTarGz(dirHeader, tarEntry("locked/blob", "x".repeat(2048)));
+    const scratch = mkdtempSync(join(tmpdir(), "ll-artifact-tmpdir-"));
+    const savedTmp = process.env.TMPDIR;
+    process.env.TMPDIR = scratch;
+    try {
+      await expect(store.unpack(token, createReadStream(tarPath))).rejects.toThrow(/outside \.lastlight/);
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {
+      if (savedTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = savedTmp;
+      execFileSync("chmod", ["-R", "u+rwx", scratch]);
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   it("throws ArtifactTooLarge when the upload body exceeds the compressed cap", async () => {

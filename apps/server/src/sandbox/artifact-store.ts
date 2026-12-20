@@ -20,6 +20,10 @@ import { createGunzip } from "node:zlib";
 import { getRuntimeConfig } from "../config/config.js";
 import type { ArtifactBackend } from "./artifact-backend.js";
 import { LocalArtifactBackend } from "./artifact-backend.js";
+import { removeAgentTree } from "./agent-fs.js";
+import { logger } from "../logging/logger.js";
+
+const log = logger("artifact-store");
 
 const DEFAULT_TTL_MS = 30 * 60_000;
 const DEFAULT_MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
@@ -319,7 +323,14 @@ async function unpackBundle(
       await backend.put(runKey, relPath, createReadStream(join(extractDir, relPath)));
     }
   } finally {
-    rmSync(extractDir, { recursive: true, force: true });
+    // The archive chose the modes of what it extracted, a directory without
+    // owner write included: removeAgentTree restores owner access before it
+    // removes. A failure here is logged, never thrown over the upload's own error.
+    try {
+      removeAgentTree(extractDir);
+    } catch (err) {
+      log.warn("Could not remove an artifact upload's scratch dir", { extractDir, err });
+    }
   }
 }
 

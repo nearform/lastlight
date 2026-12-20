@@ -33,8 +33,10 @@
  */
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -359,9 +361,46 @@ function pinAgentDir(root: string, segs: string[], opts: { create: boolean; repl
 const MAX_REMOVE_DEPTH = 256;
 
 /**
+ * Give the real directory at `path` owner read, write and search permission,
+ * so its entries can be listed and unlinked. An agent can leave a directory
+ * at 0500 (or 0000), and a recursive rm then fails on everything inside it.
+ *
+ * Never through a link: the directory is opened `O_NOFOLLOW` and changed by
+ * its fd when it is readable. One with no owner read bit cannot be opened, so
+ * it is changed by path after an `lstat` says it is a real directory; a link
+ * swapped in between would have its target given owner bits only, on
+ * something the harness's own uid already owns. Best effort: a directory the
+ * harness does not own is left as it is (the removal then reports it).
+ */
+function grantOwnerAccess(path: string, st: Stats): void {
+  if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o700) === 0o700) return;
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const fst = fstatSync(fd);
+      if (fst.ino === st.ino && fst.dev === st.dev) fchmodSync(fd, (fst.mode & 0o7777) | 0o700);
+    } finally {
+      closeSync(fd);
+    }
+    return;
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== "EACCES") return;
+  }
+  try {
+    const again = lstatSync(path);
+    if (again.isDirectory() && !again.isSymbolicLink() && again.ino === st.ino) {
+      chmodSync(path, (again.mode & 0o7777) | 0o700);
+    }
+  } catch {
+    /* gone, or not ours: the removal reports it */
+  }
+}
+
+/**
  * Remove `name` inside the pinned `dir`: a directory recursively, each level
  * opened `O_NOFOLLOW` and emptied through its own fd (a subdirectory swapped
- * for a link is unlinked, never descended); anything else unlinked.
+ * for a link is unlinked, never descended); anything else unlinked. Each
+ * directory is given owner rwx first ({@link grantOwnerAccess}).
  */
 function removeTreeAt(dir: PinnedDir, name: string, depth = 0): void {
   const child = join(dir.at, name);
@@ -370,10 +409,13 @@ function removeTreeAt(dir: PinnedDir, name: string, depth = 0): void {
     const st = lstatOrUndefined(child);
     if (!st) return;
     // rm -r unlinks the links inside it rather than descending them.
-    if (st.isDirectory() && !st.isSymbolicLink()) rmSync(child, { recursive: true, force: true });
+    if (st.isDirectory() && !st.isSymbolicLink()) removeAgentTree(child);
     else unlinkSync(child);
     return;
   }
+  const pre = lstatOrUndefined(child);
+  if (!pre) return;
+  grantOwnerAccess(child, pre);
   let fd: number;
   try {
     fd = openSync(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -399,6 +441,69 @@ function removeTreeAt(dir: PinnedDir, name: string, depth = 0): void {
     closeSync(fd);
   }
   rmdirSync(child);
+}
+
+/** Most entries {@link removeAgentTree} visits while restoring owner permissions. */
+export const MAX_REMOVE_TREE_ENTRIES = 1_000_000;
+
+export interface RemoveAgentTreeOptions {
+  /** Most entries the permission walk visits (default {@link MAX_REMOVE_TREE_ENTRIES}). */
+  maxEntries?: number;
+}
+
+/**
+ * Remove the tree at `path` (an absolute path the harness chose: a workspace,
+ * a checkout, its own scratch dir), whatever modes an agent or an archive
+ * left on its directories. A symlink at `path` is unlinked, never followed.
+ *
+ * A plain recursive rm first; when that fails (a directory without owner
+ * write or search permission, typically), an `lstat` walk that never follows
+ * a link gives every real directory owner rwx ({@link grantOwnerAccess}),
+ * then the rm runs again. The walk stops, with a `warn`, after `maxEntries`
+ * entries. Throws when the tree still cannot be removed.
+ */
+export function removeAgentTree(path: string, opts: RemoveAgentTreeOptions = {}): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+    return;
+  } catch {
+    /* fall through: restore owner access, then try again */
+  }
+  const maxEntries = opts.maxEntries ?? MAX_REMOVE_TREE_ENTRIES;
+  let seen = 0;
+  const stack = [path];
+  walk: while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let st: Stats | undefined;
+    try {
+      st = lstatOrUndefined(dir);
+    } catch {
+      continue;
+    }
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    grantOwnerAccess(dir, st);
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (++seen > maxEntries) {
+        log.warn("Stopped restoring permissions on a tree before removing it: too many entries", { path, maxEntries });
+        break walk;
+      }
+      const child = join(dir, name);
+      let cst: Stats | undefined;
+      try {
+        cst = lstatOrUndefined(child);
+      } catch {
+        continue;
+      }
+      if (cst?.isDirectory() && !cst.isSymbolicLink()) stack.push(child);
+    }
+  }
+  rmSync(path, { recursive: true, force: true });
 }
 
 export interface EnsureAgentDirOptions {

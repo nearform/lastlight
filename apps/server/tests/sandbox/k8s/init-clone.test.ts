@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { buildCloneInitContainer } from "#src/sandbox/k8s/init-clone.js";
@@ -400,6 +400,60 @@ describe.runIf(gitAvailable)("buildCloneInitContainer on an agent-written checko
     expect(lstatSync(join(repoDir, ".git", "config")).isSymbolicLink()).toBe(false);
     expect(existsSync(join(repoDir, "marker.txt"))).toBe(false);
     expect(git(repoDir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/x");
+  });
+
+  it("re-clones a checkout whose HEAD, index, packed-refs or shallow is a link or not a regular file", () => {
+    for (const [name, kind] of [
+      ["packed-refs", "symlink"], ["shallow", "symlink"], ["HEAD", "symlink"], ["index", "directory"], ["packed-refs", "hardlink"],
+    ] as const) {
+      runClone("run-1");
+      const repoDir = join(ws, "web");
+      const p = join(repoDir, ".git", name);
+      const outside = join(root, `outside-${name}-${kind}`);
+      writeFileSync(outside, name === "HEAD" ? "ref: refs/heads/feature/x\n" : "");
+      rmSync(p, { recursive: true, force: true });
+      if (kind === "symlink") symlinkSync(outside, p);
+      else if (kind === "hardlink") linkSync(outside, p);
+      else mkdirSync(p);
+      writeFileSync(join(repoDir, "marker.txt"), "old checkout\n");
+      runClone("run-1");
+      expect(existsSync(join(repoDir, "marker.txt")), `${name} as a ${kind}`).toBe(false);
+      // Absent (a clone this small is not shallow) or a regular file again.
+      expect(!existsSync(p) || (lstatSync(p).isFile() && lstatSync(p).nlink === 1), `${name} as a ${kind}`).toBe(true);
+      expect(readFileSync(outside, "utf-8"), `${name} as a ${kind}`).toBe(name === "HEAD" ? "ref: refs/heads/feature/x\n" : "");
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  /** A staged dependency the next head lacks, plus operation state: see host-git-isolation.test.ts. */
+  function plantIndex(repoDir: string): string {
+    mkdirSync(join(repoDir, "node_modules"), { recursive: true });
+    writeFileSync(join(repoDir, "node_modules", "kept.txt"), "dependency\n");
+    git(repoDir, "add", "-f", "node_modules/kept.txt");
+    writeFileSync(join(repoDir, ".git", "MERGE_HEAD"), `${git(repoDir, "rev-parse", "HEAD")}\n`);
+    mkdirSync(join(repoDir, ".git", "rebase-merge"));
+    return join(repoDir, "node_modules", "kept.txt");
+  }
+
+  it("a different run's refresh never resets through the index the agent left", () => {
+    runClone("run-1");
+    const repoDir = join(ws, "web");
+    const kept = plantIndex(repoDir);
+    runClone("run-2");
+    expect(readFileSync(kept, "utf-8")).toBe("dependency\n");
+    for (const f of ["MERGE_HEAD", "rebase-merge"]) expect(existsSync(join(repoDir, ".git", f)), f).toBe(false);
+    expect(git(repoDir, "status", "--porcelain")).toBe("?? node_modules/");
+  });
+
+  it("the same run's preserve path rebuilds the index from HEAD and keeps the working tree", () => {
+    runClone("run-1");
+    const repoDir = join(ws, "web");
+    const kept = plantIndex(repoDir);
+    writeFileSync(join(repoDir, "f.txt"), "edited\n");
+    runClone("run-1");
+    expect(readFileSync(kept, "utf-8")).toBe("dependency\n");
+    expect(existsSync(join(repoDir, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(git(repoDir, "status", "--porcelain")).toBe("M f.txt\n?? node_modules/");
   });
 
   it("every git call in the script carries the safe -c prefix", () => {

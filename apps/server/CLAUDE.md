@@ -421,7 +421,10 @@ src/
                         sanitizeAgentGitDir rebuilds a reused checkout's
                         .git/config from a template, empties .git/hooks and
                         drops .git/info/attributes, deletes FETCH_HEAD /
-                        ORIG_HEAD and linked reflogs; a tampered layout (a
+                        ORIG_HEAD, linked reflogs, the index and any
+                        operation state (merge/rebase/cherry-pick files,
+                        sequencer/, locks) so host checkout/reset never read
+                        an agent-written index; a tampered layout (a
                         .git file or symlink, a symlink anywhere under
                         refs/ or objects/, commondir, alternates) is refused
                         and re-cloned.
@@ -431,7 +434,9 @@ src/
                         agent-writable root (workspace, checkout, .git/):
                         no link followed, no FIFO opened, byte-capped reads,
                         replace-by-rename writes. Refusals throw AgentFsError
-                        and log a warn. tests/sandbox/agent-fs-guard.test.ts
+                        and log a warn. removeAgentTree removes an
+                        agent-written tree whatever directory modes it was
+                        left with (lstat walk, owner rwx, never via a link). tests/sandbox/agent-fs-guard.test.ts
                         keeps adopted files off raw fs.
     sandbox.ts          The **Sandbox port** + `sandboxFor` factory + the four
                         adapters: `DockerSandbox`, `SmolSandbox`,
@@ -475,8 +480,11 @@ src/
     egress-firewall-config.ts
                         Generates nginx-strict.conf / nginx-open.conf (+ its
                         njs guard, egress-open-guard.js) /
-                        Corefile.strict / Corefile.open + otel-collector.yaml
-                        under $STATE_DIR/proxy/ at harness boot. The five
+                        Corefile.strict / Corefile.open under
+                        $STATE_DIR/proxy/firewall/ and otel-collector.yaml
+                        under $STATE_DIR/proxy/otel/ at harness boot (the
+                        gateway's config is in proxy/gateway/; each sidecar
+                        mounts only its own directory). The five
                         services in docker-compose.yml (coredns-strict,
                         coredns-open, nginx-egress-strict,
                         nginx-egress-open, otel-collector) read those files.
@@ -1155,7 +1163,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     agentic-pi's `run()`. The VM's HTTP interceptor 502s anything off-list.
   - **docker** (SNI-peeking firewall, inspired by Vercel Sandbox):
     The harness writes `nginx-strict.conf` / `nginx-open.conf` /
-    `Corefile.strict` / `Corefile.open` to `$STATE_DIR/proxy/` at boot.
+    `Corefile.strict` / `Corefile.open` to `$STATE_DIR/proxy/firewall/` at boot.
     Four services in docker-compose.yml implement the firewall, split over
     two `internal: true` networks: `sandbox-strict` (172.30.1.0/24:
     `coredns-strict` .10, `nginx-egress-strict` .20) and `sandbox-open`
@@ -1254,15 +1262,15 @@ data/
                             tokens — never mounted into a sandbox (no part of
                             this directory is).
   logs/                     Structured harness logs.
-  proxy/                    Generated egress firewall configs (docker
-                            backend): nginx-strict.conf, nginx-open.conf,
-                            Corefile.strict, Corefile.open, plus
-                            otel-collector.yaml (in-network OTEL collector
-                            config; mode 0600 — may hold backend auth
-                            headers). Regenerated on every harness boot from
-                            src/sandbox/egress-firewall-config.ts.
-                            Bind-mounted read-only into the coredns + nginx
-                            + otel-collector containers.
+  proxy/                    Generated sidecar configs (docker backend), one
+                            directory per sidecar: firewall/ (nginx-strict.conf,
+                            nginx-open.conf, Corefile.strict, Corefile.open),
+                            gateway/ (model-gateway.conf, mode 0600 — provider
+                            keys; gateway-tokens/), otel/ (otel-collector.yaml,
+                            mode 0600 — may hold backend auth headers).
+                            Regenerated on every harness boot. Each sidecar
+                            mounts only its own directory, read-only
+                            (SIDECAR_CONFIG_SUBPATHS in sandbox-networks.ts).
 ```
 
 **A docker sandbox never mounts this directory** — only its own
@@ -1722,7 +1730,9 @@ Sandbox workspace provisioning (issue #107):
   and partial-clone keys, an origin pinned to `https://github.com/<owner>/<repo>.git`
   with plain `refs/heads` refspecs and `--no-tags`, and clone-style branch
   tracking), empties `.git/hooks`, drops `.git/info/attributes`, deletes
-  `FETCH_HEAD` / `ORIG_HEAD` and keeps only regular files in `.git/logs/`. Any
+  `FETCH_HEAD` / `ORIG_HEAD`, keeps only regular files in `.git/logs/`, and
+  deletes the index and operation state (the refresh's `checkout -f` rebuilds
+  the index from FETCH_HEAD, the same-run path with `read-tree HEAD`). Any
   other repo-local git config an agent set does not carry over to the next run.
   A tampered layout (`.git` as a file or symlink, a symlink or special file
   anywhere under `.git/refs` or `.git/objects`, a non-regular `HEAD` / `index` /

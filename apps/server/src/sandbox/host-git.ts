@@ -40,7 +40,7 @@ import {
 } from "fs";
 import { dirname, join, resolve } from "path";
 import { promisify } from "util";
-import { AgentFsError, readAgentText } from "./agent-fs.js";
+import { AgentFsError, readAgentText, removeAgentTree } from "./agent-fs.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -175,6 +175,15 @@ export interface SanitizeOptions {
    * whose origins are local mirrors, turn it on.
    */
   allowFileOrigin?: boolean;
+  /**
+   * Keep the index and operation state ({@link AGENT_OPERATION_STATE}) as the
+   * agent left them. Only for a caller whose host git never reads them and
+   * never updates the working tree: a snapshot taken through its own
+   * `GIT_INDEX_FILE`, a tree-to-tree diff. Every path that runs a host
+   * `checkout`, `reset` or `read-tree -u` sanitizes without it, so an index
+   * kept here is deleted before one does.
+   */
+  keepWorkState?: boolean;
 }
 
 export type SanitizeResult = { ok: true } | { ok: false; reason: string };
@@ -350,7 +359,54 @@ const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
  * `FETCH_HEAD` and `ORIG_HEAD` are deleted, and `logs/` keeps only regular,
  * singly-linked files in real directories. So a later fetch, `update-ref` or
  * reflog append lands in the checkout, never through a link the agent left.
+ *
+ * The index and any in-progress operation state ({@link AGENT_OPERATION_STATE}:
+ * merge / cherry-pick / revert / rebase / bisect files, `sequencer/`, locks)
+ * are deleted too. A host `checkout` or `reset --hard` unlinks every index
+ * entry the target tree lacks, by the entry's name, so an index the agent
+ * wrote must never reach one. After this the checkout has no index: a host
+ * `checkout -f` / `reset --hard` builds a fresh one from its target tree, and
+ * a caller handing the checkout back unchanged calls
+ * {@link rebuildIndexFromHead}. (`keepWorkState` skips this for a caller
+ * whose host git never reads the index.)
  */
+/**
+ * Files and directories in `.git/` that record git state an agent may have
+ * left: the index (and a split index's shared part, matched by prefix), an
+ * operation in progress, and lock files. {@link sanitizeAgentGitDir} deletes
+ * them all.
+ */
+export const AGENT_OPERATION_STATE: readonly string[] = [
+  "index",
+  "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "AUTO_MERGE",
+  "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "SQUASH_MSG",
+  "sequencer", "rebase-merge", "rebase-apply",
+];
+/** Prefixes / suffixes of more such names (`sharedindex.<sha>`, `BISECT_*`, `*.lock`). */
+function isAgentOperationState(name: string): boolean {
+  return AGENT_OPERATION_STATE.includes(name) || name.startsWith("sharedindex.") || name.startsWith("BISECT_") || name.endsWith(".lock");
+}
+
+/**
+ * Give a sanitized checkout an index again, read from HEAD's tree (`git
+ * read-tree HEAD`: the working tree is not touched; changes the agent staged
+ * become unstaged). For a checkout handed back to an agent with no host
+ * checkout in between. Best effort: an unborn HEAD leaves no index, which git
+ * reads as an empty one.
+ */
+export function rebuildIndexFromHead(repoDir: string): void {
+  try {
+    hostGit(repoDir, ["read-tree", "HEAD"], {
+      timeout: 60_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      // A partial clone must not go to the network for a missing tree here.
+      extraEnv: { GIT_NO_LAZY_FETCH: "1" },
+    });
+  } catch {
+    /* unborn HEAD or unreadable tree: no index */
+  }
+}
+
 export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {}): SanitizeResult {
   // The checkout itself first: a symlinked `<workspace>/<repo>` would aim every
   // check below, and the host git after it, at whatever the link names.
@@ -474,8 +530,16 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
   for (const name of ["FETCH_HEAD", "ORIG_HEAD"]) rmSync(join(gitDir, name), { force: true });
   scrubLogs(join(gitDir, "logs"));
 
+  // The index and operation state: never read by host git (see the doc above).
+  // removeAgentTree unlinks a link and empties a directory the agent locked.
+  if (!opts.keepWorkState) {
+    for (const name of readdirSync(gitDir)) {
+      if (isAgentOperationState(name)) removeAgentTree(join(gitDir, name));
+    }
+  }
+
   // Hooks: an empty directory, whatever was there (a dir, a file, a symlink).
-  rmSync(join(gitDir, "hooks"), { recursive: true, force: true });
+  removeAgentTree(join(gitDir, "hooks"));
   mkdirSync(join(gitDir, "hooks"));
 
   // info/: keep `exclude` (patterns only); drop `attributes` (names drivers).

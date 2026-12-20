@@ -877,7 +877,7 @@ Through the gateway, a docker run's turn gets its **phase's gateway token**
 `http://172.30.1.40/commandcode` (`172.30.2.40` for an `unrestrictedEgress`
 step, whose sandbox is on the open network), the **model gateway** sidecar. The gateway
 holds the real key in a mode-0600 nginx config the harness writes at boot
-(`$STATE_DIR/proxy/model-gateway.conf`; a key-free stub that answers 404 when no
+(`$STATE_DIR/proxy/gateway/model-gateway.conf`; a key-free stub that answers 404 when no
 provider uses the gateway). It forwards a request only when its credential
 header carries a live token granted that provider: each phase gets its own
 token, granted each provider its turns resolve (and web search on an open
@@ -2030,19 +2030,27 @@ $STATE_DIR/
 │   └── cache/
 │       └── unit-survey/   `survey-units` reply cache (only with
 │           └── <owner>/<repo>/  review.analysis.enabled)
-└── proxy/                 generated egress firewall configs
-    ├── nginx-strict.conf
-    ├── nginx-open.conf
-    ├── Corefile.strict
-    ├── Corefile.open
-    └── otel-collector.yaml   in-network collector config (mode 0600 —
-                              may hold backend auth headers)
+└── proxy/                 generated sidecar configs, one directory per sidecar
+    ├── firewall/          both CoreDNS + both egress nginx
+    │   ├── nginx-strict.conf
+    │   ├── nginx-open.conf  (+ egress-open-guard.js)
+    │   ├── Corefile.strict
+    │   └── Corefile.open
+    ├── gateway/           the model gateway only
+    │   ├── model-gateway.conf  (mode 0600 — provider keys)
+    │   ├── model-gateway.js
+    │   └── gateway-tokens/     one grant per live phase
+    └── otel/              the OTel collector only
+        └── otel-collector.yaml (mode 0600 — may hold backend auth headers)
 ```
 
 `proxy/` is regenerated on every harness boot from the allowlist in
 `src/sandbox/egress-allowlist.ts` (plus the harness `OTEL_*` env for the
-collector config) — bind-mounted read-only into the firewall + collector
-containers. `repo-config/` is a *cache*: safe to delete, refilled by the next
+collector config). Each sidecar mounts only its own subdirectory, read-only, at
+`/app/data/proxy` (`SIDECAR_CONFIG_SUBPATHS` in `src/sandbox/sandbox-networks.ts`),
+so no sandbox-facing firewall can read the gateway's keys or the collector's
+headers. The writers delete the key and header files earlier versions left in
+`proxy/` itself. `repo-config/` is a *cache*: safe to delete, refilled by the next
 conditional fetch. It holds untrusted bytes from managed repos, so nothing in it
 is ever executed — only read as prompts / skills / agent-context / YAML.
 `blobs/cache/unit-survey/` is a cache too: each entry is keyed on the resolved

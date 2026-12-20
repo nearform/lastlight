@@ -547,9 +547,12 @@ describe("prePopulateWorkspace same-run base refresh (stuck-PR recovery)", () =>
     // otherwise frozen at whatever the run's FIRST phase saw, and the fix phase
     // merges it tens of minutes later.
     expect(fetches().some((a) => a.includes(BASE_DEST))).toBe(true);
-    // …and NOTHING that touches HEAD, the index or the working tree. That is
-    // the whole safety argument for doing this on the preserve path.
-    expect(gitVerbs()).toEqual(["config", "remote", "fetch", "fetch", "merge-base"]);
+    // …and NOTHING that touches HEAD or the working tree. That is the whole
+    // safety argument for doing this on the preserve path. The one index write
+    // is `read-tree HEAD`, rebuilding the index the sanitizer deleted (the
+    // agent's own is never read by host git).
+    expect(gitVerbs()).toEqual(["read-tree", "config", "remote", "fetch", "fetch", "merge-base"]);
+    expect(calledArgs().find((a) => gitVerb(a) === "read-tree")).toEqual(["read-tree", "HEAD"]);
     const setBranches = calledArgs().find((a) => a.includes("set-branches"))!;
     expect(setBranches).toEqual(["remote", "set-branches", "--add", "origin", "main"]);
     expect(cwdOf((a) => a.includes("set-branches"))).toBe(join(workDir, REPO));

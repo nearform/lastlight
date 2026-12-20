@@ -81,12 +81,16 @@ function safeGitFunction(): string {
 // (`sandbox/host-git.ts`), run before any git touches it:
 // - `gitdir_trusted` refuses a layout host git refuses: the checkout or `.git`
 //   a symlink or not a directory, a symlinked config / objects / refs / hooks /
-//   info, a config that is a directory, `commondir`, object alternates. The
-//   checkout is then discarded and cloned again.
+//   info, a config that is a directory, `commondir`, object alternates, a
+//   `HEAD` / `index` / `packed-refs` / `shallow` that is not a regular,
+//   singly-linked file, a symlink or special file anywhere under `refs/` or
+//   `objects/`. The checkout is then discarded and cloned again.
 // - `sanitize_gitdir` rebuilds `.git/config` from a template (core basics,
 //   origin pinned to the plain GitHub URL, the plain `+refs/heads/<b>:
 //   refs/remotes/origin/<b>` refspecs it had, the head branch's clone-style
-//   tracking), empties `.git/hooks` and drops `.git/info/attributes`. The old
+//   tracking), empties `.git/hooks`, drops `.git/info/attributes`, and deletes
+//   the index and operation state (merge / rebase / cherry-pick files,
+//   `sequencer/`, locks) as host git's sanitizer does. The old
 //   config is read with `git config -f`, which never follows `include.*`, and
 //   only when it is a regular file (a FIFO would block the read).
 const SANITIZE_FUNCTIONS = [
@@ -98,6 +102,16 @@ const SANITIZE_FUNCTIONS = [
   '  for p in commondir objects/info/alternates objects/info/http-alternates; do',
   '    if [ -e "$gd/$p" ] || [ -L "$gd/$p" ]; then return 1; fi',
   "  done",
+  // Files git reads in place: regular and singly linked, or absent.
+  '  for p in HEAD index packed-refs shallow; do',
+  '    if [ -L "$gd/$p" ]; then return 1; fi',
+  '    if [ -e "$gd/$p" ]; then',
+  '      [ -f "$gd/$p" ] || return 1',
+  '      [ -z "$(find "$gd/$p" -prune -links +1)" ] || return 1',
+  "    fi",
+  "  done",
+  // Git creates locks, refs and loose objects inside refs/ and objects/.
+  '  [ -z "$(find "$gd/refs" "$gd/objects" ! -type d ! -type f -print 2>/dev/null | head -n 1)" ] || return 1',
   "  return 0",
   "}",
   "safe_refspec() {",
@@ -128,6 +142,16 @@ const SANITIZE_FUNCTIONS = [
   '  mv -f "$new" "$gd/config"',
   '  rm -rf "$gd/hooks"; mkdir "$gd/hooks"',
   '  rm -f "$gd/info/attributes" 2>/dev/null || true',
+  // The index and operation state are the agent's: a checkout or reset would
+  // unlink index entries by name. The refresh's `checkout -f` builds a fresh
+  // index from FETCH_HEAD; the preserve path rebuilds it from HEAD.
+  '  rm -f "$gd/index"',
+  '  for p in CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD AUTO_MERGE MERGE_HEAD MERGE_MSG MERGE_MODE MERGE_RR SQUASH_MSG \\',
+  '    sequencer rebase-merge rebase-apply "$gd"/sharedindex.* "$gd"/BISECT_* "$gd"/*.lock; do',
+  '    case "$p" in /*) q="$p";; *) q="$gd/$p";; esac',
+  '    if [ -d "$q" ] && [ ! -L "$q" ]; then chmod -R u+rwx "$q" 2>/dev/null || true; fi',
+  '    rm -rf "$q" || true',
+  "  done",
   "}",
 ];
 
@@ -192,6 +216,7 @@ const CLONE_SCRIPT = [
   // working tree — so it cannot disturb the uncommitted scratch this path exists
   // to keep, and it is deliberately NOT paired with `reset_scratch` for the same
   // reason the host isn't: this is not a new run.
+  '    git -C "$repo_dir" read-tree HEAD 2>/dev/null || true',
   "    ensure_base",
   '    echo "[clone] existing checkout (same run) — preserving; refreshed origin/$base"; exit 0',
   "  fi",
@@ -202,7 +227,7 @@ const CLONE_SCRIPT = [
   // the two resets outside `refreshExistingClone`'s try/catch).
   "    reset_scratch",
   '    if git -C "$repo_dir" fetch --depth 50 -- "$url" "$head_src" \\',
-  '      && git -C "$repo_dir" checkout -B "$branch" FETCH_HEAD \\',
+  '      && git -C "$repo_dir" checkout -f -B "$branch" FETCH_HEAD \\',
   '      && git -C "$repo_dir" reset --hard FETCH_HEAD \\',
   '      && git -C "$repo_dir" clean -fdx -e node_modules; then',
   '      git -C "$repo_dir" remote set-url origin "$url" || true',

@@ -1,5 +1,5 @@
 import { join, relative } from "path";
-import { mkdtempSync, mkdirSync, rmSync } from "fs";
+import { mkdtempSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { spawn } from "child_process";
 import type { run as agenticRunType, RunResult, ThinkingLevel } from "agentic-pi";
@@ -9,6 +9,7 @@ import type { ServiceSet } from "lastlight-shared/sandbox-services";
 import { resolveKubernetesConfig } from "../config/config.js";
 import { createTaskSandbox, setupTaskWorktree, prePopulateWorkspace } from "./index.js";
 import { sandboxRoot } from "./reap.js";
+import { removeAgentTree } from "./agent-fs.js";
 import { workspaceStateDir } from "./workspace-state.js";
 import { isHostBuiltProfileImage, localImageExists } from "./images.js";
 import { GITHUB_EXTRAHEADER_KEY, githubExtraheaderValue } from "./git-http-auth.js";
@@ -1202,7 +1203,7 @@ export class FakeSandbox implements Sandbox {
   dispose(): void {
     this.disposed = true;
     try {
-      if (this.hostWorkspaceDir) rmSync(this.hostWorkspaceDir, { recursive: true, force: true });
+      if (this.hostWorkspaceDir) removeAgentTree(this.hostWorkspaceDir);
     } catch {
       /* best effort */
     }

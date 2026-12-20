@@ -91,16 +91,9 @@ const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
     { args: "file", why: "the bundle file in the harness's own mkdtemp scratch dir" },
     { args: "tmp, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },
   ],
-  "sandbox/index.ts": [
-    { args: "repoDir, { recursive: true, force: true }", why: "rm -r of a checkout: never follows a link (a symlinked repoDir is unlinked, not descended), and a fresh mkdir follows" },
-  ],
-  "sandbox/sandbox.ts": [
-    { args: "this.hostWorkspaceDir, { recursive: true, force: true }", why: "FakeSandbox disposes its own mkdtemp dir; rm -r never follows a link" },
-  ],
   "sandbox/host-git.ts": [
     { args: "tmp, lines.join", why: "O_EXCL ('wx') temp file in a .git checked to be a plain dir, renamed over config" },
     { args: 'join(gitDir, "config.worktree"), { force: true }', why: "rm of a leaf never follows it; .git checked to be a plain dir" },
-    { args: 'join(gitDir, "hooks"), { recursive: true, force: true }', why: "rm -r never descends a link; .git checked to be a plain dir" },
     { args: "info, { recursive: true, force: true }", why: "removes a non-directory info; never followed" },
     { args: 'join(info, "attributes"), { force: true }', why: "rm of a leaf never follows it" },
     { args: "exclude, { force: true }", why: "removes a non-regular exclude; never followed" },

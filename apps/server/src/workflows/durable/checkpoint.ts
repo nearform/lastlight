@@ -116,11 +116,13 @@ const tryGit = (dir: string, args: string[]) => git(dir, args).then((s) => s, ()
 /**
  * The agent has had this checkout, and `add -A` / `checkout` / `read-tree -u`
  * run whatever filter driver its `.git/config` names. Rewrite that config from
- * the harness template first (`sandbox/host-git.ts`); a git directory that
- * cannot be made safe is refused rather than used.
+ * the harness template first (`sandbox/host-git.ts`), which also deletes the
+ * agent's index and operation state, so the restore's `checkout --force`
+ * builds its index from the target tree alone; a git directory that cannot be
+ * made safe is refused rather than used.
  */
-function sanitize(dir: string, allowFileOrigin = false): void {
-  const res = sanitizeAgentGitDir(dir, { origin: "if-present", allowFileOrigin });
+function sanitize(dir: string, allowFileOrigin = false, extra: { keepWorkState?: boolean } = {}): void {
+  const res = sanitizeAgentGitDir(dir, { origin: "if-present", allowFileOrigin, ...extra });
   if (!res.ok) throw new CheckpointError(`refusing to use the git directory in ${dir}: ${res.reason}`);
 }
 
@@ -217,14 +219,16 @@ function readArtifacts(dir: string): Record<string, Buffer> {
 
 /**
  * Snapshot the checkout at `dir` against `baseCommit`. Leaves HEAD, the index,
- * the branch and the working tree exactly as they were.
+ * the branch and the working tree exactly as they were: the snapshot is built
+ * in its own index file, so host git never reads the agent's index here and
+ * the sanitizer keeps it (`keepWorkState`).
  */
 export async function takeCheckpoint(
   dir: string,
   req: { id: string; baseCommit: string; /** Test seam; default {@link MAX_CHECKPOINT_BUNDLE_BYTES}. */ maxBundleBytes?: number },
 ): Promise<Checkpoint> {
   const maxBundleBytes = req.maxBundleBytes ?? MAX_CHECKPOINT_BUNDLE_BYTES;
-  sanitize(dir);
+  sanitize(dir, false, { keepWorkState: true });
   const head = await git(dir, ["rev-parse", "HEAD"]);
   const branch = await tryGit(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const tmp = mkdtempSync(join(tmpdir(), "ll-checkpoint-"));

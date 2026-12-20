@@ -116,6 +116,27 @@ describe("workspace checkpoints", () => {
     expect(readManifest(rebuilt, stateOf())).toEqual({ runId: "wr-1", baseCommit: base, checkpoint: "park-1" });
   });
 
+  it("restoring never checks out through an index the agent left in the target checkout", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    write(join(work, "a.txt"), "a2\n");
+    const cp = await takeCheckpoint(work, { id: "park-1", baseCommit: base });
+
+    // A preserved checkout the agent had: it staged a dependency file the
+    // snapshot never tracked. `node_modules` survives the restore's clean, so
+    // the file is still there only if the forced checkout never read that index.
+    const target = freshClone("target");
+    write(join(target, "node_modules/kept.txt"), "dependency\n");
+    git(target, "add", "-f", "node_modules/kept.txt");
+    write(join(target, ".git/MERGE_HEAD"), `${base}\n`);
+
+    await restoreCheckpoint(target, stateOf(), "wr-1", cp, { allowFileOrigin: true });
+
+    expect(readFileSync(join(target, "node_modules/kept.txt"), "utf-8")).toBe("dependency\n");
+    expect(existsSync(join(target, ".git/MERGE_HEAD"))).toBe(false);
+    expect(readFileSync(join(target, "a.txt"), "utf-8")).toBe("a2\n");
+  });
+
   it("the manifest decides whether the workspace is current", () => {
     const work = freshClone("work");
     expect(workspaceIsCurrent(work, stateOf(), "wr-1", null)).toBe(false);
