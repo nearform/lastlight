@@ -35,6 +35,7 @@ import { definition as build } from "#workflows/build.js";
 import { BRANCH, FILES, ISSUE as BUILD_ISSUE, LABELS, registerBuildScripts } from "./build-fixtures.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { SLACK_CHANNEL } from "./fake-slack.js";
+import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "#src/engine/screen/screen.js";
 import { twins, type Twin } from "./twins.js";
 
 const USER = "U0ALICE";
@@ -243,10 +244,16 @@ for (const twin of twins("slack-explore", explore)) {
 /**
  * The classifier for the build scenarios, by what was said: `build
  * owner/repo#N` → BUILD, `approve` → APPROVE, `reject <reason>` → REJECT.
+ * The classifier reads the message inside untrusted markers, so what was
+ * said is the text between them.
  */
 function classifySlackBuild(req: { system: string; user: string }): string {
   if (/INJECTION:/.test(req.system)) return defaultHelperReply(req);
-  const said = req.user.replace(/^Classify this comment:\s*/, "").replace(/<@[A-Z0-9]+>\s*/g, "").trim();
+  const open = req.user.indexOf(UNTRUSTED_OPEN);
+  const close = req.user.indexOf(UNTRUSTED_CLOSE);
+  const said = open >= 0 && close > open
+    ? req.user.slice(req.user.indexOf(">>>\n", open) + 4, close).replace(/<@[A-Z0-9]+>\s*/g, "").trim()
+    : "";
   const build = said.match(/^build ([\w.-]+\/[\w.-]+)#(\d+)/);
   if (build) return `INTENT: BUILD\nREPO: ${build[1]}\nISSUE: ${build[2]}\nREASON: NONE`;
   const reject = said.match(/^reject\s*(.*)$/);
