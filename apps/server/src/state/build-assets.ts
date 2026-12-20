@@ -19,7 +19,7 @@
  * never reads or writes through one (or opens a FIFO), whatever a harvest was
  * handed.
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "fs";
 import { targetKey, type RunTarget } from "../workflows/run-target.js";
 import { readdir, stat } from "fs/promises";
 import { join, resolve, sep } from "path";
@@ -27,6 +27,7 @@ import {
   AgentFsError,
   copyAgentTree,
   ensureAgentDir,
+  openAgentFile,
   readAgentFile,
   removeAgentPath,
   walkAgentFiles,
@@ -263,6 +264,30 @@ export class BuildAssetStore {
       if (err instanceof AgentFsError) return undefined;
       throw err;
     }
+  }
+
+  /**
+   * Open one doc for streaming, or undefined when it does not exist, is over
+   * `maxBytes`, or is refused as {@link readBuffer} refuses it. Nothing is
+   * read: the caller streams the bytes it serves from `fd` and closes it.
+   */
+  openForRead(ref: BuildAssetRef, file: string, maxBytes: number): { fd: number; size: number } | undefined {
+    const rel = this.relFile(ref, file);
+    const root = this.realRoot();
+    if (!root) return undefined;
+    let opened: { fd: number; st: Stats } | undefined;
+    try {
+      opened = openAgentFile(root, rel);
+    } catch (err: unknown) {
+      if (err instanceof AgentFsError) return undefined;
+      throw err;
+    }
+    if (!opened) return undefined;
+    if (opened.st.size > maxBytes) {
+      closeSync(opened.fd);
+      return undefined;
+    }
+    return { fd: opened.fd, size: opened.st.size };
   }
 
   /** Write (create or overwrite) one doc, creating the run dir as needed. A link at the name is replaced, never written through. */

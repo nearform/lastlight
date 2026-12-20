@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { currentUsage, listUsageWaiting } from "../engine/usage-runtime.js";
 import type { Context } from "hono";
 import path from "node:path";
+import { closeSync, createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { timingSafeEqual, randomBytes, randomUUID } from "node:crypto";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Slack, GitHub } from "arctic";
@@ -316,30 +318,16 @@ export function rangeResponse(
   filename: string,
 ): Response {
   const total = buf.length;
-  const baseHeaders: Record<string, string> = {
-    ...artifactSecurityHeaders(filename),
-    "Content-Type": mime,
-    "Accept-Ranges": "bytes",
-    "Cache-Control": cacheControl,
-  };
-  const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
-  if (m) {
-    let start = m[1] ? parseInt(m[1], 10) : 0;
-    let end = m[2] ? parseInt(m[2], 10) : total - 1;
-    if (Number.isNaN(start)) start = 0;
-    if (Number.isNaN(end) || end >= total) end = total - 1;
-    if (start > end || start >= total) {
-      return new Response(null, {
-        status: 416,
-        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
-      });
-    }
-    const chunk = buf.subarray(start, end + 1);
+  const baseHeaders = artifactBaseHeaders(mime, cacheControl, filename);
+  const range = parseByteRange(rangeHeader, total);
+  if (range === "unsatisfiable") return unsatisfiableRange(baseHeaders, total);
+  if (range) {
+    const chunk = buf.subarray(range.start, range.end + 1);
     return new Response(new Uint8Array(chunk), {
       status: 206,
       headers: {
         ...baseHeaders,
-        "Content-Range": `bytes ${start}-${end}/${total}`,
+        "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
         "Content-Length": String(chunk.length),
       },
     });
@@ -348,6 +336,82 @@ export function rangeResponse(
     status: 200,
     headers: { ...baseHeaders, "Content-Length": String(total) },
   });
+}
+
+/**
+ * {@link rangeResponse} for an open file: only the requested bytes are read,
+ * streamed from `file.fd`, which this closes (at once for a 416). `onDone`
+ * runs once, when the body has been sent, failed or been abandoned.
+ */
+export function fileRangeResponse(
+  rangeHeader: string | undefined,
+  file: { fd: number; size: number },
+  mime: string,
+  cacheControl: string,
+  filename: string,
+  onDone: () => void = () => {},
+  opts: { headOnly?: boolean; maxStreamMs?: number } = {},
+): Response {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    onDone();
+  };
+  const total = file.size;
+  const baseHeaders = artifactBaseHeaders(mime, cacheControl, filename);
+  const range = parseByteRange(rangeHeader, total);
+  const span = range === "unsatisfiable" ? undefined : (range ?? (total > 0 ? { start: 0, end: total - 1 } : undefined));
+  const headers = {
+    ...baseHeaders,
+    ...(range && range !== "unsatisfiable" ? { "Content-Range": `bytes ${range.start}-${range.end}/${total}` } : {}),
+    "Content-Length": String(span ? span.end - span.start + 1 : 0),
+  };
+  const status = range ? 206 : 200;
+  // Nothing to stream (a HEAD request's body would never be read): close now.
+  if (range === "unsatisfiable" || !span || opts.headOnly) {
+    closeSync(file.fd);
+    finish();
+    if (range === "unsatisfiable") return unsatisfiableRange(baseHeaders, total);
+    return new Response(opts.headOnly ? null : new Uint8Array(0), { status, headers });
+  }
+  const stream = createReadStream("", { fd: file.fd, start: span.start, end: span.end, autoClose: true });
+  // A reader that never finishes still gives its file and its slot back.
+  const timer = setTimeout(() => stream.destroy(), opts.maxStreamMs ?? 10 * 60_000);
+  timer.unref();
+  const settle = () => {
+    clearTimeout(timer);
+    finish();
+  };
+  stream.once("end", settle);
+  stream.once("error", settle);
+  stream.once("close", settle);
+  return new Response(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>, { status, headers });
+}
+
+function artifactBaseHeaders(mime: string, cacheControl: string, filename: string): Record<string, string> {
+  return {
+    ...artifactSecurityHeaders(filename),
+    "Content-Type": mime,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": cacheControl,
+  };
+}
+
+function unsatisfiableRange(baseHeaders: Record<string, string>, total: number): Response {
+  return new Response(null, { status: 416, headers: { ...baseHeaders, "Content-Range": `bytes */${total}` } });
+}
+
+/** A `Range: bytes=a-b` header over `total` bytes: the inclusive span, "unsatisfiable", or undefined (serve it all). */
+function parseByteRange(rangeHeader: string | undefined, total: number): { start: number; end: number } | "unsatisfiable" | undefined {
+  const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
+  if (!m) return undefined;
+  let start = m[1] ? parseInt(m[1], 10) : 0;
+  let end = m[2] ? parseInt(m[2], 10) : total - 1;
+  if (Number.isNaN(start)) start = 0;
+  if (Number.isNaN(end) || end >= total) end = total - 1;
+  if (start > end || start >= total) return "unsatisfiable";
+  return { start, end };
 }
 
 /** Ceiling on any admin API request body (bytes). */
@@ -371,6 +435,12 @@ export interface AdminConfig {
    * unconfigured — the endpoints then report the store as empty.
    */
   buildAssetsDir?: string;
+  /**
+   * Most public media responses streaming at once (the unauthenticated
+   * `/admin/api/public/artifacts/...` route); more are answered 503. Default
+   * `PUBLIC_ARTIFACT_MAX_CONCURRENT`.
+   */
+  publicArtifactMaxConcurrent?: number;
   /**
    * Where build handoff docs live: "repo" (committed to the target repo) |
    * "server" (externalized to the store). Drives the focused approval view's

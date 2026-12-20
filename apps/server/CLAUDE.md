@@ -1509,8 +1509,11 @@ Runtime:
   (`src/admin/artifact-url.ts`; HMAC from `ADMIN_SECRET`, no expiry); a URL
   with no `sig` is served only for a managed repo GitHub reports public, whose
   GitHub id equals the one recorded beside its artifacts (`.repo-id`)
-  (`src/admin/artifact-visibility.ts`, fail closed). Equivalent config:
-  `buildAssets.location`.
+  (`src/admin/artifact-visibility.ts`, fail closed). The public route streams
+  only the requested byte range from a file opened through agent-fs, refuses
+  (404) a file over `PUBLIC_ARTIFACT_MAX_BYTES` (64 MiB) and serves at most
+  `PUBLIC_ARTIFACT_MAX_CONCURRENT` (16) responses at once (503 past it).
+  Equivalent config: `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root
   (default `$STATE_DIR/build-assets`; layout
   `<owner>/<repo>/<issueKey>/*.md`, store in `src/state/build-assets.ts`)
@@ -1871,7 +1874,9 @@ Admin dashboard:
 - Body limits: artifact `PUT` 10 MiB; the rest of the admin API and `/api/*`
   25 MiB. Inbound webhooks: `/webhooks/github` 25 MiB, the Slack and
   Jira routes 1 MiB (`WEBHOOK_MAX_BODY_BYTES` overrides all of them; refused
-  with 413 while the body is read, before the signature check).
+  with 413 while the body is read, before the signature check). The GitHub
+  route also reads at most `WEBHOOK_MAX_INFLIGHT_BODIES` (default 16) unsigned
+  bodies at once (503 past it) and each within 15 s (408).
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —
   required for **per-repo dashboard visibility**: with it (plus the `team` /
   `membership` / `organization` webhook subscriptions and

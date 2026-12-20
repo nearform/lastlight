@@ -70,8 +70,9 @@ const empty = (): IssueActions => ({ addLabels: [], removeLabels: [] });
 
 /**
  * The labels the harness itself READS — a stage's entry label (it dispatches
- * that stage's workflow), its running label (the issue's own lock), the hold
- * label, the review-request label. A model turn's `issue-actions` block never
+ * that stage's workflow), its running label (the issue's own lock), its
+ * outcome labels (the build gate and the board key on them), the hold label,
+ * the review-request label, the security-scan markers. A model turn's `issue-actions` block never
  * adds or removes one: issue text can steer the turn, and a label it chose
  * would then choose a workflow, lift a hold or start spend. Compared
  * case-insensitively (GitHub's label names are).
@@ -79,7 +80,9 @@ const empty = (): IssueActions => ({ addLabels: [], removeLabels: [] });
 export interface ControlLabels {
   /** Every autonomy stage's `enter` label. */
   stageEnter: readonly string[];
-  /** Every other label the harness reads (stage `running` labels, the hold label, `review.requestLabel`). */
+  /** Every autonomy stage's `on_success` and `on_failure` label. */
+  stageExit: readonly string[];
+  /** Every other label the harness reads (stage `running` labels, the hold label, `review.requestLabel`, the security-scan markers). */
   other: readonly string[];
 }
 
@@ -91,20 +94,21 @@ export interface AgentLabelPolicy {
 /**
  * The label policy of one workflow's turns: anything {@link LABEL_RE} admits
  * except a control label. The one exception is `issue-triage`, whose
- * documented job is to mark an issue ready for the agent: it may add or
- * remove a stage entry label that is also one of the canonical triage labels
- * ({@link CANONICAL_LABEL_COLORS}, i.e. `ready-for-agent`), and no other.
+ * documented job is to mark an issue ready for the agent or for a human: it
+ * may add or remove a stage entry or outcome label that is also one of the
+ * canonical triage labels ({@link CANONICAL_LABEL_COLORS}, i.e.
+ * `ready-for-agent` / `ready-for-human`), and no other.
  */
 export function agentLabelPolicy(workflowName: string, control: ControlLabels): AgentLabelPolicy {
   const lower = (l: string) => l.toLowerCase();
-  const stageEnter = new Set(control.stageEnter.map(lower));
+  const stage = new Set([...control.stageEnter, ...control.stageExit].map(lower));
   const other = new Set(control.other.map(lower));
   const canonical = new Set(Object.keys(CANONICAL_LABEL_COLORS).map(lower));
   return {
     mayChange(label) {
       const l = lower(label);
       if (other.has(l)) return false;
-      if (!stageEnter.has(l)) return true;
+      if (!stage.has(l)) return true;
       return workflowName === "issue-triage" && canonical.has(l);
     },
   };

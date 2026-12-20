@@ -387,10 +387,43 @@ describe("an engaged run limit skips before any model call", () => {
   });
 });
 
+describe("a refused classification still spends the author's classifier budget", () => {
+  const db = { runs: { countRunsForRepoSince: async () => 0, hasRunForTrigger: async () => false } } as unknown as GuardDeps["db"];
+
+  it("reporterRetriage: comments the model reads as no new information stop reaching the model", async () => {
+    const event = { type: "comment.created" as const, issueNumber: 7, issueAuthor: "reporter", authorAssociation: "NONE", sender: "reporter", body: "thanks" };
+    // triageLimits.perAuthorPerHour is 5: twice that many classifier calls, then none.
+    for (let i = 0; i < 10; i++) {
+      expect(await reporterRetriage.evaluate(input({ addsInfo: false, workflow: "issue-triage", event, deps: { db } }))).toMatchObject({ run: false });
+    }
+    expect(modelCalls).toHaveLength(10);
+    const v = await reporterRetriage.evaluate(input({ addsInfo: true, workflow: "issue-triage", event, deps: { db } }));
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: .*classifier/) });
+    expect(modelCalls).toHaveLength(10);
+  });
+
+  it("issueIsQuestion: issues the model reads as work stop reaching the model, per author and per repo", async () => {
+    const opened = (sender: string) => ({ type: "issue.opened" as const, sender });
+    // answerLimits.perAuthorPerHour is 3: six classifier calls for one author.
+    for (let i = 0; i < 6; i++) await issueIsQuestion.evaluate(input({ question: false, workflow: "answer", event: opened("spammer"), deps: { db } }));
+    expect(modelCalls).toHaveLength(6);
+    expect(await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened("spammer"), deps: { db } }))).toMatchObject({
+      run: false,
+      reason: expect.stringMatching(/^rate limited: /),
+    });
+    expect(modelCalls).toHaveLength(6);
+    // Another author is still classified.
+    await issueIsQuestion.evaluate(input({ question: false, workflow: "answer", event: opened("someone"), deps: { db } }));
+    expect(modelCalls).toHaveLength(7);
+  });
+});
+
 describe("securityScanSummary", () =>
   table(securityScanSummary, [
-    ["the summary issue", { event: { labels: ["security-scan"] } }, { run: true }],
-    ["a broken-out sub-issue", { event: { labels: ["security", "high"] } }, { run: false, reason: "not a security-scan summary issue" }],
+    ["the summary issue the bot opened", { event: { labels: ["security-scan"], issueAuthor: "last-light[bot]" } }, { run: true }],
+    ["a security-scan issue someone else opened", { event: { labels: ["security-scan"], issueAuthor: "stranger" } }, { run: false, reason: "not a security-scan summary issue" }],
+    ["a security-scan issue with no author", { event: { labels: ["security-scan"] } }, { run: false, reason: "not a security-scan summary issue" }],
+    ["a broken-out sub-issue", { event: { labels: ["security", "high"], issueAuthor: "last-light[bot]" } }, { run: false, reason: "not a security-scan summary issue" }],
     ["no labels", {}, { run: false, reason: "not a security-scan summary issue" }],
   ]));
 

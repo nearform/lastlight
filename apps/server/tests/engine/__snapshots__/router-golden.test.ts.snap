@@ -1591,6 +1591,44 @@ exports[`router golden: today's routing, pinned > issue comment on a security su
 }
 `;
 
+exports[`router golden: today's routing, pinned > issue comment on a security-scan issue the bot did not open → normal routing 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "@last-light create issues for the highs",
+        {
+          "isPullRequest": false,
+          "issueTitle": "Issue title",
+        },
+      ],
+      "fn": "classifyComment",
+    },
+    {
+      "args": [
+        "Issue title
+
+@last-light create issues for the highs",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "handler",
+    "context": {
+      "_routeKey": "github.issue_build",
+      "body": "@last-light create issues for the highs",
+      "commentBody": "@last-light create issues for the highs",
+      "issueNumber": 7,
+      "repo": "acme/app",
+      "sender": "maint",
+      "title": "Issue title",
+    },
+    "handler": "build",
+  },
+}
+`;
+
 exports[`router golden: today's routing, pinned > issue comment on a security-scan summary → security-feedback (any intent) 1`] = `
 {
   "calls": [

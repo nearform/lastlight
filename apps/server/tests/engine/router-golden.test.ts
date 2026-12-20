@@ -403,7 +403,8 @@ const CASES: Case[] = [
   { name: "issue intent security → issue-comment", envelope: issueComment("@last-light scan it"), comment: { intent: "security" } },
   { name: "issue intent dependabot-ci-fix → dependabot-ci-fix (latent: issue surface)", envelope: issueComment("@last-light fix ci"), comment: { intent: "dependabot-ci-fix" } },
   { name: "issue novel intent → the overlay workflow", envelope: issueComment("@last-light deploy"), comment: { intent: "deploy" }, withDeploy: true },
-  { name: "issue comment on a security-scan summary → security-feedback (any intent)", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"] }), comment: { intent: "build" } },
+  { name: "issue comment on a security-scan summary → security-feedback (any intent)", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"], issueAuthor: "last-light[bot]" }), comment: { intent: "build" } },
+  { name: "issue comment on a security-scan issue the bot did not open → normal routing", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"] }), comment: { intent: "build" } },
   { name: "issue comment on a security sub-issue → normal routing", envelope: issueComment("@last-light build this fix", { labels: ["security", "high"] }), comment: { intent: "build" } },
   { name: "issue comment, screener flagged → flag prefix", envelope: issueComment("@last-light build"), comment: { intent: "build" }, screen: { flagged: true } },
 

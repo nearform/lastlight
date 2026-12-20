@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { markRunLive } from "#src/workflows/live-runs.js";
 import { NO_ENGINE_ERROR } from "#src/workflows/durable/engine-less-runs.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { createAdminRoutes, safeArtifactFilename, type AdminConfig } from "#src/admin/routes.js";
-import { mountAdmin, ADMIN_SECURITY_HEADERS } from "#src/admin/index.js";
+import { mountAdmin, ADMIN_SECURITY_HEADERS, PUBLIC_ARTIFACT_MAX_BYTES } from "#src/admin/index.js";
 import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
@@ -1907,6 +1907,49 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
     new BuildAssetStore(dir).write({ owner: "acme", repo: "widget", issueKey: "issue-1" }, "logo.svg", "<svg/>");
     const res = await get(mount(dir), signed("logo.svg"));
     expect(res.status).toBe(404);
+  });
+
+  it("streams media from the file rather than reading it whole, and 404s one over the public size cap", async () => {
+    const ref = { owner: "acme", repo: "widget", issueKey: "issue-1" };
+    const store = new BuildAssetStore(dir);
+    store.write(ref, "demo.mp4", "MP4-BYTES-0123456789");
+    const wholeRead = vi.spyOn(BuildAssetStore.prototype, "readBuffer");
+    try {
+      const app = mount(dir);
+      expect(await (await get(app, signed("demo.mp4"))).text()).toBe("MP4-BYTES-0123456789");
+      const ranged = await app.fetch(new Request(`http://localhost${signed("demo.mp4")}`, { headers: { Range: "bytes=4-8" } }));
+      expect([ranged.status, ranged.headers.get("Content-Length"), await ranged.text()]).toEqual([206, "5", "BYTES"]);
+      // A sparse file one byte over the cap: refused from its size, never read.
+      const big = join(store.dirFor(ref), "big.mp4");
+      writeFileSync(big, "");
+      truncateSync(big, PUBLIC_ARTIFACT_MAX_BYTES + 1);
+      expect((await get(app, signed("big.mp4"))).status).toBe(404);
+      expect(wholeRead).not.toHaveBeenCalled();
+    } finally {
+      wholeRead.mockRestore();
+    }
+  });
+
+  it("answers 503 past the concurrent-read limit, and serves again once a response has been read", async () => {
+    const app = new Hono();
+    mountAdmin(app, mockDb, makeConfig({ adminPassword: "secret", buildAssetsDir: dir, publicArtifactMaxConcurrent: 2 }));
+    const open = [await get(app, signed("home.png")), await get(app, signed("home.png"))];
+    expect(open.map((r) => r.status)).toEqual([200, 200]);
+    const refused = await get(app, signed("home.png"));
+    expect(refused.status).toBe(503);
+    expect(await open[0]!.text()).toBe("PNG-BYTES");
+    const again = await get(app, signed("home.png"));
+    expect(again.status).toBe(200);
+    expect(await again.text()).toBe("PNG-BYTES");
+    await open[1]!.text();
+    // A HEAD request's body is never read: it holds no slot and no file.
+    for (let i = 0; i < 3; i++) {
+      const head = await app.fetch(new Request(`http://localhost${signed("home.png")}`, { method: "HEAD" }));
+      expect([head.status, head.headers.get("Content-Length")]).toEqual([200, "9"]);
+    }
+    const last = await get(app, signed("home.png"));
+    expect(last.status).toBe(200);
+    await last.text();
   });
 
   it("carries the artifact security headers on 200, 206 and 416", async () => {

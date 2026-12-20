@@ -75,7 +75,11 @@ in the App's webhook settings.
 
 The route reads the body under a byte cap (`WEBHOOK_MAX_BODY_BYTES`, default
 GitHub's 25 MB payload limit) and answers `413` past it, before the body is
-buffered whole or hashed. After the signature check, a delivery handled in the
+buffered whole or hashed. Until the signature is checked a body is anyone's, so
+at most `WEBHOOK_MAX_INFLIGHT_BODIES` (default 16) are read at once — the next
+is answered `503` with `Retry-After` before a byte is read — and each must
+arrive within 15 s or is answered `408` and its stream cancelled
+(`src/connectors/webhook-ingress.ts`). After the signature check, a delivery handled in the
 last 24 hours is acknowledged with `200` (`duplicate: true`) and dropped, logged
 at info. "Handled" is keyed two ways: by its `X-GitHub-Delivery` id and by the
 sha256 of its raw body. The id is a header outside the signature, so the body

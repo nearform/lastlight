@@ -52,6 +52,7 @@ import type { StateDb } from "../../state/db.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { agentLabelPolicy, issueActionEffects, type IssueActionsDeps } from "./lib/issue-actions.js";
 import { harnessControlLabels } from "./lib/control-labels.js";
+import { securityScanAnchorEffects } from "./lib/security-scan-anchor.js";
 import { dependencyPrEffects } from "./lib/dependency-merge.js";
 import { issueLabelEffects } from "./lib/issue-label.js";
 import { isManagedRepo } from "../../managed-repos.js";
@@ -201,7 +202,7 @@ export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand"
   };
 }
 
-/** {@link issueActionEffects} and {@link issueLabelEffects} on the run config's GitHub client. */
+/** {@link issueActionEffects}, {@link issueLabelEffects} and {@link securityScanAnchorEffects} on the run config's GitHub client. */
 function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionStore; log?: LoggerPort }, workflowName: string): Record<string, AppEffect> {
   const log = deps.log ?? noopLogger;
   // Built on first use: a run that never writes to GitHub never builds one.
@@ -235,6 +236,7 @@ function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionS
       isManagedRepo: managed,
     }),
     ...issueLabelEffects({ github: lazy, log }),
+    ...securityScanAnchorEffects({ github: { listIssuesByLabel: (...a) => gh().listIssuesByLabel(...a) }, botLogin, log }),
     ...issueActionEffects({
       github: lazy,
       log,

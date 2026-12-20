@@ -143,9 +143,11 @@ passes; it reads no quote and judges no claim):
                       trim neighbours, then drop them, then split the unit into
                       overlapping passes — each step marks the unit \`truncated\`
                       and names itself in degraded[]
-  --max-units <n>     units per document, i.e. model calls (default 150). Past
-                      it the lowest-priority units are dropped — named in
-                      degraded[], their obligations moved to the \`pr\` unit
+  --max-units <n>     units per document, i.e. model calls (default 150),
+                      counted before AND after passes and family splits (the
+                      pr unit included). Past it the lowest-priority units are
+                      dropped — named in degraded[], their obligations moved
+                      to the \`pr\` unit
   --family-split-lines <n>
                       a unit owning more changed lines than this (default 40)
                       is surveyed once PER FAMILY — one unit per asked family,

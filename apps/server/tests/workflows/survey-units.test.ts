@@ -11,6 +11,8 @@ import {
   SURVEY_UNIT_TOOL,
   findUnitObject,
   MAX_UNIT_REPLY_CHARS,
+  MAX_SURVEY_UNITS,
+  readUnitsDocument,
   replyScanWorkForTests,
   UNIT_REPLY_SCAN_FACTOR,
   isUsableUnitReply,
@@ -1045,5 +1047,24 @@ describe("findUnitObject: bounded scan work", () => {
   it("still finds the reply after a stray unclosed brace in prose", () => {
     const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
     expect(findUnitObject(`I think { this is odd.\n${reply}`, "u-1")).toEqual({ unitId: "u-1", answers: [], defects: [] });
+  });
+});
+
+describe("readUnitsDocument — the survey's own unit ceiling", () => {
+  it("reads at most MAX_SURVEY_UNITS units, keeping the pr unit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ll-units-cap-"));
+    try {
+      const units = [
+        ...Array.from({ length: MAX_SURVEY_UNITS + 5 }, (_, i) => ({ id: `u-${String(i).padStart(4, "0")}`, kind: "symbol", request: `r${i}` })),
+        { id: "u-pr", kind: "pr", request: "pr" },
+      ];
+      writeFileSync(join(dir, "units.json"), JSON.stringify({ units }));
+      const doc = readUnitsDocument(join(dir, "units.json"));
+      expect(doc.units).toHaveLength(MAX_SURVEY_UNITS);
+      expect(doc.units.at(-1)!.id).toBe("u-pr");
+      expect(doc.units.slice(0, -1).map((u) => u.id)).toEqual(units.slice(0, MAX_SURVEY_UNITS - 1).map((u) => u.id));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

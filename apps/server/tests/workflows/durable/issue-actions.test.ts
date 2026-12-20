@@ -70,7 +70,11 @@ function fakeGitHub(prior: { comments?: Array<{ user: string; body: string; crea
 }
 
 const START = "2026-12-19T10:00:00.000Z";
-const CONTROL = { stageEnter: ["ready-for-agent", "agent-deploy"], other: ["agent-building", "lastlight-ignore", "review-please"] };
+const CONTROL = {
+  stageEnter: ["ready-for-agent", "agent-deploy"],
+  stageExit: ["ready-for-human", "agent-blocked"],
+  other: ["agent-building", "lastlight-ignore", "review-please", "security-scan", "security"],
+};
 const effects = (
   github: never,
   managed = (r: string) => r === "acme/widgets" || r === "acme/ideas",
@@ -116,12 +120,25 @@ describe("ISSUE_ACTIONS_EFFECT", () => {
     expect(fx.calls.filter((c) => c[0] === "removeLabel")).toEqual([["removeLabel", "acme", "widgets", 7, "needs-triage"]]);
   });
 
+  it("never adds or removes a stage's outcome label or a security-scan marker for a turn", async () => {
+    const fx = fakeGitHub();
+    const args = { addLabels: ["bug", "agent-blocked", "Security-Scan", "ready-for-human"], removeLabels: ["security", "agent-blocked"] } as Json;
+    const result = await run(effects(fx.github)[ISSUE_ACTIONS_EFFECT]!, VARS, args);
+    expect(result).toMatchObject({ ok: true, refused: ["+agent-blocked", "+Security-Scan", "+ready-for-human", "-security", "-agent-blocked"] });
+    expect(fx.calls.filter((c) => c[0] === "addLabels")).toEqual([["addLabels", "acme", "widgets", 7, ["bug"]]]);
+    expect(fx.calls.filter((c) => c[0] === "removeLabel")).toEqual([]);
+  });
+
   it("lets issue-triage move an issue into or out of a stage only through a canonical triage label", async () => {
     const fx = fakeGitHub();
     const triage = effects(fx.github, undefined, agentLabelPolicy("issue-triage", CONTROL));
-    const result = await run(triage[ISSUE_ACTIONS_EFFECT]!, VARS, { addLabels: ["ready-for-agent", "agent-deploy"], removeLabels: ["lastlight-ignore"] } as Json);
-    expect(result).toMatchObject({ ok: true, refused: ["+agent-deploy", "-lastlight-ignore"] });
-    expect(fx.calls.filter((c) => c[0] === "addLabels")).toEqual([["addLabels", "acme", "widgets", 7, ["ready-for-agent"]]]);
+    const result = await run(
+      triage[ISSUE_ACTIONS_EFFECT]!,
+      VARS,
+      { addLabels: ["ready-for-agent", "agent-deploy", "ready-for-human", "agent-blocked", "security-scan"], removeLabels: ["lastlight-ignore"] } as Json,
+    );
+    expect(result).toMatchObject({ ok: true, refused: ["+agent-deploy", "+agent-blocked", "+security-scan", "-lastlight-ignore"] });
+    expect(fx.calls.filter((c) => c[0] === "addLabels")).toEqual([["addLabels", "acme", "widgets", 7, ["ready-for-agent", "ready-for-human"]]]);
   });
 
   it("does not post a comment the bot already posted since the run started (a retried effect)", async () => {
@@ -165,18 +182,25 @@ describe("PUBLISH_SPEC_EFFECT", () => {
 });
 
 describe("harnessControlLabels", () => {
-  it("names every stage's entry and running label, the hold label and the review-request label", async () => {
+  it("names every stage's entry, running and outcome labels, the hold label, the review-request label and the security-scan markers", async () => {
     const { setRuntimeConfig, resetRuntimeConfigForTests } = await import("#src/config/config.js");
     const { harnessControlLabels } = await import("#src/workflows/durable/lib/control-labels.js");
     try {
       setRuntimeConfig({
-        autonomy: { repos: [], stages: { build: { enter: "ready-for-agent", running: "agent-building" }, deploy: { enter: "agent-deploy", running: "agent-deploying" } } },
+        autonomy: {
+          repos: [],
+          stages: {
+            build: { enter: "ready-for-agent", running: "agent-building", on_success: "ready-for-human", on_failure: "agent-blocked" },
+            deploy: { enter: "agent-deploy", running: "agent-deploying", on_success: "deployed", on_failure: "deploy-failed" },
+          },
+        },
         holdLabel: "hands-off",
         review: { requestLabel: "review-please" },
       } as never);
       expect(harnessControlLabels()).toEqual({
         stageEnter: ["ready-for-agent", "agent-deploy"],
-        other: ["agent-building", "agent-deploying", "hands-off", "review-please"],
+        stageExit: ["ready-for-human", "agent-blocked", "deployed", "deploy-failed"],
+        other: ["agent-building", "agent-deploying", "hands-off", "review-please", "security-scan", "security"],
       });
     } finally {
       resetRuntimeConfigForTests();

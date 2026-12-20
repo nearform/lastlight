@@ -3,7 +3,8 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import type { StateDb } from "../state/db.js";
 import { SessionReader } from "./sessions.js";
 import { ChatSessionReader } from "./chat-session-reader.js";
-import { createAdminRoutes, binaryMimeForArtifact, rangeResponse, type AdminConfig } from "./routes.js";
+import { createAdminRoutes, binaryMimeForArtifact, fileRangeResponse, type AdminConfig } from "./routes.js";
+import { InflightLimit } from "../connectors/webhook-ingress.js";
 import { SessionLog } from "../session-log.js";
 import { BuildAssetStore } from "../state/build-assets.js";
 import { artifactUrlKey, verifyArtifactSig } from "./artifact-url.js";
@@ -28,6 +29,14 @@ export const ADMIN_SECURITY_HEADERS: Readonly<Record<string, string>> = {
  * Mount admin routes and dashboard static files onto the given Hono app.
  * This mounts directly so paths like /admin/assets/* resolve correctly.
  */
+/**
+ * Largest media file the public artifact route serves (a screenshot, a demo
+ * video). A larger one is answered 404 from its size, never read.
+ */
+export const PUBLIC_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
+/** Public media responses streaming at once; more are answered 503. */
+export const PUBLIC_ARTIFACT_MAX_CONCURRENT = 16;
+
 export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   const sessionLog = new SessionLog(config.sessionsDir);
   // Listed from the `executions` ledger, read from disk via each row's
@@ -76,6 +85,8 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
     isManaged: isManagedRepo,
     recordedRepoId: (owner, repo) => publicArtifactStore?.repoIdOf(owner, repo),
   });
+  // Each public read holds a file open while its body streams: only so many at once.
+  const publicReads = new InflightLimit(config.publicArtifactMaxConcurrent ?? PUBLIC_ARTIFACT_MAX_CONCURRENT);
   app.get("/admin/api/public/artifacts/:owner/:repo/:key/:doc", async (c) => {
     const { owner, repo, key, doc } = c.req.param();
     if (!publicArtifactStore || !urlKey) return c.json({ error: "not found" }, 404);
@@ -90,11 +101,21 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
         ? /^issue-\d+$/.test(key) && (await mayServeUnsigned(owner, repo))
         : verifyArtifactSig(urlKey, { owner, repo, key, doc }, sig);
     if (!allowed) return c.json({ error: "not found" }, 404);
+    const release = publicReads.tryAcquire();
+    if (!release) return c.json({ error: "busy" }, 503, { "Retry-After": "5" });
     try {
-      const buf = publicArtifactStore.readBuffer({ owner, repo, issueKey: key }, doc);
-      if (buf === undefined) return c.json({ error: `not found: ${doc}` }, 404);
-      return rangeResponse(c.req.header("range"), buf, mime, "public, max-age=300", doc);
+      // Streamed from the file, only the bytes asked for; a file over the
+      // public cap is answered as missing.
+      const file = publicArtifactStore.openForRead({ owner, repo, issueKey: key }, doc, PUBLIC_ARTIFACT_MAX_BYTES);
+      if (file === undefined) {
+        release();
+        return c.json({ error: `not found: ${doc}` }, 404);
+      }
+      return fileRangeResponse(c.req.header("range"), file, mime, "public, max-age=300", doc, release, {
+        headOnly: c.req.raw.method === "HEAD",
+      });
     } catch (err: unknown) {
+      release();
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   });

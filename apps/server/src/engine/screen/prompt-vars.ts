@@ -143,6 +143,10 @@ export const PROMPT_VARS: Readonly<Record<string, PromptVarClass>> = {
   mayMerge: trusted(BOOLEAN),
   headSha: trusted(SHA),
   priorReviewSha: trusted(SHA),
+  // The security scan's anchor, read by the harness from the bot's own summary issue.
+  priorScanSha: trusted(SHA),
+  priorScanTs: trusted(re(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/)),
+  priorScanIssueNumber: trusted(INTEGER),
   // Author-chosen on a fork PR: a strict ref or wrapped.
   branch: trusted(isStrictGitRef),
   baseBranch: trusted(isStrictGitRef),

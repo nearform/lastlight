@@ -67,6 +67,53 @@ describe("GitHub webhook ingress — body cap", () => {
   });
 });
 
+describe("GitHub webhook ingress — bodies read before the signature check", () => {
+  /** A body that streams nothing until `release()`, and says when it was first read. */
+  function heldBody(text: string) {
+    let started!: () => void;
+    const read = new Promise<void>((r) => (started = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(ctrl) {
+        started();
+        await gate;
+        ctrl.enqueue(new TextEncoder().encode(text));
+        ctrl.close();
+      },
+    }, { highWaterMark: 0 }); // pulled only when the handler reads it
+    return { stream, read, release };
+  }
+  const postStream = (conn: GitHubWebhookConnector, body: ReadableStream<Uint8Array>, signedAs: string, delivery: string) =>
+    conn.honoApp.request("/webhooks/github", {
+      method: "POST",
+      headers: { ...headers(signedAs, delivery), "transfer-encoding": "chunked" },
+      body,
+      duplex: "half",
+    } as RequestInit);
+
+  it("answers 503 while the in-flight unauthenticated bodies are at the limit, and takes the next once one finishes", async () => {
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", maxInflightBodies: 1 });
+    const held = heldBody("{}");
+    const first = postStream(conn, held.stream, "signed-for-another-body", "h1");
+    await held.read;
+    const refused = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: headers("{}", "h2"), body: "{}" });
+    expect(refused.status).toBe(503);
+    held.release();
+    expect((await first).status).toBe(401); // unsigned for the body it sent: rejected, slot freed
+    const next = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: { ...headers("{}", "h3"), "x-hub-signature-256": "sha256=00" }, body: "{}" });
+    expect(next.status).toBe(401);
+  });
+
+  it("gives up on a body that has not arrived by the read deadline, answering 408 and freeing its slot", async () => {
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", maxInflightBodies: 1, bodyReadDeadlineMs: 20 });
+    const held = heldBody("{}"); // never released
+    expect((await postStream(conn, held.stream, "{}", "s1")).status).toBe(408);
+    const next = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: { ...headers("{}", "s2"), "x-hub-signature-256": "sha256=00" }, body: "{}" });
+    expect(next.status).toBe(401);
+  });
+});
+
 describe("GitHub webhook ingress — repeated delivery ids", () => {
   beforeEach(() => setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig));
   afterEach(() => resetRuntimeConfigForTests());

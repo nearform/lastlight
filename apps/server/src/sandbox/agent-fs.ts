@@ -206,16 +206,9 @@ export interface ReadAgentFileOptions {
  * `maxBytes`.
  */
 export function readAgentFile(root: string, rel: string, opts: ReadAgentFileOptions): Buffer | undefined {
-  const segs = assertSafeRelPath(rel);
-  const realRoot = realRootOf(root);
-  if (!walkParents(root, segs)) return undefined;
-  const abs = join(root, ...segs);
-  const pre = lstatOrUndefined(abs);
-  if (!pre) return undefined;
-  // Decided before any open, so a FIFO or device is never opened at all.
-  if (pre.isSymbolicLink()) refuse("symlink", abs);
-  if (!pre.isFile()) refuse("not_regular", abs);
-  const { fd, st } = openLeaf(realRoot, abs, constants.O_RDONLY);
+  const opened = openAgentFile(root, rel);
+  if (!opened) return undefined;
+  const { fd, st, abs } = opened;
   try {
     const cap = Math.max(0, opts.maxBytes);
     if (st.size <= cap) return readFd(fd, cap, 0).subarray(0, cap);
@@ -225,6 +218,24 @@ export function readAgentFile(root: string, rel: string, opts: ReadAgentFileOpti
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Open `<root>/<rel>` read-only for a caller that reads it itself (a byte
+ * range, a stream), with every check {@link readAgentFile} makes, or
+ * `undefined` when it (or a parent) does not exist. The caller closes `fd`.
+ */
+export function openAgentFile(root: string, rel: string): { fd: number; st: Stats; abs: string } | undefined {
+  const segs = assertSafeRelPath(rel);
+  const realRoot = realRootOf(root);
+  if (!walkParents(root, segs)) return undefined;
+  const abs = join(root, ...segs);
+  const pre = lstatOrUndefined(abs);
+  if (!pre) return undefined;
+  // Decided before any open, so a FIFO or device is never opened at all.
+  if (pre.isSymbolicLink()) refuse("symlink", abs);
+  if (!pre.isFile()) refuse("not_regular", abs);
+  return { ...openLeaf(realRoot, abs, constants.O_RDONLY), abs };
 }
 
 /** {@link readAgentFile} decoded as UTF-8. */

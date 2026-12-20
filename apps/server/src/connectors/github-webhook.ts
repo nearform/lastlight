@@ -15,8 +15,11 @@ import { getInstallationDirectory } from "../engine/github/installations.js";
 import { logger } from "../logging/logger.js";
 import {
   GITHUB_WEBHOOK_MAX_BODY_BYTES,
+  InflightLimit,
+  WEBHOOK_BODY_READ_DEADLINE_MS,
+  readWebhookBody,
+  webhookMaxInflightBodies,
   ReplayCache,
-  webhookBodyLimit,
   webhookMaxBodyBytes,
 } from "./webhook-ingress.js";
 
@@ -51,6 +54,13 @@ export interface GitHubWebhookConfig {
    * GitHub's documented 25 MB payload cap.
    */
   maxBodyBytes?: number;
+  /**
+   * Most unauthenticated bodies read at once; more are answered 503 before a
+   * byte is read. Default: `WEBHOOK_MAX_INFLIGHT_BODIES`, else 16.
+   */
+  maxInflightBodies?: number;
+  /** Longest a body may take to arrive before it is answered 408 (default 15 s). */
+  bodyReadDeadlineMs?: number;
   /** Test seam: the clock the delivery-id replay cache reads. */
   now?: () => number;
   /** GitHub App MCP client for posting replies */
@@ -250,13 +260,29 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
     // GitHub webhook endpoint. (`/health` is owned by main()'s shared app so it
     // exists in chat-only mode too — see src/server.ts.)
     const maxBody = this.config.maxBodyBytes ?? webhookMaxBodyBytes(GITHUB_WEBHOOK_MAX_BODY_BYTES);
-    this.app.post("/webhooks/github", webhookBodyLimit(maxBody), async (c) => {
-      const body = await c.req.text();
-
-      // Verify webhook signature
-      const signature = c.req.header("x-hub-signature-256");
-      if (!signature || !this.verifySignature(body, signature)) {
-        return c.json({ error: "Invalid signature" }, 401);
+    // Until its signature is checked a body is anyone's: only so many are
+    // read at once, each within a deadline, so a flood of large or slow bodies
+    // cannot hold the process's memory.
+    const inflight = new InflightLimit(this.config.maxInflightBodies ?? webhookMaxInflightBodies());
+    const deadlineMs = this.config.bodyReadDeadlineMs ?? WEBHOOK_BODY_READ_DEADLINE_MS;
+    this.app.post("/webhooks/github", async (c) => {
+      const release = inflight.tryAcquire();
+      if (!release) {
+        log.warn("Refused a GitHub delivery: too many unverified bodies in flight");
+        return c.json({ error: "busy" }, 503, { "Retry-After": "5" });
+      }
+      let body: string;
+      try {
+        const read = await readWebhookBody(c.req.raw, { maxBytes: maxBody, deadlineMs });
+        if (!read.ok) return c.json({ error: read.status === 413 ? "request body too large" : "request body timed out" }, read.status);
+        body = read.body;
+        // Verify webhook signature
+        const signature = c.req.header("x-hub-signature-256");
+        if (!signature || !this.verifySignature(body, signature)) {
+          return c.json({ error: "Invalid signature" }, 401);
+        }
+      } finally {
+        release();
       }
 
       const eventType = c.req.header("x-github-event");

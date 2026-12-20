@@ -1299,7 +1299,12 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   obligation to the piece owning its anchor).
   Every step marks the unit `truncated` and names itself in `degraded[]`.
   `--max-units` (150) is a spend bound: past it the lowest-priority units are
-  dropped by name and their obligations move to the `pr` unit.
+  dropped by name and their obligations move to the `pr` unit. It is applied
+  twice: to the drafts before the cascade, and again to what is actually
+  surveyed — after the passes and the family split below, keeping one slot
+  for the `pr` unit — because one oversized symbol can split into many calls.
+  Core's `survey-units` also reads at most `MAX_SURVEY_UNITS` (150) units,
+  whatever the document lists.
 - **A large unit is surveyed once per family** (units-v6). A symbol or module
   unit owning more than `FAMILY_SPLIT_CHANGED_LINES` (40) touched lines
   (`--family-split-lines`) becomes one unit per asked family — same source,
@@ -1307,7 +1312,8 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   obligations (spec obligations ride with the `spec` sibling) and taking only
   its defects. Ids `<parent id>-<family>` (inside core's `SAFE_UNIT_ID`), with
   `family` + `splitOf` on the unit; every obligation still lands exactly once;
-  the `pr` unit never splits; `--max-units` counts units before the split.
+  the `pr` unit never splits; `--max-units` bounds the units after the split
+  too (see above).
   Measured reason: the v5 replay audit (Haiku 4.5, 8 cases × 2 arms, 3/50 gold)
   had defects/unit flat at 0.31–0.41 whatever the size and 81% of 100+-line
   units answering `[]`.

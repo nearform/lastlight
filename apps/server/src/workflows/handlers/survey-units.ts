@@ -344,8 +344,28 @@ export function readUnitsDocument(path: string, rel?: string): UnitsDocument {
     if (seen.has(u.id)) throw new Error(`survey-units: ${path} repeats unit id ${u.id}`);
     seen.add(u.id);
   }
+  if (doc.units.length > MAX_SURVEY_UNITS) {
+    // Each unit is one paid model call: the survey's own bound, whatever the
+    // `units` phase wrote. The pr unit (obligations no other unit holds) is
+    // kept; the units past the ceiling go unanswered, and ingest says so.
+    const pr = doc.units.filter((u) => u.kind === "pr");
+    const rest = doc.units.filter((u) => u.kind !== "pr");
+    const kept = [...rest.slice(0, Math.max(0, MAX_SURVEY_UNITS - pr.length)), ...pr].slice(0, MAX_SURVEY_UNITS);
+    log.warn("units.json lists more units than the survey asks; the rest go unanswered", {
+      units: doc.units.length,
+      surveyed: kept.length,
+      ceiling: MAX_SURVEY_UNITS,
+    });
+    return { ...(doc as UnitsDocument), units: kept };
+  }
   return doc as UnitsDocument;
 }
+
+/**
+ * Most units one survey asks about (one model call each): the `units`
+ * phase's own default ceiling (`lastlight-facts units --max-units`, 150).
+ */
+export const MAX_SURVEY_UNITS = 150;
 
 // ── The ONE reply rule ───────────────────────────────────────────────────────
 //

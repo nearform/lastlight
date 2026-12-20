@@ -2302,3 +2302,26 @@ describe("units — a change with no head line to show is a coverage gap, never 
     }
   });
 });
+
+// ── the unit ceiling bounds the units that are surveyed, splits included ──
+
+describe("--max-units — counts the units actually surveyed", () => {
+  it("holds after the family split, and every obligation still lands exactly once", () => {
+    const fixture = makeUnitsFixture();
+    try {
+      const dir = workspace(fixture, factsFor(fixture), OBLIGATIONS, "max-units-after-split");
+      const unbounded = buildUnits({ dir, repo: fixture.dir, familySplitLines: 1 }).document;
+      expect(unbounded.units.some((u) => u.family)).toBe(true);
+      const ceiling = Math.max(2, unbounded.units.length - 2);
+      const { document } = buildUnits({ dir, repo: fixture.dir, familySplitLines: 1, maxUnits: ceiling });
+      expect(document.units.length).toBeLessThanOrEqual(ceiling);
+      const ids = document.units.flatMap((u) => u.obligationIds);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(new Set(ids)).toEqual(new Set(unbounded.units.flatMap((u) => u.obligationIds)));
+      expect(document.degraded.some((d) => /over the ceiling of .* after splitting/.test(d.reason))).toBe(true);
+      expect(document.uncovered.length).toBeGreaterThan(0);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+});

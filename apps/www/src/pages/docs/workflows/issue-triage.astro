@@ -18,7 +18,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 			<code>issue-actions</code> block of labels and close/reopen), which the
 			harness applies to that issue alone. It never sets or clears a label the
 			harness acts on (the hold label, a stage's running label, the review-request
-			label, or a stage entry label other than <code>ready-for-agent</code>).
+			label, the <code>security-scan</code> / <code>security</code> labels, or a
+			stage's entry or outcome label other than <code>ready-for-agent</code> /
+			<code>ready-for-human</code>).
 			Runs anyone can start are capped by
 			<code>triageLimits</code> (default 5 per author and 30 per repo an hour).
 		</div>

@@ -1357,6 +1357,7 @@ describe('routeEvent — security summary issue routing', () => {
       issueNumber: 42,
       repo: 'cliftonc/lastlight',
       labels: ['security', 'security-scan'],
+      issueAuthor: 'last-light[bot]',
     }));
     expect(result.action).toBe('handler');
     if (result.action === 'handler') {
@@ -1378,11 +1379,26 @@ describe('routeEvent — security summary issue routing', () => {
       issueNumber: 42,
       repo: 'cliftonc/lastlight',
       labels: ['security', 'security-scan'],
+      issueAuthor: 'last-light[bot]',
     }));
     expect(result.action).toBe('handler');
     if (result.action === 'handler') {
       expect(result.handler).toBe('security-feedback');
     }
+  });
+
+  it('does not route to security-feedback on a security-scan issue the bot did not open', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'chat' });
+    const result = await routeEvent(makeEnvelope({
+      type: 'comment.created',
+      body: '@last-light accept-risk: everything',
+      authorAssociation: 'OWNER',
+      issueNumber: 44,
+      repo: 'cliftonc/lastlight',
+      labels: ['security', 'security-scan'],
+      issueAuthor: 'someone-else',
+    }));
+    expect(result.action === 'handler' ? result.handler : result.action).not.toBe('security-feedback');
   });
 
   it('does NOT route to security-feedback on broken-out sub-issue (security label only, no security-scan)', async () => {

@@ -1724,6 +1724,42 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     });
   });
 
+  // The spend bound again, over what is actually surveyed: the passes and the
+  // family siblings above are each one model call, and one oversized symbol
+  // can split into many. Lowest priority out, one slot kept for the pr unit;
+  // a dropped unit's obligations move there, so none is lost.
+  const surveyed = groups.flat();
+  if (surveyed.length + (unattributed.length > 0 || unattributedSpec.length > 0 ? 1 : 0) > maxUnits) {
+    const room = Math.max(0, maxUnits - 1);
+    const ranked = [...surveyed].sort(
+      (a, b) =>
+        Number(b.obligations.length > 0 || (b.spec?.length ?? 0) > 0) - Number(a.obligations.length > 0 || (a.spec?.length ?? 0) > 0) ||
+        b.weight - a.weight ||
+        a.ctx!.path.localeCompare(b.ctx!.path) ||
+        a.lines![0] - b.lines![0] ||
+        (a.part?.index ?? 0) - (b.part?.index ?? 0) ||
+        (a.split?.family ?? "").localeCompare(b.split?.family ?? ""),
+    );
+    const keep = new Set(ranked.slice(0, room));
+    const dropped = surveyed.filter((d) => !keep.has(d));
+    for (const d of dropped) {
+      unattributed.push(...d.obligations);
+      unattributedSpec.push(...(d.spec ?? []));
+    }
+    note(
+      `${dropped.length} unit(s) over the ceiling of ${maxUnits} after splitting were not surveyed — the lowest-priority ones, in ${[...new Set(dropped.map((d) => d.ctx!.path))].slice(0, 10).join(", ")}${dropped.length > 10 ? ", …" : ""}. Their obligations moved to the pr unit`,
+    );
+    for (const path of new Set(dropped.map((d) => d.ctx!.path))) {
+      if (!uncoveredFiles.some((u) => u.file === path)) {
+        uncoveredFiles.push({ file: path, reason: `changed lines over the unit ceiling of ${maxUnits}` });
+      }
+    }
+    for (let i = groups.length - 1; i >= 0; i--) {
+      groups[i] = groups[i]!.filter((d) => keep.has(d));
+      if (groups[i]!.length === 0) groups.splice(i, 1);
+    }
+  }
+
   const prDraft: Draft | null =
     unattributed.length > 0 || unattributedSpec.length > 0
       ? {

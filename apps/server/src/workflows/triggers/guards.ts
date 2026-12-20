@@ -70,8 +70,13 @@ async function withinLimits(
   );
   let limited = ticket.check();
   if (!limited && precondition) {
-    const refused = await precondition();
-    if (refused) return { run: false, reason: refused };
+    // The model call costs whether or not it admits the run, so it spends a
+    // budget of its own first: a refused classification reserves no run.
+    limited = await classifierBudget(workflowName, event.repo, event.sender || undefined, limits, label);
+    if (!limited) {
+      const refused = await precondition();
+      if (refused) return { run: false, reason: refused };
+    }
   }
   limited ??= ticket.reserve();
   if (limited) {
@@ -79,6 +84,28 @@ async function withinLimits(
     return { run: false, reason: `rate limited: ${limited}` };
   }
   return { run: true };
+}
+
+/**
+ * Classifier calls a guard's precondition may make per admitted run the limits
+ * allow: a run limit of 5 per author per hour allows 10 classifications of
+ * that author's issues or comments, whatever the model answers.
+ */
+export const CLASSIFIER_CALLS_PER_RUN = 2;
+
+/**
+ * Reserve one classifier call for this author and repo against
+ * {@link CLASSIFIER_CALLS_PER_RUN} × `limits`, or the limit it would exceed.
+ * Counted in this process only (a classification leaves no row), so a restart
+ * clears it; the run limits still bound what is admitted.
+ */
+async function classifierBudget(workflowName: string, repo: string, author: string | undefined, limits: RunLimits, label: string): Promise<string | undefined> {
+  const budget: RunLimits = {
+    perAuthorPerHour: limits.perAuthorPerHour * CLASSIFIER_CALLS_PER_RUN,
+    perRepoPerHour: limits.perRepoPerHour * CLASSIFIER_CALLS_PER_RUN,
+  };
+  // No db: reservations only. `reserve` checks and reserves in one tick.
+  return runRateLimiter().reserve(undefined, `${workflowName}:classifier`, repo, author, budget, `${label} classifier calls (×${CLASSIFIER_CALLS_PER_RUN})`);
 }
 
 function skipUnless(refused: string | undefined): { run: true } | { run: false; reason: string } {
@@ -231,11 +258,13 @@ export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ 
 
 /**
  * A comment on the per-run security-scan SUMMARY issue (`security-scan`
- * label): every intent there is feedback on the scan. Broken-out sub-issues
- * carry `security` + a severity, not `security-scan`, and route normally.
+ * label, opened by the bot): every intent there is feedback on the scan. A
+ * label is no proof of authorship, so an issue anyone else opened is never a
+ * summary, whatever it is labelled. Broken-out sub-issues carry `security` +
+ * a severity, not `security-scan`, and route normally.
  */
 export const securityScanSummary: Guard = defineGuard("securityScanSummary", ({ event }) =>
-  (event.labels || []).includes("security-scan")
+  (event.labels || []).includes("security-scan") && event.issueAuthor?.toLowerCase() === getBotLogin().toLowerCase()
     ? { run: true }
     : { run: false, reason: "not a security-scan summary issue" },
 );

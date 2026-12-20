@@ -832,6 +832,33 @@ export class GitHubClient {
   }
 
   /**
+   * Issues (not PRs, open or closed) carrying `label` that `creator` opened,
+   * newest first, at most 30: GitHub filters by label and creator, and each
+   * item carries its own author so the caller can check it again.
+   */
+  async listIssuesByLabel(
+    owner: string,
+    repo: string,
+    label: string,
+    opts: { creator: string },
+  ): Promise<Array<{ number: number; author: string; createdAt: string; body: string }>> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.issues.listForRepo({
+      owner,
+      repo,
+      labels: label,
+      creator: opts.creator,
+      state: "all",
+      sort: "created",
+      direction: "desc",
+      per_page: 30,
+    });
+    return data
+      .filter((i) => !i.pull_request)
+      .map((i) => ({ number: i.number, author: i.user?.login ?? "", createdAt: i.created_at, body: i.body ?? "" }));
+  }
+
+  /**
    * List every repository ONE installation can access, as `owner/repo` full
    * names. Paginated — handles installs with hundreds of repos.
    *
