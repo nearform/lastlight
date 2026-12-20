@@ -258,4 +258,13 @@ describe("parseLockfile on a lockfile full of YAML aliases", () => {
       Array.from({ length: 5_000 }, (_, i) => `  p${i}@1.0.0: *x\n`).join("");
     expect(parseLockfile("pnpm", pnpm)).toBeNull();
   });
+
+  it("fails closed on a small alias DAG rooted at an empty collection", () => {
+    // Eight levels keep the old (expanding) behaviour cheap enough to observe;
+    // the shape is the same one that grows by 4x per level.
+    let pnpm = "lockfileVersion: '9.0'\nx:\n  a0: &a0 []\n";
+    for (let i = 1; i <= 8; i++) pnpm += `  a${i}: &a${i} [*a${i - 1}, *a${i - 1}, *a${i - 1}, *a${i - 1}]\n`;
+    pnpm += "packages:\n  p@1.0.0:\n    resolution: {integrity: sha512-x}\n    deps: *a8\n";
+    expect(parseLockfile("pnpm", pnpm)).toBeNull();
+  });
 });

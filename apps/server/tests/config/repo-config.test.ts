@@ -984,12 +984,24 @@ describe("parseRepoConfigYaml", () => {
     const parsed = parseRepoConfigYaml(raw, "acme/widget");
     expect(parsed.config).toBeUndefined();
     expect(parsed.warnings[0]?.code).toBe("invalid-yaml");
-    expect(parsed.warnings[0]?.message).toContain("too many YAML anchors and aliases");
+    expect(parsed.warnings[0]?.message).toContain("YAML anchors and aliases");
   });
 
-  it("still reads a file with a few anchors and aliases", () => {
+  it("refuses a small alias DAG rooted at an empty collection (fewer than 100 nodes)", () => {
+    // 19 levels of four aliases each: 96 anchor/alias nodes, ~4^19 leaves once
+    // resolved. The library's alias count multiplies by zero for an empty
+    // collection, so only refusing anchors outright stops it.
+    let raw = "a0: &a0 []\n";
+    for (let i = 1; i <= 19; i++) raw += `a${i}: &a${i} [*a${i - 1}, *a${i - 1}, *a${i - 1}, *a${i - 1}]\n`;
+    const parsed = parseRepoConfigYaml(raw, "acme/widget");
+    expect(parsed.config).toBeUndefined();
+    expect(parsed.warnings[0]?.code).toBe("invalid-yaml");
+  });
+
+  it("refuses a file with even one anchor", () => {
     const parsed = parseRepoConfigYaml("a: &m openai/gpt-5.5\nmodels:\n  triage: *m\n");
-    expect(parsed.config).toEqual({ a: "openai/gpt-5.5", models: { triage: "openai/gpt-5.5" } });
+    expect(parsed.config).toBeUndefined();
+    expect(parsed.warnings[0]?.code).toBe("invalid-yaml");
   });
 
   it("a malformed file leaves the whole config untouched end-to-end", () => {

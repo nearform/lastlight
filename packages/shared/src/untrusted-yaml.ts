@@ -1,16 +1,6 @@
 import { parseDocument, visit, isAlias, isMap, isScalar } from "yaml";
 
 /**
- * The most anchors plus aliases a YAML file from a repository may carry. The
- * files read this way (`.lastlight/lastlight.yml`, lockfiles) have no use for
- * them; the cap exists because the `yaml` library resolves each alias by
- * scanning every anchor and alias before it, so a file of a few hundred
- * thousand of them is quadratic work — and its own `maxAliasCount` doesn't
- * count aliases of an empty collection at all.
- */
-export const UNTRUSTED_YAML_MAX_ALIAS_NODES = 100;
-
-/**
  * Keys a repository's YAML may never use. `toJS` makes `__proto__` an OWN key
  * of the plain object it builds, and any code that later walks the result and
  * assigns key by key (a merge) would then write onto `Object.prototype`.
@@ -19,9 +9,15 @@ const FORBIDDEN_KEYS: ReadonlySet<unknown> = new Set(["__proto__"]);
 
 /**
  * `yaml`'s `parse()` for text a repository supplies: refuses (throws) a file
- * with more than `maxAliasNodes` anchors and aliases before any alias is
- * resolved, and resolves the rest under the same `maxAliasCount`. Throws the
- * first parse error, as `parse()` does.
+ * with any anchor or alias before any alias is resolved. Throws the first
+ * parse error, as `parse()` does.
+ *
+ * A YAML file from a repository may carry no anchors and no aliases at all.
+ * The files read this way (`.lastlight/lastlight.yml`, lockfiles) have no use
+ * for them, and no count of them is safe: the `yaml` library's `maxAliasCount`
+ * does not count aliases of an empty collection, so a few dozen of them can
+ * build a shared-reference tree of billions of leaves that any later walk of
+ * the result (a stringify, a redacting copy) expands in full.
  *
  * Duplicate keys are refused here, in one pass with a set per mapping, and the
  * library's own check (`uniqueKeys`) is OFF: it compares each key with every
@@ -30,19 +26,15 @@ const FORBIDDEN_KEYS: ReadonlySet<unknown> = new Set(["__proto__"]);
  * duplicates when both are scalars with the same value (the library's rule).
  * A `__proto__` key is refused anywhere in the file.
  */
-export function parseUntrustedYaml(
-  raw: string,
-  maxAliasNodes: number = UNTRUSTED_YAML_MAX_ALIAS_NODES,
-): unknown {
+export function parseUntrustedYaml(raw: string): unknown {
   const doc = parseDocument(raw, { uniqueKeys: false });
   if (doc.errors.length > 0) throw doc.errors[0];
-  let count = 0;
   let problem: string | undefined;
   visit(doc, {
     Node: (_key, node) => {
       if (isAlias(node) || node.anchor) {
-        count++;
-        if (count > maxAliasNodes) return visit.BREAK;
+        problem = "YAML anchors and aliases are not allowed";
+        return visit.BREAK;
       }
       if (isMap(node)) {
         const seen = new Set<unknown>();
@@ -63,9 +55,6 @@ export function parseUntrustedYaml(
       return undefined;
     },
   });
-  if (count > maxAliasNodes) {
-    throw new Error(`too many YAML anchors and aliases (more than ${maxAliasNodes})`);
-  }
   if (problem) throw new Error(problem);
-  return doc.toJS({ maxAliasCount: maxAliasNodes });
+  return doc.toJS({ maxAliasCount: 0 });
 }

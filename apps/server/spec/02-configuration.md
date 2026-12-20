@@ -635,8 +635,8 @@ short-circuits with zero fetches and the operator's `crons.disable` is final.
   conditional requests and zero downloads. Caps: `REPO_CONFIG_MAX_FILES` = 200,
   `REPO_CONFIG_MAX_BYTES` = 2 MiB. Symlinks and non-regular blobs are rejected on
   sight. `lastlight.yml` is parsed by `parseUntrustedYaml` (`lastlight-shared`),
-  which refuses a file with more than 100 anchors and aliases before resolving
-  any (an `invalid-yaml` warning), a duplicate key (checked in one pass, with
+  which refuses a file with any anchor or alias before resolving one (an
+  `invalid-yaml` warning), a duplicate key (checked in one pass, with
   the `yaml` library's quadratic `uniqueKeys` check off) or a `__proto__` key;
   the lockfile check parses repository lockfiles the same way. A `services:`
   entry is kept as only the keys its parser reads, and the merge never
