@@ -16,7 +16,11 @@ export { type AdminConfig } from "./routes.js";
 export const ADMIN_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "frame-ancestors 'none'",
+  // Scripts only from this origin: no inline script, no eval, no plugin
+  // objects, no <base> retargeting. The dashboard build has no inline script
+  // (its pre-paint theme script is `public/theme-init.js`). Only scripts are
+  // restricted; styles and images keep the browser defaults.
+  "Content-Security-Policy": "script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
   "Referrer-Policy": "same-origin",
 };
 
@@ -38,8 +42,6 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   // Baseline response headers for everything under /admin (dashboard HTML,
   // static assets, API). Registered first so it wraps every handler below; a
   // header a handler already set (the artifact routes' sandbox CSP) is kept.
-  // There is no script-src CSP yet: the dashboard's index.html carries an
-  // inline theme script, which would need a build-time hash first.
   app.use("/admin/*", async (c, next) => {
     await next();
     for (const [name, value] of Object.entries(ADMIN_SECURITY_HEADERS)) {

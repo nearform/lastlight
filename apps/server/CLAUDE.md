@@ -1961,8 +1961,10 @@ Deploy defaults worth knowing:
   falls back to `localhost` with Caddy's internal CA (local use only).
 - **Caddy** sends `Strict-Transport-Security` and
   `X-Content-Type-Options: nosniff` and strips `Server`. The harness adds
-  `nosniff`, `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
-  `Referrer-Policy: same-origin` to every `/admin/*` response.
+  `nosniff`, `X-Frame-Options: DENY`, a CSP of `script-src 'self';
+  object-src 'none'; base-uri 'self'; frame-ancestors 'none'` and
+  `Referrer-Policy: same-origin` to every `/admin/*` response (so the dashboard
+  carries no inline script).
 
 Production runs on a single host (the production server — connection details
 are kept out of this file; see local agent memory) as a **Docker Compose**

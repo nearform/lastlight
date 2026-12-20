@@ -1419,9 +1419,11 @@ admin API and `/api/*` at 25 MiB (`413` past the limit).
 
 Every `/admin/*` response (dashboard HTML, static assets and the API) carries
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-`Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy:
-same-origin`, unless the handler already set that header (the artifact routes
-set their own sandboxing CSP — see [Phases and prompts](/spec/07-phases-and-prompts)).
+`Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'self';
+frame-ancestors 'none'` and `Referrer-Policy: same-origin`, unless the handler
+already set that header (the artifact routes set their own sandboxing CSP — see
+[Phases and prompts](/spec/07-phases-and-prompts)). The dashboard therefore runs
+no inline script: its pre-paint theme script is the file `theme-init.js`.
 The shipped `Caddyfile` additionally sends `Strict-Transport-Security` and
 `nosniff` on every site and strips the `Server` header.
 
