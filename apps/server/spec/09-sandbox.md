@@ -1445,8 +1445,11 @@ digits, registered for redaction) and records its grant as
 `$STATE_DIR/proxy/gateway/gateway-tokens/<sha256(token)>`, mode 0644 in a 0755
 directory, holding only an expiry (24 h) and the granted scopes. A turn that
 resolves a gated provider's model adds that provider's prefix
-(`resolveModelCredentials`); an open web-search step adds `web-search`. The
-phase's end deletes the grant (`endPhase`, beside the GitHub token's
+(`resolveModelCredentials`). An open web-search step gets a SECOND grant
+holding only `web-search`, because its token goes into the container env,
+which every process in the container can read; the provider scopes stay on
+the phase grant, which reaches a turn only through its credential channel.
+The phase's end deletes both grants (`endPhase`, beside the GitHub token's
 revocation), and harness boot deletes every grant left by an earlier process.
 Every forwarding location first sets `$gw_scope` and answers 403 unless
 `$gw_allowed` is `1`: an njs check (`model-gateway.js`, written beside the
@@ -1818,8 +1821,9 @@ too (`webSearchGatewayEnv` / `WEB_SEARCH_GATEWAY_APIS` in
 `extract` and Exa `contents` fetch any URL from the provider's side, so the
 search routes exist only on the gateway's open-network listener: a strict
 step's sandbox gets no search env and has no route to them. For each key the
-deployment has, an open step's sandbox gets its phase's gateway token under the
-key's env var (and the grant gains the `web-search` scope) and a base URL on
+deployment has, an open step's sandbox gets its phase's search token (a grant
+of its own holding only the `web-search` scope, never a model provider's)
+under the key's env var and a base URL on
 the gateway's open address under the provider's base-URL var, which agentic-pi
 reads:
 

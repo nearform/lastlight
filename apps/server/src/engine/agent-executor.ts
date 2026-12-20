@@ -124,10 +124,16 @@ async function prepareRun(
   phaseToken?: string;
   /**
    * The phase's model-gateway grant (docker with a gateway provider): its token
-   * is the phase's placeholder key, scoped to the providers its turns resolve
-   * (and web search on an open phase). Revoked when the phase ends.
+   * is the phase's placeholder key, scoped to the providers its turns resolve.
+   * Revoked when the phase ends.
    */
   gatewayGrant?: GatewayGrant;
+  /**
+   * The open web-search phase's search grant: its token is in the container
+   * env, so it holds only the web-search scope, never a provider's. Revoked
+   * when the phase ends.
+   */
+  webSearchGrant?: GatewayGrant;
   prePopulate?: PrePopulateSpec;
   /**
    * Set when a scoped GitHub token was expected (App configured + a github
@@ -333,6 +339,7 @@ async function prepareRun(
   const gatewayGrant = backend === "docker" && gatewayEndpoints().length > 0 ? grantGatewayAccess(stateDir) : undefined;
   if (gatewayGrant) registerSecret(gatewayGrant.token);
   const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir, gatewayGrant);
+  let webSearchGrant: GatewayGrant | undefined;
 
   // Web-search provider keys. Forwarded only when the step opted into
   // web search (`webSearch: true` on a durable agent step or session —
@@ -347,10 +354,19 @@ async function prepareRun(
     registerSecretsFromEnv(process.env, WEB_SEARCH_KEYS);
     // Only an open-egress phase gets search through the gateway (its search
     // routes exist on the open listener only); a strict phase gets none.
-    const viaGateway = webSearchGatewayEnv(process.env, backend, netMode, gatewayGrant?.token);
+    //
+    // The search token goes into the CONTAINER env, which every process in the
+    // container can read, so it is a grant of its own holding only the
+    // web-search scope. The phase grant above carries the turns' provider
+    // scopes and reaches a turn only through its credential channel.
+    let viaGateway = webSearchGatewayEnv(process.env, backend, netMode);
     if (viaGateway) {
-      if (Object.keys(viaGateway).length > 0) gatewayGrant?.allow(WEB_SEARCH_SCOPE);
-      else if (netMode === "strict") log.debug("Web search is not available to a strict-egress phase on docker", { taskId });
+      if (Object.keys(viaGateway).length > 0 && gatewayGrant) {
+        webSearchGrant = grantGatewayAccess(stateDir);
+        registerSecret(webSearchGrant.token);
+        webSearchGrant.allow(WEB_SEARCH_SCOPE);
+        viaGateway = webSearchGatewayEnv(process.env, backend, netMode, webSearchGrant.token)!;
+      } else if (netMode === "strict") log.debug("Web search is not available to a strict-egress phase on docker", { taskId });
       Object.assign(ghEnv, viaGateway);
     } else {
       let handed = false;
@@ -421,6 +437,7 @@ async function prepareRun(
     mintedToken,
     phaseToken,
     gatewayGrant,
+    webSearchGrant,
     prePopulate,
     mintError,
     mintErrorKind,
@@ -625,12 +642,18 @@ export async function executeAgent(
   }
 }
 
-/** The phase is over: revoke its GitHub token and its model-gateway grant. */
-async function endPhase(prepared: { phaseToken?: string; gatewayGrant?: GatewayGrant }): Promise<void> {
-  try {
-    prepared.gatewayGrant?.revoke();
-  } catch (err) {
-    log.warn("Could not revoke the phase's model-gateway grant", { err });
+/** The phase is over: revoke its GitHub token and its model-gateway grants. */
+async function endPhase(prepared: {
+  phaseToken?: string;
+  gatewayGrant?: GatewayGrant;
+  webSearchGrant?: GatewayGrant;
+}): Promise<void> {
+  for (const grant of [prepared.gatewayGrant, prepared.webSearchGrant]) {
+    try {
+      grant?.revoke();
+    } catch (err) {
+      log.warn("Could not revoke one of the phase's model-gateway grants", { err });
+    }
   }
   await revokePhaseToken(prepared.phaseToken);
 }

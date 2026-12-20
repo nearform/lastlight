@@ -210,8 +210,9 @@ describe("executor: web-search keys and the model gateway (docker)", () => {
     const fake = await runOn("docker", "acme/some-model", true, true);
     const env = fake.env!;
     expect(env.TAVILY_API_KEY).toEqual(TOKEN);
-    // One grant per phase: the search key and the model key are the same token.
-    expect(env.TAVILY_API_KEY).toBe(fake.receivedAgentOpts!.credentialEnv!.ACME_API_KEY);
+    // The container env's token is not the turn's model credential: every
+    // process in the container can read the env, so it gets a grant of its own.
+    expect(env.TAVILY_API_KEY).not.toBe(fake.receivedAgentOpts!.credentialEnv!.ACME_API_KEY);
     expect(env.BRAVE_SEARCH_API_KEY).toBe(env.TAVILY_API_KEY);
     expect(env.EXA_API_KEY).toBe(env.TAVILY_API_KEY);
     // An unrestricted-egress phase joins the open network: the gateway's .40 there.
@@ -219,6 +220,37 @@ describe("executor: web-search keys and the model gateway (docker)", () => {
     expect(env.BRAVE_SEARCH_API_BASE_URL).toBe("http://172.30.2.40/web-search/brave");
     expect(env.EXA_API_BASE_URL).toBe("http://172.30.2.40/web-search/exa");
     expectNoSearchKey(fake);
+  });
+
+  it("the container env's search token is granted web search only, the turn's token only its provider, and both end with the phase", async () => {
+    Object.assign(process.env, SEARCH_KEYS, { ACME_API_KEY: REAL_KEY });
+    installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } });
+    const stateDir = mkdtempSync(join(tmpdir(), "ll-exec-gw-"));
+    const sessionsDir = join(stateDir, "agent-sessions");
+    mkdirSync(join(sessionsDir, "projects"), { recursive: true });
+    const scopesOf = (token: string) => {
+      const file = join(stateDir, "proxy", "gateway", GATEWAY_TOKENS_DIR, createHash("sha256").update(token).digest("hex"));
+      return readFileSync(file, "utf8").split("\n")[1]!.split(" ").filter(Boolean).sort();
+    };
+    let seen: { search: string[]; turn: string[] } | undefined;
+    class ScopeSnapshot extends FakeSandbox {
+      override async runAgent(...args: Parameters<InstanceType<typeof FakeSandbox>["runAgent"]>) {
+        seen = {
+          search: scopesOf(this.env!.TAVILY_API_KEY!),
+          turn: scopesOf(args[2].credentialEnv!.ACME_API_KEY!),
+        };
+        return super.runAgent(...args);
+      }
+    }
+    const fake = new ScopeSnapshot({ returnRunResult: { success: true } as any });
+    await executeAgent(
+      "noop",
+      { sandbox: "docker", stateDir, sessionsDir, model: "acme/some-model", unrestrictedEgress: true, webSearch: true },
+      { sandboxFactory: fake.asFactory() },
+    );
+    expect(seen).toEqual({ search: [WEB_SEARCH_SCOPE], turn: ["acme"] });
+    const dir = join(stateDir, "proxy", "gateway", GATEWAY_TOKENS_DIR);
+    expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([]);
   });
 
   it("hands only the keys the deployment has", async () => {
