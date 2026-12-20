@@ -8,7 +8,8 @@ import type { SandboxBackend } from "../../config/config.js";
 import { completeWithRetry, endpointApiKey, resolveModel } from "../../engine/chat/chat-runner.js";
 import { AgenticShim } from "../../engine/event-shim.js";
 import { resolveSessionsDir } from "../../engine/executors/shared.js";
-import { OAUTH_ONLY_PROVIDERS, oauthProviderIdForModel, resolveOAuthApiKey } from "../../engine/oauth.js";
+import { OAUTH_ONLY_PROVIDERS, oauthProviderIdForModel } from "../../engine/oauth.js";
+import { resolveOAuthApiKeyRedacted } from "../../engine/oauth-refresh.js";
 import { logger } from "../../logging/logger.js";
 import { getBlobStore } from "../../storage/blob-config.js";
 import type { BlobStore } from "../../storage/blob-store.js";
@@ -172,7 +173,7 @@ export const completeUnitCall: UnitModelCall = async ({
   let apiKey: string | undefined;
   const oauthId = oauthProviderIdForModel(model);
   if (oauthId) {
-    const res = await resolveOAuthApiKey(oauthId);
+    const res = await resolveOAuthApiKeyRedacted(oauthId);
     if (res) apiKey = res.apiKey;
     else if (OAUTH_ONLY_PROVIDERS.has(oauthId)) {
       throw new Error(`model '${model}' requires an OAuth login — run: lastlight oauth login ${oauthId}`);

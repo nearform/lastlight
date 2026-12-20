@@ -32,8 +32,8 @@ import {
   OAUTH_ONLY_PROVIDERS,
   oauthEnvVarForProvider,
   oauthProviderIdForModel,
-  resolveOAuthApiKey,
 } from "./oauth.js";
+import { describeOAuthRefreshError, resolveOAuthApiKeyRedacted } from "./oauth-refresh.js";
 import {
   runSandboxedAgent,
   runSandboxedCommand,
@@ -503,9 +503,9 @@ export async function resolveModelCredentials(
     return out;
   }
   try {
-    const res = await resolveOAuthApiKey(oauthId, undefined, stateDir);
+    // Registers the stored pair before the refresh and the new pair after.
+    const res = await resolveOAuthApiKeyRedacted(oauthId, undefined, stateDir);
     if (res) {
-      registerSecret(res.apiKey);
       out[oauthEnvVar] = res.apiKey;
     } else {
       // No stored OAuth creds. Stay silent when the provider can fall back to
@@ -524,7 +524,8 @@ export async function resolveModelCredentials(
       }
     }
   } catch (err: unknown) {
-    log.warn("OAuth token refresh failed", { oauthId, err });
+    // Name and status only: the message can carry the provider's reply.
+    log.warn("OAuth token refresh failed", { oauthId, ...describeOAuthRefreshError(err) });
   }
   return out;
 }

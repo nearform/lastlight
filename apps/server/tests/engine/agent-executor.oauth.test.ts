@@ -40,6 +40,7 @@ vi.mock("#src/logging/logger.js", () => {
 
 const { executeAgent } = await import("#src/engine/agent-executor.js");
 const { FakeSandbox } = await import("#src/sandbox/sandbox.js");
+const { redactSecrets, REDACTED } = await import("#src/security/secret-redaction.js");
 
 function stateDirs() {
   const stateDir = mkdtempSync(join(tmpdir(), "ll-exec-oauth-"));
@@ -50,9 +51,10 @@ function stateDirs() {
 
 async function runWithModel(
   model: string,
-  opts: { backend?: "none" | "docker"; writeStore?: boolean } = {},
+  opts: { backend?: "none" | "docker"; writeStore?: boolean; store?: Record<string, unknown> } = {},
 ) {
   const { stateDir, sessionsDir } = stateDirs();
+  if (opts.store) writeFileSync(join(stateDir, "auth.json"), JSON.stringify(opts.store));
   if (opts.writeStore) {
     writeFileSync(
       join(stateDir, "auth.json"),
@@ -127,6 +129,38 @@ describe("executor OAuth env injection (container backends)", () => {
     // The API key rides on the turn's credential for pi-ai to use — never the container env.
     expect(cred).toEqual({ ANTHROPIC_API_KEY: "sk-ant-test" });
     expect(fake.env?.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it("registers the stored and refreshed tokens for redaction and logs a failed refresh without its message", async () => {
+    const access = `stored-access-${"a".repeat(24)}`;
+    const refresh = `stored-refresh-${"r".repeat(24)}`;
+    const store = { anthropic: { type: "oauth", access, refresh, expires: 1 } };
+    const failure = Object.assign(new Error(`token endpoint said {"refresh_token":"${refresh}","access":"${access}"}`), {
+      status: 400,
+    });
+    resolveOAuthApiKeySpy.mockRejectedValueOnce(failure);
+    await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker", store });
+
+    const call = warnSpy.mock.calls.find(([m]) => String(m).includes("OAuth token refresh failed"));
+    expect(call).toBeDefined();
+    const fields = call![1] as Record<string, unknown>;
+    expect(Object.values(fields).some((v) => v instanceof Error)).toBe(false);
+    expect(JSON.stringify(call)).not.toContain(access);
+    expect(JSON.stringify(call)).not.toContain(refresh);
+    expect(fields).toMatchObject({ oauthId: "anthropic", errName: "Error", status: 400 });
+    // Both stored values were registered before the refresh ran.
+    expect(redactSecrets(failure.message)).not.toContain(access);
+    expect(redactSecrets(failure.message)).not.toContain(refresh);
+
+    // A successful refresh registers the new pair too.
+    const newAccess = `new-access-${"b".repeat(24)}`;
+    const newRefresh = `new-refresh-${"c".repeat(24)}`;
+    resolveOAuthApiKeySpy.mockResolvedValueOnce({
+      apiKey: newAccess,
+      credentials: { access: newAccess, refresh: newRefresh, expires: Date.now() + 60_000 },
+    });
+    await runWithModel("anthropic/claude-sonnet-4-6", { backend: "docker", store });
+    expect(redactSecrets(`${newAccess} ${newRefresh}`)).toBe(`${REDACTED} ${REDACTED}`);
   });
 
   it("skips store resolution when an explicit ANTHROPIC_OAUTH_TOKEN is already in the env", async () => {
