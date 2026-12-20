@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { MERGE_TARGETS_ENV } from "agentic-pi/dist/extensions/github/merge-targets.js";
 import { tmpdir } from "node:os";
 import { resolve, basename, join } from "path";
-import { cpSync, lstatSync, mkdtempSync, rmSync, symlinkSync } from "fs";
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "fs";
 import type { RunResult, ThinkingLevel } from "agentic-pi";
 import {
   type ExecutorConfig,
@@ -203,11 +203,49 @@ export function stageSkillBundle(
     if (mode === "symlink") {
       symlinkSync(hostPath, dest, "dir");
     } else {
-      cpSync(hostPath, dest, { recursive: true, dereference: true });
+      copyIntoBundle(hostPath, workspaceRoot, `${SKILL_BUNDLE_ROOT}/${phaseKey}/${basename(hostPath)}`);
     }
     staged.push(dest);
   }
   return staged;
+}
+
+/** Caps on one staged skill or extension: the copy is synchronous. */
+const MAX_BUNDLE_FILES = 10_000;
+const MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
+const MAX_BUNDLE_DEPTH = 32;
+
+/**
+ * Copy the operator's skill or extension at `hostPath` (a file or a
+ * directory; trusted, so a link in it is followed, as a dereferencing copy
+ * would) to `<root>/<destRel>` in the workspace. Every directory is made by
+ * {@link ensureAgentDir} (a link or file there replaced) and every file
+ * written by {@link writeAgentFile} (temp file renamed in a pinned parent), so
+ * a sandbox process still running cannot redirect the copy out of the
+ * workspace by swapping a bundle directory for a link mid-copy.
+ */
+function copyIntoBundle(hostPath: string, root: string, destRel: string): void {
+  let files = 0;
+  let bytes = 0;
+  const walk = (src: string, rel: string, depth: number): void => {
+    const st = statSync(src);
+    if (st.isDirectory()) {
+      if (depth > MAX_BUNDLE_DEPTH) throw new UnsafeBundlePathError(`Refusing to stage ${hostPath}: deeper than ${MAX_BUNDLE_DEPTH} directories`);
+      asBundleError(() => ensureAgentDir(root, rel, { replace: true }));
+      for (const name of readdirSync(src).sort()) {
+        if (!isSafeRelPath(name)) continue;
+        walk(join(src, name), `${rel}/${name}`, depth + 1);
+      }
+      return;
+    }
+    if (!st.isFile()) return; // a socket or device in an operator bundle: nothing to copy
+    if (++files > MAX_BUNDLE_FILES) throw new UnsafeBundlePathError(`Refusing to stage ${hostPath}: more than ${MAX_BUNDLE_FILES} files`);
+    bytes += st.size;
+    if (bytes > MAX_BUNDLE_BYTES) throw new UnsafeBundlePathError(`Refusing to stage ${hostPath}: more than ${MAX_BUNDLE_BYTES} bytes`);
+    const data = readFileSync(src);
+    asBundleError(() => writeAgentFile(root, rel, data, { mode: st.mode & 0o777 }));
+  };
+  walk(hostPath, destRel, 0);
 }
 
 /** Workspace-relative root of the per-step pi extension bundles (`.lastlight-pi/<step>/`). */
@@ -236,7 +274,7 @@ export function stagePiExtensionBundle(
   return hostPaths.map((hostPath) => {
     const dest = join(bundleDir, basename(hostPath));
     if (mode === "symlink") symlinkSync(hostPath, dest);
-    else cpSync(hostPath, dest, { recursive: true, dereference: true });
+    else copyIntoBundle(hostPath, workspaceRoot, `${PI_EXTENSION_BUNDLE_ROOT}/${stepKey}/${basename(hostPath)}`);
     return dest;
   });
 }

@@ -8,7 +8,7 @@
  * docker driver's argv is in `docker.test.ts`.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 
@@ -21,6 +21,7 @@ vi.mock("agentic-pi", () => ({
 }));
 
 import { sandboxFor } from "#src/sandbox/sandbox.js";
+import { __setAgentFsRaceHookForTest } from "#src/sandbox/agent-fs.js";
 import { stagePiExtensionBundle, stageSkillBundle, UnsafeBundlePathError } from "#src/engine/executors/shared.js";
 
 const dirs: string[] = [];
@@ -189,6 +190,45 @@ describe("staging replaces a symlink or file at a bundle path, never following i
       expect(none).toBeUndefined();
       expect(lstatSync(join(ws, root)).isSymbolicLink()).toBe(true);
       expect(existsSync(join(outside, "review"))).toBe(true);
+    });
+  }
+});
+
+/**
+ * A process an earlier turn left running in the container can swap the step's
+ * bundle directory for a link to a host directory between the harness making
+ * it and copying into it. The copy goes through agent-fs's pinned writers: it
+ * lands in the directory that was made (Linux) or is refused, never written
+ * through the link.
+ */
+describe("staging into a bundle directory a live sandbox swaps for a link", () => {
+  afterEach(() => __setAgentFsRaceHookForTest(undefined));
+  const stagers = [
+    ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src], "copy")],
+    ["pi extensions", ".lastlight-pi", (ws: string, src: string) => stagePiExtensionBundle(ws, "review", [src], "copy")],
+  ] as const;
+  for (const [label, root, stage] of stagers) {
+    it(`${label}: never writes into the link's target`, () => {
+      const ws = realpathSync(tmp("ll-bundle-ws-"));
+      const outside = realpathSync(tmp("ll-bundle-outside-"));
+      writeFileSync(join(outside, "precious.txt"), "keep me");
+      const stepDir = join(ws, root, "review");
+      let swapped = false;
+      __setAgentFsRaceHookForTest((p) => {
+        if (swapped || p !== stepDir) return;
+        swapped = true;
+        renameSync(p, `${p}.moved`);
+        symlinkSync(outside, p);
+      });
+      const { dir } = extensions();
+      try {
+        stage(ws, dir);
+      } catch (err) {
+        expect(err).toBeInstanceOf(UnsafeBundlePathError);
+      }
+      expect(swapped).toBe(true);
+      expect(readdirSync(outside)).toEqual(["precious.txt"]);
+      expect(readFileSync(join(outside, "precious.txt"), "utf8")).toBe("keep me");
     });
   }
 });

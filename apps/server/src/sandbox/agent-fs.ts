@@ -52,7 +52,7 @@ import {
   writeSync,
   type Stats,
 } from "node:fs";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { logger } from "../logging/logger.js";
 
 const log = logger("agent-fs");
@@ -396,114 +396,165 @@ function grantOwnerAccess(path: string, st: Stats): void {
   }
 }
 
+/** Entries a recursive remove may still visit; past zero it refuses. */
+interface EntryBudget {
+  left: number;
+  /** The tree's top, for the refusal message. */
+  top: string;
+}
+
+/**
+ * Open `name` inside the pinned `dir` as a directory, never through a link,
+ * and pin it. `undefined` when it is gone, or is (now) a link or not a
+ * directory.
+ */
+function pinChild(dir: PinnedDir, name: string): PinnedDir | undefined {
+  let fd: number;
+  try {
+    fd = openSync(join(dir.at, name), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR") return undefined;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    const abs = join(dir.abs, name);
+    return { fd, abs, at: PROC_FD ? `/proc/self/fd/${fd}` : abs, ino: st.ino, dev: st.dev };
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+}
+
+/** rmdir `name` in `dir`; one swapped for a link since it was emptied is unlinked instead. */
+function rmdirAt(dir: PinnedDir, name: string): void {
+  assertStillPinned(dir);
+  const child = join(dir.at, name);
+  try {
+    rmdirSync(child);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    if (code !== "ENOTDIR") throw err;
+    unlinkSync(child);
+  }
+}
+
 /**
  * Remove `name` inside the pinned `dir`: a directory recursively, each level
  * opened `O_NOFOLLOW` and emptied through its own fd (a subdirectory swapped
  * for a link is unlinked, never descended); anything else unlinked. Each
- * directory is given owner rwx first ({@link grantOwnerAccess}).
+ * directory is given owner rwx first ({@link grantOwnerAccess}). On Linux
+ * every child is addressed through `/proc/self/fd`, so a level swapped for a
+ * link after it was opened is still the directory that was opened. Without
+ * `/proc` each level's inode is re-checked by path before every unlink and a
+ * change is refused.
  */
-function removeTreeAt(dir: PinnedDir, name: string, depth = 0): void {
+function removeTreeAt(dir: PinnedDir, name: string, depth = 0, budget?: EntryBudget): void {
+  assertStillPinned(dir);
   const child = join(dir.at, name);
-  if (!PROC_FD) {
-    assertStillPinned(dir);
-    const st = lstatOrUndefined(child);
-    if (!st) return;
-    // rm -r unlinks the links inside it rather than descending them.
-    if (st.isDirectory() && !st.isSymbolicLink()) removeAgentTree(child);
-    else unlinkSync(child);
-    return;
-  }
   const pre = lstatOrUndefined(child);
   if (!pre) return;
+  // rm -r unlinks a link (or file) rather than descending it.
+  if (!pre.isDirectory()) {
+    unlinkSync(child);
+    return;
+  }
+  const abs = join(dir.abs, name);
+  if (depth > MAX_REMOVE_DEPTH) refuse("too_many", abs, `refusing to remove ${abs}: deeper than ${MAX_REMOVE_DEPTH}`);
   grantOwnerAccess(child, pre);
-  let fd: number;
-  try {
-    fd = openSync(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return;
-    if (code === "ELOOP" || code === "ENOTDIR") {
-      unlinkSync(child);
-      return;
-    }
-    throw err;
+  const pinned = pinChild(dir, name);
+  if (!pinned) {
+    // Swapped for a link or file since the lstat: unlink that, never follow it.
+    const now = lstatOrUndefined(child);
+    if (now && !now.isDirectory()) unlinkSync(child);
+    else if (now) refuse("symlink", abs, `refusing ${abs}: it changed while the harness was removing it`);
+    return;
   }
   try {
-    if (depth > MAX_REMOVE_DEPTH) refuse("too_many", join(dir.abs, name), `refusing to remove ${join(dir.abs, name)}: deeper than ${MAX_REMOVE_DEPTH}`);
-    const pinned: PinnedDir = { fd, abs: join(dir.abs, name), at: `/proc/self/fd/${fd}`, ino: 0, dev: 0 };
-    for (const entry of readdirSync(pinned.at)) {
-      const st = lstatOrUndefined(join(pinned.at, entry));
-      if (!st) continue;
-      if (st.isDirectory()) removeTreeAt(pinned, entry, depth + 1);
-      else unlinkSync(join(pinned.at, entry));
+    raceHook?.(abs);
+    // A few passes: a level swapped for a link below leaves the directory it
+    // replaced (renamed beside it, emptied) to be removed on the next pass.
+    for (let pass = 0; pass < REMOVE_PASSES; pass++) {
+      const entries = readdirSync(pinned.at);
+      if (entries.length === 0) break;
+      for (const entry of entries) {
+        if (budget && --budget.left < 0) refuse("too_many", budget.top, `refusing to remove ${budget.top}: too many entries`);
+        assertStillPinned(pinned);
+        const st = lstatOrUndefined(join(pinned.at, entry));
+        if (!st) continue;
+        if (st.isDirectory()) removeTreeAt(pinned, entry, depth + 1, budget);
+        else unlinkSync(join(pinned.at, entry));
+      }
     }
   } finally {
-    closeSync(fd);
+    closeSync(pinned.fd);
   }
-  rmdirSync(child);
+  rmdirAt(dir, name);
 }
 
-/** Most entries {@link removeAgentTree} visits while restoring owner permissions. */
+/** Times {@link removeTreeAt} re-lists a directory that is still not empty. */
+const REMOVE_PASSES = 3;
+
+/** Most entries {@link removeAgentTree} visits before it refuses the tree. */
 export const MAX_REMOVE_TREE_ENTRIES = 1_000_000;
 
 export interface RemoveAgentTreeOptions {
-  /** Most entries the permission walk visits (default {@link MAX_REMOVE_TREE_ENTRIES}). */
+  /** Most entries the removal visits (default {@link MAX_REMOVE_TREE_ENTRIES}); past it the tree is refused (`too_many`). */
   maxEntries?: number;
 }
 
 /**
+ * Pin the directory at the absolute path `abs`, the parent of a tree the
+ * harness removes. Every caller's parent is the harness's own (the sandboxes
+ * root, a workspace root no sandbox can replace, its scratch dir), which an
+ * operator may reach through a link (a symlinked `sandboxDir`), so it is
+ * resolved as named; everything below it is opened no-follow. `undefined`
+ * when it does not exist.
+ */
+function pinAbsDir(abs: string): PinnedDir | undefined {
+  let fd: number;
+  try {
+    fd = openSync(abs, constants.O_RDONLY | constants.O_DIRECTORY);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "ENOTDIR") refuse("not_directory", abs);
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    // Canonical, so the no-/proc re-check (an lstat of the path) sees the directory, not a link to it.
+    const real = openedPath(fd, abs);
+    return { fd, abs: real, at: PROC_FD ? `/proc/self/fd/${fd}` : real, ino: st.ino, dev: st.dev };
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+}
+
+/**
  * Remove the tree at `path` (an absolute path the harness chose: a workspace,
- * a checkout, its own scratch dir), whatever modes an agent or an archive
+ * a checkout, a directory under `.git`), whatever modes an agent or an archive
  * left on its directories. A symlink at `path` is unlinked, never followed.
  *
- * A plain recursive rm first; when that fails (a directory without owner
- * write or search permission, typically), an `lstat` walk that never follows
- * a link gives every real directory owner rwx ({@link grantOwnerAccess}),
- * then the rm runs again. The walk stops, with a `warn`, after `maxEntries`
- * entries. Throws when the tree still cannot be removed.
+ * The parent directory is pinned (opened `O_DIRECTORY`, see {@link pinAbsDir})
+ * and the tree removed through {@link removeTreeAt}, level by level through no-follow
+ * fds, so a sandbox process still running cannot redirect the removal by
+ * swapping a directory in the tree for a link. Every real directory is given
+ * owner rwx before it is emptied ({@link grantOwnerAccess}). Refuses
+ * (`too_many`) past `maxEntries` entries or {@link MAX_REMOVE_DEPTH} levels,
+ * and throws when the tree cannot be removed.
  */
 export function removeAgentTree(path: string, opts: RemoveAgentTreeOptions = {}): void {
+  const parent = pinAbsDir(dirname(path));
+  if (!parent) return;
   try {
-    rmSync(path, { recursive: true, force: true });
-    return;
-  } catch {
-    /* fall through: restore owner access, then try again */
+    removeTreeAt(parent, basename(path), 0, { left: opts.maxEntries ?? MAX_REMOVE_TREE_ENTRIES, top: path });
+  } finally {
+    closeSync(parent.fd);
   }
-  const maxEntries = opts.maxEntries ?? MAX_REMOVE_TREE_ENTRIES;
-  let seen = 0;
-  const stack = [path];
-  walk: while (stack.length > 0) {
-    const dir = stack.pop()!;
-    let st: Stats | undefined;
-    try {
-      st = lstatOrUndefined(dir);
-    } catch {
-      continue;
-    }
-    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
-    grantOwnerAccess(dir, st);
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (++seen > maxEntries) {
-        log.warn("Stopped restoring permissions on a tree before removing it: too many entries", { path, maxEntries });
-        break walk;
-      }
-      const child = join(dir, name);
-      let cst: Stats | undefined;
-      try {
-        cst = lstatOrUndefined(child);
-      } catch {
-        continue;
-      }
-      if (cst?.isDirectory() && !cst.isSymbolicLink()) stack.push(child);
-    }
-  }
-  rmSync(path, { recursive: true, force: true });
 }
 
 export interface EnsureAgentDirOptions {
@@ -655,6 +706,153 @@ export function removeAgentPath(root: string, rel: string): boolean {
   } finally {
     closeSync(dir.fd);
   }
+}
+
+/** Refuse `name` unless it is one plain path segment. */
+function assertSegment(name: string): void {
+  if (!isSafeRelPath(name) || name.includes("/")) refuse("bad_path", String(name));
+}
+
+export interface ScrubAgentTreeOptions {
+  /** Most entries visited; past it the whole tree is removed instead. */
+  maxEntries: number;
+  /** Whether a non-directory entry stays (it is unlinked otherwise). */
+  keep: (st: Stats) => boolean;
+}
+
+/**
+ * A directory under an agent-writable root, pinned once ({@link openAgentDir}):
+ * every operation addresses its children through the pinned fd, so swapping
+ * the directory (or a level below it) for a link after it was opened cannot
+ * redirect a write or a removal. Close it when done.
+ */
+export interface AgentDir {
+  /** The directory's path as the caller named it. */
+  readonly abs: string;
+  /** `lstat` of a child, or `undefined` when there is none. */
+  lstat(name: string): Stats | undefined;
+  /** The child names. */
+  list(): string[];
+  /** Create or replace the child file `name` (temp file + rename in this directory; a link there is replaced, never written through). */
+  writeFile(name: string, data: string | Uint8Array, mode?: number): void;
+  /** Remove the child `name`: a directory recursively through no-follow fds, anything else unlinked. Whether something was there. */
+  remove(name: string): boolean;
+  /** Pin the child directory `name`, making it (and replacing a link or file there) when needed. */
+  subdir(name: string): AgentDir;
+  /**
+   * Keep the child tree `name` to real directories and the entries `keep`
+   * accepts: a link or non-directory at `name` is removed, every other
+   * non-directory entry below it that `keep` rejects is unlinked, and a tree
+   * over `maxEntries` entries is removed whole. Walked through no-follow fds.
+   */
+  scrub(name: string, opts: ScrubAgentTreeOptions): void;
+  close(): void;
+}
+
+function agentDirHandle(dir: PinnedDir, realRoot: string): AgentDir {
+  let closed = false;
+  const at = (name: string): string => {
+    assertSegment(name);
+    raceHook?.(dir.abs);
+    assertStillPinned(dir);
+    return join(dir.at, name);
+  };
+  return {
+    abs: dir.abs,
+    lstat: (name) => lstatOrUndefined(at(name)),
+    list: () => {
+      raceHook?.(dir.abs);
+      assertStillPinned(dir);
+      return readdirSync(dir.at);
+    },
+    writeFile: (name, data, mode = 0o644) => {
+      assertSegment(name);
+      writeReplacing(dir, name, data, mode);
+    },
+    remove: (name) => {
+      const p = at(name);
+      if (!lstatOrUndefined(p)) return false;
+      removeTreeAt(dir, name);
+      return true;
+    },
+    subdir: (name) => {
+      const p = at(name);
+      const st = lstatOrUndefined(p);
+      if (st && !st.isDirectory()) {
+        log.warn("Replacing a non-directory at a harness path", { path: join(dir.abs, name), kind: st.isSymbolicLink() ? "symlink" : "file" });
+        unlinkSync(p);
+      }
+      if (!st || !st.isDirectory()) {
+        try {
+          mkdirSync(p);
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        }
+        assertStillPinned(dir);
+      }
+      return agentDirHandle(pinDir(realRoot, p, join(dir.abs, name)), realRoot);
+    },
+    scrub: (name, opts) => {
+      const p = at(name);
+      const st = lstatOrUndefined(p);
+      if (!st) return;
+      if (!st.isDirectory()) {
+        unlinkSync(p);
+        return;
+      }
+      const budget = { left: opts.maxEntries };
+      if (!scrubTreeAt(dir, name, opts.keep, budget, 0)) removeTreeAt(dir, name);
+    },
+    close: () => {
+      if (closed) return;
+      closed = true;
+      closeSync(dir.fd);
+    },
+  };
+}
+
+/**
+ * Scrub the directory `name` in `dir` (see {@link AgentDir.scrub}). False when
+ * the entry budget or the depth cap ran out (the caller removes the tree).
+ */
+function scrubTreeAt(dir: PinnedDir, name: string, keep: (st: Stats) => boolean, budget: { left: number }, depth: number): boolean {
+  if (depth > MAX_REMOVE_DEPTH) return false;
+  const pinned = pinChild(dir, name);
+  if (!pinned) {
+    // Swapped for a link or file since the caller's lstat: not ours to follow.
+    const now = lstatOrUndefined(join(dir.at, name));
+    if (now && !now.isDirectory()) unlinkSync(join(dir.at, name));
+    return true;
+  }
+  try {
+    raceHook?.(pinned.abs);
+    for (const entry of readdirSync(pinned.at)) {
+      if (--budget.left < 0) return false;
+      assertStillPinned(pinned);
+      const p = join(pinned.at, entry);
+      const st = lstatOrUndefined(p);
+      if (!st) continue;
+      if (st.isDirectory()) {
+        if (!scrubTreeAt(pinned, entry, keep, budget, depth + 1)) return false;
+      } else if (!keep(st)) unlinkSync(p);
+    }
+    return true;
+  } finally {
+    closeSync(pinned.fd);
+  }
+}
+
+/**
+ * Pin the directory `<root>/<rel>` (`rel` `""` for `root` itself), every
+ * component a real directory inside `root` (a link at any of them is
+ * refused), and return it as an {@link AgentDir}; `undefined` when a component
+ * is missing.
+ */
+export function openAgentDir(root: string, rel: string): AgentDir | undefined {
+  const segs = rel === "" ? [] : assertSafeRelPath(rel);
+  const realRoot = realRootOf(root);
+  const dir = pinAgentDir(root, segs, { create: false });
+  return dir ? agentDirHandle(dir, realRoot) : undefined;
 }
 
 export interface CopyAgentTreeOptions {

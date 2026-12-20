@@ -156,6 +156,36 @@ describe("runWorkspace", () => {
     expect(await store.list("runs/wr-1/")).toEqual([]);
   });
 
+  it("never checkpoints or restores a checkout while a sandbox of the run still holds it", async () => {
+    const store = new MemoryBlobStore();
+    const ws = runWorkspace({ store, runId: "wr-1", log: noopLog });
+    const work = preClone("work");
+    const release = await ws.acquire({ hostAgentCwd: work, hostStateDir: stateOf(), backend: "docker" });
+    writeFileSync(join(work, "a.txt"), "edited while the sandbox is live\n");
+
+    // A park inside the sandbox's lifetime: deferred, the run stays dirty.
+    expect(await ws.checkpoint()).toBeNull();
+    expect(await ws.latest()).toBeNull();
+    expect(ws.dirty()).toBe(true);
+
+    // Once the sandbox is gone the same checkpoint goes ahead.
+    release();
+    const id = await ws.checkpoint();
+    expect(id).toBeTruthy();
+
+    // Lane A provisions a fresh checkout: nothing holds it, so it is rebuilt
+    // from the checkpoint, and lane A's sandbox now holds it.
+    const other = runWorkspace({ store, runId: "wr-1", log: noopLog });
+    const fresh = preClone("fresh");
+    const holder = await other.acquire({ hostAgentCwd: fresh, hostStateDir: join(root, "state-2"), backend: "docker" });
+    // A newer checkpoint lands (from the first checkout), so `fresh` is stale;
+    // lane B provisioned onto it while lane A's sandbox is live is refused.
+    writeFileSync(join(work, "b.txt"), "newer\n");
+    expect(await ws.checkpoint(work)).toBeTruthy();
+    await expect(other.acquire({ hostAgentCwd: fresh, hostStateDir: join(root, "state-2"), backend: "docker" })).rejects.toThrow(/live on it/);
+    holder();
+  });
+
   it("parkCheckpoints checkpoints before a park only when a step used the workspace since the last one", async () => {
     const store = new MemoryBlobStore();
     const ws = runWorkspace({ store, runId: "wr-1", log: noopLog });

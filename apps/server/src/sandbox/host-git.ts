@@ -30,17 +30,10 @@
  */
 
 import { execFile, execFileSync } from "child_process";
-import {
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "fs";
+import { lstatSync, readdirSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { promisify } from "util";
-import { AgentFsError, readAgentText, removeAgentTree } from "./agent-fs.js";
+import { AgentFsError, openAgentDir, readAgentText, type AgentDir } from "./agent-fs.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -186,7 +179,12 @@ export interface SanitizeOptions {
   keepWorkState?: boolean;
 }
 
-export type SanitizeResult = { ok: true } | { ok: false; reason: string };
+/**
+ * `config` is the text written to `.git/config`: a caller that must not trust
+ * the checkout's copy afterwards (it can be rewritten by a sandbox process
+ * still running) runs git with this text instead (see `checkpoint.ts`).
+ */
+export type SanitizeResult = { ok: true; config: string } | { ok: false; reason: string };
 
 /** A branch name safe to write unquoted into a config value and a refspec. */
 const SAFE_REF_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)(?!\/)(?!.*\/$)[A-Za-z0-9._/-]{1,200}$/;
@@ -271,35 +269,6 @@ function findLinkOrSpecial(dir: string, label: string): string | undefined {
     }
   }
   return undefined;
-}
-
-/**
- * Make `.git/logs` safe to append to: a link or non-directory at it (or at any
- * directory below it) is removed, as is every entry that is not a regular,
- * singly-linked file. `rmSync` unlinks a link, never follows it.
- */
-function scrubLogs(dir: string): void {
-  const top = lstatOrUndefined(dir);
-  if (!top) return;
-  if (top.isSymbolicLink() || !top.isDirectory()) {
-    rmSync(dir, { recursive: true, force: true });
-    return;
-  }
-  let seen = 0;
-  const stack = [dir];
-  while (stack.length) {
-    const abs = stack.pop()!;
-    for (const name of readdirSync(abs)) {
-      const p = join(abs, name);
-      if (++seen > MAX_GIT_TREE_ENTRIES) {
-        rmSync(dir, { recursive: true, force: true });
-        return;
-      }
-      const st = lstatSync(p);
-      if (st.isDirectory()) stack.push(p);
-      else if (!st.isFile() || st.nlink > 1) rmSync(p, { force: true });
-    }
-  }
 }
 
 function lexists(p: string): boolean {
@@ -518,42 +487,54 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
     lines.push(`[branch "${name}"]`, `\tremote = ${b.remote}`, `\tmerge = ${b.merge}`);
   }
 
-  // Replace, never edit in place: a rename swaps the directory entry.
-  const tmp = join(gitDir, `config.lastlight-${process.pid}-${Date.now()}`);
-  writeFileSync(tmp, lines.join("\n") + "\n", { mode: 0o644, flag: "wx" }); // O_EXCL: never through a planted link
-  renameSync(tmp, configPath);
-  rmSync(join(gitDir, "config.worktree"), { force: true });
-
-  // Files git (re)writes or appends to by path: FETCH_HEAD and ORIG_HEAD are
-  // transient and simply go; reflogs are kept, but only as regular,
-  // singly-linked files in real directories.
-  for (const name of ["FETCH_HEAD", "ORIG_HEAD"]) rmSync(join(gitDir, name), { force: true });
-  scrubLogs(join(gitDir, "logs"));
-
-  // The index and operation state: never read by host git (see the doc above).
-  // removeAgentTree unlinks a link and empties a directory the agent locked.
-  if (!opts.keepWorkState) {
-    for (const name of readdirSync(gitDir)) {
-      if (isAgentOperationState(name)) removeAgentTree(join(gitDir, name));
-    }
-  }
-
-  // Hooks: an empty directory, whatever was there (a dir, a file, a symlink).
-  removeAgentTree(join(gitDir, "hooks"));
-  mkdirSync(join(gitDir, "hooks"));
-
-  // info/: keep `exclude` (patterns only); drop `attributes` (names drivers).
-  const info = join(gitDir, "info");
-  if (lexists(info) && !isPlainDir(info)) rmSync(info, { recursive: true, force: true });
-  mkdirSync(info, { recursive: true });
-  rmSync(join(info, "attributes"), { force: true });
-  // `exclude` is kept (patterns only), but only as a regular, singly-linked
-  // file: a link, FIFO or hard link there would be followed by the next
-  // `excludeFromGit`, so it goes.
-  const exclude = join(info, "exclude");
+  // Every write and removal below goes through `.git` pinned once (opened
+  // O_DIRECTORY|O_NOFOLLOW, children addressed through the fd), so a sandbox
+  // process still running cannot swap `.git` or a directory in it for a link
+  // between the checks above and the changes here.
+  const config = lines.join("\n") + "\n";
+  let git: AgentDir | undefined;
   try {
-    const st = lstatSync(exclude);
-    if (!st.isFile() || st.nlink > 1) rmSync(exclude, { force: true });
-  } catch { /* none */ }
-  return { ok: true };
+    git = openAgentDir(repoDir, ".git");
+    if (!git) return { ok: false, reason: ".git is not a plain directory" };
+    // Replace, never edit in place: a temp file renamed over the entry.
+    git.writeFile("config", config, 0o644);
+    git.remove("config.worktree");
+
+    // Files git (re)writes or appends to by path: FETCH_HEAD and ORIG_HEAD are
+    // transient and simply go; reflogs are kept, but only as regular,
+    // singly-linked files in real directories.
+    for (const name of ["FETCH_HEAD", "ORIG_HEAD"]) git.remove(name);
+    git.scrub("logs", { maxEntries: MAX_GIT_TREE_ENTRIES, keep: (st) => st.isFile() && st.nlink === 1 });
+
+    // The index and operation state: never read by host git (see the doc above).
+    // A link is unlinked and a directory the agent locked is emptied.
+    if (!opts.keepWorkState) {
+      for (const name of git.list()) {
+        if (isAgentOperationState(name)) git.remove(name);
+      }
+    }
+
+    // Hooks: an empty directory, whatever was there (a dir, a file, a symlink).
+    git.remove("hooks");
+    git.subdir("hooks").close();
+
+    // info/: keep `exclude` (patterns only); drop `attributes` (names drivers).
+    const info = git.subdir("info");
+    try {
+      info.remove("attributes");
+      // `exclude` is kept (patterns only), but only as a regular, singly-linked
+      // file: a link, FIFO or hard link there would be followed by the next
+      // `excludeFromGit`, so it goes.
+      const st = info.lstat("exclude");
+      if (st && (!st.isFile() || st.nlink > 1)) info.remove("exclude");
+    } finally {
+      info.close();
+    }
+  } catch (err: unknown) {
+    if (err instanceof AgentFsError) return { ok: false, reason: `.git changed while it was being sanitized (${err.code})` };
+    throw err;
+  } finally {
+    git?.close();
+  }
+  return { ok: true, config };
 }

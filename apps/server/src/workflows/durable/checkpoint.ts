@@ -33,7 +33,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, lstatSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostGitAsync, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
@@ -121,9 +121,39 @@ const tryGit = (dir: string, args: string[]) => git(dir, args).then((s) => s, ()
  * builds its index from the target tree alone; a git directory that cannot be
  * made safe is refused rather than used.
  */
-function sanitize(dir: string, allowFileOrigin = false, extra: { keepWorkState?: boolean } = {}): void {
+function sanitize(dir: string, allowFileOrigin = false, extra: { keepWorkState?: boolean } = {}): string {
   const res = sanitizeAgentGitDir(dir, { origin: "if-present", allowFileOrigin, ...extra });
   if (!res.ok) throw new CheckpointError(`refusing to use the git directory in ${dir}: ${res.reason}`);
+  return res.config;
+}
+
+/** Cap on the checkout's `.git/info/exclude` copied into the snapshot's git dir. */
+const MAX_EXCLUDE_BYTES = 1024 * 1024;
+
+/**
+ * A git directory the harness owns, for the snapshot's working-tree reads
+ * (`read-tree`, `add -A`, `write-tree`, `commit-tree`): the config the
+ * sanitizer just wrote (never re-read from the checkout, which a sandbox
+ * process could rewrite after the sanitize), HEAD detached at `head`, the
+ * checkout's `info/exclude` patterns, and no `info/attributes`. Objects go to
+ * the checkout's own object directory (`GIT_OBJECT_DIRECTORY`). So whatever
+ * the checkout's `.git/config` says by the time `add -A` runs, no filter,
+ * textconv or diff driver it defines is known to that git: an attribute naming
+ * one names nothing.
+ */
+function shadowGitDir(tmp: string, dir: string, config: string, head: string): Record<string, string> {
+  const ownDir = join(tmp, "git");
+  for (const sub of ["refs", "objects", "info"]) mkdirSync(join(ownDir, sub), { recursive: true });
+  writeFileSync(join(ownDir, "config"), config);
+  writeFileSync(join(ownDir, "HEAD"), `${head}\n`);
+  let exclude: Buffer | undefined;
+  try {
+    exclude = readAgentFile(dir, ".git/info/exclude", { maxBytes: MAX_EXCLUDE_BYTES, oversize: "head" });
+  } catch (err: unknown) {
+    if (!(err instanceof AgentFsError)) throw err; // a link or special file there: no patterns
+  }
+  if (exclude) writeFileSync(join(ownDir, "info", "exclude"), exclude);
+  return { GIT_DIR: ownDir, GIT_WORK_TREE: dir, GIT_OBJECT_DIRECTORY: join(dir, ".git", "objects") };
 }
 
 // ── Manifest ─────────────────────────────────────────────────────────────────
@@ -228,17 +258,18 @@ export async function takeCheckpoint(
   req: { id: string; baseCommit: string; /** Test seam; default {@link MAX_CHECKPOINT_BUNDLE_BYTES}. */ maxBundleBytes?: number },
 ): Promise<Checkpoint> {
   const maxBundleBytes = req.maxBundleBytes ?? MAX_CHECKPOINT_BUNDLE_BYTES;
-  sanitize(dir, false, { keepWorkState: true });
+  const config = sanitize(dir, false, { keepWorkState: true });
   const head = await git(dir, ["rev-parse", "HEAD"]);
   const branch = await tryGit(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const tmp = mkdtempSync(join(tmpdir(), "ll-checkpoint-"));
   try {
     const index = join(tmp, "index");
-    const env = { GIT_INDEX_FILE: index };
-    await git(dir, ["read-tree", "HEAD"], env); // a warm start: `add -A` then only hashes what changed
+    // The working-tree reads run against a harness-owned git dir (see shadowGitDir).
+    const env = { ...shadowGitDir(tmp, dir, config, head), GIT_INDEX_FILE: index };
+    await git(dir, ["read-tree", head], env); // a warm start: `add -A` then only hashes what changed
     await git(dir, ["add", "-A"], env);
     const tree = await git(dir, ["write-tree"], env);
-    const snapshot = await git(dir, ["commit-tree", tree, "-p", head, "-m", `lastlight checkpoint ${req.id}`]);
+    const snapshot = await git(dir, ["commit-tree", tree, "-p", head, "-m", `lastlight checkpoint ${req.id}`], env);
     await git(dir, ["update-ref", CHECKPOINT_REF, snapshot]);
     const file = join(tmp, "checkpoint.bundle");
     // The snapshot is always a new commit on top of head, so the bundle is never empty.

@@ -207,7 +207,7 @@ describe.runIf(gitAvailable)("host git on a reused workspace ignores what the ag
     plantIndexAndOperationState();
     expect(git(repoDir, "ls-files")).toContain("node_modules/kept.txt");
 
-    expect(sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO })).toEqual({ ok: true });
+    expect(sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO })).toMatchObject({ ok: true });
 
     expectNoOperationState();
     expect(existsSync(join(repoDir, ".git", "index"))).toBe(false);
@@ -249,7 +249,7 @@ describe.runIf(gitAvailable)("host git on a reused workspace ignores what the ag
     prePopulateWorkspace(workDir, { owner: OWNER, repo: REPO, branch: "pr-head", token: TOKEN, runId: "run-1", shallow: true });
     expect(existsSync(join(repoDir, ".git", "shallow"))).toBe(true);
     const res = sanitizeAgentGitDir(repoDir, { owner: OWNER, repo: REPO, baseBranch: "main" });
-    expect(res).toEqual({ ok: true });
+    expect(res).toMatchObject({ ok: true });
 
     expect(existsSync(join(repoDir, ".git", "shallow"))).toBe(true);
     expect(git(repoDir, "config", "--get-all", "remote.origin.fetch").split("\n"))

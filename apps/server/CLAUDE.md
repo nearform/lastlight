@@ -436,7 +436,7 @@ src/
                         replace-by-rename writes. Refusals throw AgentFsError
                         and log a warn. removeAgentTree removes an
                         agent-written tree whatever directory modes it was
-                        left with (lstat walk, owner rwx, never via a link). tests/sandbox/agent-fs-guard.test.ts
+                        left with (pinned no-follow fds, owner rwx, never via a link). tests/sandbox/agent-fs-guard.test.ts
                         keeps adopted files off raw fs.
     sandbox.ts          The **Sandbox port** + `sandboxFor` factory + the four
                         adapters: `DockerSandbox`, `SmolSandbox`,

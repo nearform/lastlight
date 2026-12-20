@@ -775,8 +775,14 @@ working tree (tracked edits, staged or not, plus untracked non-ignored
 files), built on a temporary index so HEAD, the real index and the branch
 are never touched, kept on `refs/lastlight/checkpoint`, and shipped as a
 `git bundle` against the run's base commit with the checkout's `.lastlight/`
-beside it. One is taken at the end of each `sandboxSession` and before each
-park when a step used the workspace since the last; `checkpoints/LATEST` is
+beside it. One is taken at the end of each `sandboxSession` (after the
+session's sandbox is disposed) and before each park when a step used the
+workspace since the last. Never under a live sandbox: each provision of the
+run holds its checkout until that sandbox is disposed, a checkpoint of a held
+checkout is deferred (the run stays dirty) and a restore into one fails the
+step. The snapshot's `add -A` runs against a harness-owned git directory with
+the sanitizer's config, so no driver the checkout's `.git/config` defines can
+run; `checkpoints/LATEST` is
 written last, so a crash mid-save leaves the previous one current. Before a
 step uses the workspace, the orchestrator's `afterProvision` hook compares
 the checkout's manifest with the run's latest checkpoint and, when they

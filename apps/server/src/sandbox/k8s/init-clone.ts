@@ -194,7 +194,22 @@ const CLONE_SCRIPT = [
   '  git -C "$repo_dir" fetch --unshallow -- "$url" "$head_src" || true',
   "  return 0",
   "}",
-  'stamp() { [ -n "$run_id" ] && printf %s "$run_id" > "$marker" 2>/dev/null || true; }',
+  // The marker sits on the agent-writable PVC, so whatever is at that path is
+  // the agent's: it is replaced (unlinked, then written), never written
+  // through — a FIFO there would block the write, a link would aim it.
+  'stamp() { [ -n "$run_id" ] || return 0; rm -f "$marker" 2>/dev/null || true; printf %s "$run_id" > "$marker" 2>/dev/null || true; }',
+  // Read only a regular, non-link file (a FIFO is never opened, so it cannot
+  // hang the init), at most 129 bytes, and only a run-id-shaped value;
+  // anything else reads as "no marker" (a different run: refresh). No sandbox
+  // container runs while the init does, so nothing swaps it between the check
+  // and the read.
+  "read_marker() {",
+  '  [ -f "$marker" ] && [ ! -L "$marker" ] || return 0',
+  '  v="$(head -c 129 < "$marker" 2>/dev/null || true)"',
+  '  [ "${#v}" -le 128 ] || return 0',
+  '  case "$v" in ""|*[!A-Za-z0-9._:-]*) return 0;; esac',
+  '  printf %s "$v"',
+  "}",
   // An agent has had this checkout: refuse a tampered git directory (re-clone)
   // and sanitize a plain one, before ANY git runs on it — the same-run preserve
   // path included, since `ensure_base` fetches with the run's credentials.
@@ -204,7 +219,7 @@ const CLONE_SCRIPT = [
   "fi",
   'if [ -d "$repo_dir/.git" ]; then',
   "  sanitize_gitdir",
-  '  last_run="$(cat "$marker" 2>/dev/null || true)"',
+  '  last_run="$(read_marker)"',
   '  if [ -z "$run_id" ] || [ "$last_run" = "$run_id" ]; then',
   // Preserve the checkout — but NOT the base ref. `origin/<base>` was fetched
   // when this run's FIRST phase provisioned, and the fix phase merges it minutes

@@ -456,6 +456,43 @@ describe.runIf(gitAvailable)("buildCloneInitContainer on an agent-written checko
     expect(git(repoDir, "status", "--porcelain")).toBe("M f.txt\n?? node_modules/");
   });
 
+  /**
+   * The run marker sits on the agent-writable PVC. A FIFO there is never
+   * opened (the init would block on it), a link or an oversized or
+   * odd-shaped value reads as "a different run", and the next stamp replaces
+   * whatever is there with a regular file.
+   */
+  it("reads the run marker only as a regular file holding a run id, and replaces whatever is there", () => {
+    const marker = join(ws, ".lastlight-run");
+    const forged: Array<[string, () => void]> = [
+      ["a FIFO", () => execFileSync("mkfifo", [marker])],
+      ["a link to a file naming this run", () => {
+        writeFileSync(join(root, "elsewhere"), "run-1");
+        symlinkSync(join(root, "elsewhere"), marker);
+      }],
+      ["an oversized value", () => writeFileSync(marker, `run-1${"x".repeat(200)}`)],
+      ["a value with shell text", () => writeFileSync(marker, "run-1;touch pwned")],
+    ];
+    for (const [label, plantMarker] of forged) {
+      runClone("run-1");
+      const repoDir = join(ws, "web");
+      writeFileSync(join(repoDir, "wip.txt"), "same-run scratch\n");
+      rmSync(marker, { force: true });
+      plantMarker();
+      // Hang guard only (a blocked read would never return): the assertions below are file state.
+      const c = buildCloneInitContainer("img", {
+        owner: "acme", repo: "web", branch: "feature/x", baseBranch: "main", cwd: ws, runAsUser: 10001, runId: "run-1",
+      });
+      execFileSync(c.command![0]!, [...c.command!.slice(1), ...c.args!], { cwd: ws, env, stdio: "pipe", timeout: 120_000 });
+      // Read as a different run: the checkout was refreshed, not preserved.
+      expect(existsSync(join(repoDir, "wip.txt")), label).toBe(false);
+      const st = lstatSync(marker);
+      expect(st.isFile() && !st.isSymbolicLink(), label).toBe(true);
+      expect(readFileSync(marker, "utf-8"), label).toBe("run-1");
+    }
+    expect(readFileSync(join(root, "elsewhere"), "utf-8")).toBe("run-1");
+  });
+
   it("every git call in the script carries the safe -c prefix", () => {
     const c = buildCloneInitContainer("img", { owner: "a", repo: "b", branch: "c", cwd: "/w", runAsUser: 1 });
     const lines = c.command![2]!.split("\n");

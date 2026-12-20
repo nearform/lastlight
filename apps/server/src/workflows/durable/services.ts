@@ -432,8 +432,30 @@ export function createWorkflowServices(
   const exec = observedPort(projection ? projection.port(base) : base, deps.observe);
   // Checkpoints need a BlobStore; without one a lost workspace is simply re-cloned.
   const workspace = deps.blobs ? runWorkspace({ store: deps.blobs, runId: run.runId, log }) : undefined;
-  const withWorkspace = (opts: AgentRunOpts): AgentRunOpts =>
-    workspace ? { ...opts, afterProvision: workspace.afterProvision } : opts;
+  /**
+   * `opts` with the workspace's post-provision hook, which also HOLDS the
+   * checkout for as long as the sandbox it provisioned is live: no checkpoint
+   * or restore of that checkout runs until `release` (see `RunWorkspace.acquire`).
+   */
+  const withWorkspace = (opts: AgentRunOpts): { opts: AgentRunOpts; release: () => void } => {
+    if (!workspace) return { opts, release: () => {} };
+    const releases: Array<() => void> = [];
+    return {
+      opts: { ...opts, afterProvision: async (w) => void releases.push(await workspace.acquire(w)) },
+      release: () => {
+        for (const r of releases.splice(0)) r();
+      },
+    };
+  };
+  /** Run one turn or command, holding its checkout until its sandbox is disposed (the call settles after that). */
+  const heldCall = async <T>(opts: AgentRunOpts, call: (opts: AgentRunOpts) => Promise<T>): Promise<T> => {
+    const w = withWorkspace(opts);
+    try {
+      return await call(w.opts);
+    } finally {
+      w.release();
+    }
+  };
 
   const prompts = deps.blobs ? promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) : undefined;
   const scripts = deps.blobs
@@ -445,15 +467,30 @@ export function createWorkflowServices(
   const sessionPort = sandboxSessionPort({ workflowName: def.name, store: deps.store, sandboxFactory: deps.sandboxFactory });
   const sessions: SandboxSessionPort = {
     open: async (req) => {
-      const opened = await sessionPort.open({ ...req, opts: withWorkspace(withAccess(req.opts)) });
+      const w = withWorkspace(withAccess(req.opts));
+      let opened: Awaited<ReturnType<typeof sessionPort.open>>;
+      try {
+        opened = await sessionPort.open({ ...req, opts: w.opts });
+      } catch (err) {
+        w.release();
+        throw err;
+      }
       const handle = observedPort(projection ? projection.session(opened) : opened, deps.observe);
       if (!workspace) return handle;
-      // The end of a session is a checkpoint (decision 17).
+      // The end of a session is a checkpoint (decision 17), taken once the
+      // session's sandbox is gone: closing disposes it (`docker rm -f` stops
+      // every process in the container, a background one an agent left
+      // included; the host checkout stays), so no sandbox process can write
+      // the checkout while host git snapshots it.
       return {
         ...handle,
         close: async () => {
+          try {
+            await handle.close();
+          } finally {
+            w.release();
+          }
           await workspace.checkpoint(opened.hostAgentCwd);
-          await handle.close();
         },
       };
     },
@@ -461,8 +498,8 @@ export function createWorkflowServices(
 
   return {
     agent: {
-      runAgent: (prompt, config, opts) => exec.runAgent(prompt, config, withWorkspace(withAccess(opts))),
-      runCommand: (spec, config, opts) => exec.runCommand(spec, config, withWorkspace(withAccess(opts))),
+      runAgent: (prompt, config, opts) => heldCall(withAccess(opts), (o) => exec.runAgent(prompt, config, o)),
+      runCommand: (spec, config, opts) => heldCall(withAccess(opts), (o) => exec.runCommand(spec, config, o)),
     },
     assets: deps.assets,
     // The reviewer's `reviewer-verdict.md` fallback (`verdictFallback` turns).

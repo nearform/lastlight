@@ -3,7 +3,8 @@
  * git access from the definition's policy, the sandbox-session port, and the
  * skill-bundle key a `:`-separated step name stages into.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -209,6 +210,64 @@ describe("sandboxSessionPort", () => {
     await expect(
       port.open({ runId: "wr-1", name: "s", config: { sandbox: "none", stateDir }, opts: {} }),
     ).rejects.toThrow(/no docker/);
+  });
+});
+
+describe("a durable sandbox session's closing checkpoint", () => {
+  let stateDir: string;
+  beforeEach(() => {
+    stateDir = mkdtempSync(join(tmpdir(), "ll-durable-session-cp-"));
+  });
+  afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
+
+  it("is taken after the session's sandbox is disposed, never while it is live", async () => {
+    const order: string[] = [];
+    const seed = join(stateDir, "seed");
+    execFileSync("git", ["init", "-q", "-b", "main", seed]);
+    writeFileSync(join(seed, "a.txt"), "a\n");
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+    execFileSync("git", ["-C", seed, "add", "-A"], { env: gitEnv });
+    execFileSync("git", ["-C", seed, "commit", "-q", "-m", "base"], { env: gitEnv });
+    /** A sandbox whose dispose, like docker's, stops it and leaves the host checkout. */
+    class CheckoutSandbox extends FakeSandbox {
+      override async provision(pre?: Parameters<FakeSandbox["provision"]>[0]) {
+        const res = await super.provision(pre);
+        execFileSync("git", ["clone", "-q", seed, res.hostAgentCwd]);
+        return res;
+      }
+      override dispose(): void {
+        this.disposed = true;
+        order.push("dispose");
+      }
+    }
+    const fake = new CheckoutSandbox({ events: [{ type: "agent_end", messages: [] }] });
+    fake.repoSubdir = "repo";
+    const blobs = new MemoryBlobStore();
+    const put = blobs.put.bind(blobs);
+    blobs.put = async (key, body) => {
+      if (key.includes("checkpoints/")) order.push("checkpoint");
+      return put(key, body);
+    };
+    const config = { sandbox: "none" as const, stateDir, sessionsDir: join(stateDir, "sessions"), repoSubdir: "repo" };
+    const services = createWorkflowServices(
+      {
+        def: buildDefinition as unknown as WorkflowDefinition,
+        config,
+        assets: { loadPromptTemplate: () => "", resolveSkillPaths: () => [] },
+        blobs,
+        sandboxFactory: (backend, opts) => {
+          const f = fake.asFactory()(backend, opts);
+          fake.repoSubdir = "repo";
+          return f;
+        },
+      },
+      { runId: "wr-cp", vars: {} },
+    );
+    const handle = await services.sessions!.open({ runId: "wr-cp", name: "s", config, opts: { taskId: "t-cp" } });
+    writeFileSync(join(handle.hostAgentCwd!, "a.txt"), "edited in the session\n");
+    await handle.close();
+    expect(order[0]).toBe("dispose");
+    expect(order).toContain("checkpoint");
   });
 });
 

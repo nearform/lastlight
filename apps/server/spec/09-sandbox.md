@@ -531,7 +531,10 @@ index and operation state deleted as the host sanitizer does (the refresh's
 (`src/sandbox/index.ts`). When the PVC already holds a checkout (`.git`
 exists) the script compares a `<WORKSPACE_DIR>/.lastlight-run` marker (stamped
 with the owning run id, kept outside the repo so `git clean` can't touch it)
-against the run id passed as argv:
+against the run id passed as argv. The marker is on the agent-writable PVC, so
+it is read only as a regular, non-link file of at most 128 run-id characters
+(a FIFO is never opened; anything else reads as a different run), and the
+stamp unlinks whatever is there before writing:
 
 - **Same run** (marker matches, or no run id) → **preserve** the checkout — HEAD,
   the index and the work tree are left exactly as they are. Each workflow phase
@@ -2095,8 +2098,14 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    paths are built from the walked names and must be plain paths under the
    run's notes dir; a name holding a backslash is refused. Notes and the token
    leak scan open each file `O_NONBLOCK` and decide on its `fstat`, so a FIFO
-   renamed in after the walk is refused, not waited on. A checkpoint bundle
-   over 256 MiB is refused before it is read into memory.
+   renamed in after the walk is refused, not waited on; the leak scan streams
+   each directory and caps entries, directories and depth, failing closed
+   (`incomplete`) past any of them. A checkpoint bundle over 256 MiB is
+   refused before it is read into memory. `sanitizeAgentGitDir` pins `.git`
+   and does every rewrite and removal under it through that fd, and the skill
+   and extension bundle copies go through agent-fs's pinned writers, so a
+   process still running in the sandbox cannot redirect either by swapping a
+   directory for a link.
 
    For a PR-diff workflow every path also runs `ensureBaseAvailable` — the fresh
    clone, the different-run refresh **and** the same-run preserve — so
@@ -2203,9 +2212,10 @@ identity (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`) and the github.com-scoped
    directory without owner write or search permission, which a plain
    recursive rm cannot empty, so the reaper (and every other removal of an
    agent-written tree: a discarded checkout, an artifact upload's scratch dir)
-   uses `removeAgentTree` (`agent-fs.ts`): when the rm fails it walks the tree
-   with `lstat`, never following a link, gives each real directory owner rwx,
-   and removes again.
+   uses `removeAgentTree` (`agent-fs.ts`): it pins the parent no-follow and
+   removes level by level through no-follow directory fds (a link is unlinked,
+   never descended, and a level swapped for a link mid-removal is not
+   followed), giving each real directory owner rwx before emptying it.
 6. **Boot-time cleanup** — `cleanupOrphanedSandboxes()` (`sandbox/index.ts:12–26`)
    kills any leftover `lastlight-sandbox-*` containers from prior
    crashes.

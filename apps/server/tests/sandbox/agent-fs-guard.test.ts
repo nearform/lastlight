@@ -84,22 +84,15 @@ const EXCEPTIONS: Record<string, { args: string; why: string }[]> = {
     { args: "fd", why: "reads the fd opened and checked just above" },
   ],
   "engine/executors/shared.ts": [
-    { args: "hostPath, dest, { recursive: true, dereference: true }", why: "copies a trusted host skill/extension into a bundle dir agent-fs just replaced and re-made" },
+    { args: "src", why: "reads the operator's own skill/extension source (trusted); the copy is written through writeAgentFile" },
     { args: "dir, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },
   ],
   "workflows/durable/checkpoint.ts": [
     { args: "file", why: "the bundle file in the harness's own mkdtemp scratch dir" },
     { args: "tmp, { recursive: true, force: true }", why: "removes the harness's own mkdtemp scratch dir" },
-  ],
-  "sandbox/host-git.ts": [
-    { args: "tmp, lines.join", why: "O_EXCL ('wx') temp file in a .git checked to be a plain dir, renamed over config" },
-    { args: 'join(gitDir, "config.worktree"), { force: true }', why: "rm of a leaf never follows it; .git checked to be a plain dir" },
-    { args: "info, { recursive: true, force: true }", why: "removes a non-directory info; never followed" },
-    { args: 'join(info, "attributes"), { force: true }', why: "rm of a leaf never follows it" },
-    { args: "exclude, { force: true }", why: "removes a non-regular exclude; never followed" },
-    { args: "join(gitDir, name), { force: true }", why: "deletes FETCH_HEAD / ORIG_HEAD; rm of a leaf never follows it" },
-    { args: "dir, { recursive: true, force: true }", why: "removes a linked or over-full .git/logs; rm -r never descends a link" },
-    { args: "p, { force: true }", why: "removes a link, special file or hard link inside .git/logs; never followed" },
+    { args: 'join(ownDir, "config"), config', why: "the snapshot's own git dir in the harness's mkdtemp scratch dir" },
+    { args: 'join(ownDir, "HEAD")', why: "the snapshot's own git dir in the harness's mkdtemp scratch dir" },
+    { args: 'join(ownDir, "info", "exclude"), exclude', why: "the snapshot's own git dir; the patterns were read through agent-fs" },
   ],
 };
 

@@ -26,6 +26,7 @@ import {
   ensureAgentDir,
   isSafeRelPath,
   listAgentDir,
+  openAgentDir,
   readAgentFile,
   readAgentText,
   removeAgentPath,
@@ -274,12 +275,146 @@ describe("removeAgentTree", () => {
     expect(lstatSync(join(outside, "locked")).mode & 0o777).toBe(0o500);
   });
 
+  it("removes a tree whose parent the operator reaches through a link (a symlinked sandboxes root)", () => {
+    mkdirSync(join(root, "real-sandboxes", "task", "d"), { recursive: true });
+    writeFileSync(join(root, "real-sandboxes", "task", "d", "f"), "x");
+    symlinkSync(join(root, "real-sandboxes"), join(root, "sandboxes"));
+    removeAgentTree(join(root, "sandboxes", "task"));
+    expect(readdirSync(join(root, "real-sandboxes"))).toEqual([]);
+  });
+
   it("is a no-op for a missing path and unlinks a symlink at the path itself", () => {
     expect(() => removeAgentTree(join(root, "nope"))).not.toThrow();
     symlinkSync(outside, join(root, "link"));
     removeAgentTree(join(root, "link"));
     expect(existsSync(join(root, "link"))).toBe(false);
     expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+});
+
+/**
+ * A sandbox process still running can swap a directory in a tree the harness
+ * is removing for a link to a host directory. The removal goes level by level
+ * through no-follow fds: it either carries on in the directory it opened (Linux,
+ * `/proc/self/fd`) or refuses — nothing outside the tree is ever removed.
+ */
+describe("removeAgentTree on a tree a live sandbox is changing", () => {
+  afterEach(() => __setAgentFsRaceHookForTest(undefined));
+
+  it("unlinks a subdirectory that is a symlink to a host directory, never emptying the target", () => {
+    const ws = join(root, "task");
+    mkdirSync(join(ws, "d"), { recursive: true });
+    mkdirSync(join(outside, "tree"));
+    writeFileSync(join(outside, "tree", "keep"), "k");
+    symlinkSync(join(outside, "tree"), join(ws, "d", "sub"));
+    removeAgentTree(ws);
+    expect(existsSync(ws)).toBe(false);
+    expect(readFileSync(join(outside, "tree", "keep"), "utf8")).toBe("k");
+  });
+
+  it("never removes through a subdirectory swapped for a link after it was checked", () => {
+    const ws = join(root, "task");
+    mkdirSync(join(ws, "d", "e"), { recursive: true });
+    writeFileSync(join(ws, "d", "f"), "agent");
+    writeFileSync(join(ws, "d", "e", "g"), "agent");
+    mkdirSync(join(outside, "tree", "e"), { recursive: true });
+    writeFileSync(join(outside, "tree", "f"), "host");
+    writeFileSync(join(outside, "tree", "e", "g"), "host");
+    let swapped = false;
+    __setAgentFsRaceHookForTest((p) => {
+      if (swapped || p !== join(ws, "d")) return;
+      swapped = true;
+      renameSync(p, `${p}.moved`);
+      symlinkSync(join(outside, "tree"), p);
+    });
+    try {
+      removeAgentTree(ws);
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentFsError);
+    }
+    expect(swapped).toBe(true);
+    expect(readFileSync(join(outside, "tree", "f"), "utf8")).toBe("host");
+    expect(readFileSync(join(outside, "tree", "e", "g"), "utf8")).toBe("host");
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+});
+
+describe("openAgentDir", () => {
+  afterEach(() => __setAgentFsRaceHookForTest(undefined));
+
+  it("scrub keeps real directories and the entries `keep` accepts, and never follows a link", () => {
+    mkdirSync(join(root, "logs", "refs", "heads"), { recursive: true });
+    writeFileSync(join(root, "logs", "HEAD"), "kept");
+    writeFileSync(join(root, "logs", "refs", "heads", "main"), "kept");
+    symlinkSync(join(outside, "secret"), join(root, "logs", "refs", "heads", "link"));
+    symlinkSync(outside, join(root, "logs", "refs", "dirlink"));
+    linkSync(join(outside, "secret"), join(root, "logs", "hard"));
+    execFileSync("mkfifo", [join(root, "logs", "fifo")]);
+    const dir = openAgentDir(root, "")!;
+    try {
+      dir.scrub("logs", { maxEntries: 100, keep: (st) => st.isFile() && st.nlink === 1 });
+    } finally {
+      dir.close();
+    }
+    expect(readdirSync(join(root, "logs")).sort()).toEqual(["HEAD", "refs"]);
+    expect(readdirSync(join(root, "logs", "refs")).sort()).toEqual(["heads"]);
+    expect(readdirSync(join(root, "logs", "refs", "heads"))).toEqual(["main"]);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("scrub removes the whole tree past its entry cap, and a link at the top without following it", () => {
+    mkdirSync(join(root, "logs"));
+    for (let i = 0; i < 5; i++) writeFileSync(join(root, "logs", `f${i}`), "x");
+    symlinkSync(outside, join(root, "other"));
+    const dir = openAgentDir(root, "")!;
+    try {
+      dir.scrub("logs", { maxEntries: 3, keep: () => true });
+      dir.scrub("other", { maxEntries: 3, keep: () => true });
+    } finally {
+      dir.close();
+    }
+    expect(existsSync(join(root, "logs"))).toBe(false);
+    expect(existsSync(join(root, "other"))).toBe(false);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+  });
+
+  it("writes and removes in the directory it pinned, even once that path names a link", () => {
+    mkdirSync(join(root, "g"));
+    writeFileSync(join(root, "g", "old"), "agent");
+    mkdirSync(join(root, "g", "hooks"));
+    writeFileSync(join(outside, "old"), "host");
+    mkdirSync(join(outside, "hooks"));
+    writeFileSync(join(outside, "hooks", "keep"), "host");
+    const dir = openAgentDir(root, "g")!;
+    let swapped = false;
+    __setAgentFsRaceHookForTest((p) => {
+      if (swapped || p !== join(root, "g")) return;
+      swapped = true;
+      renameSync(p, `${p}.moved`);
+      symlinkSync(outside, p);
+    });
+    try {
+      for (const op of [() => dir.writeFile("secret", "harness"), () => dir.remove("old"), () => dir.remove("hooks")]) {
+        try {
+          op();
+        } catch (err) {
+          expect(err).toBeInstanceOf(AgentFsError);
+        }
+      }
+    } finally {
+      dir.close();
+    }
+    expect(swapped).toBe(true);
+    expect(readdirSync(outside).sort()).toEqual(["hooks", "old", "secret"]);
+    expect(readFileSync(join(outside, "secret"), "utf8")).toBe("host-secret");
+    expect(readFileSync(join(outside, "old"), "utf8")).toBe("host");
+    expect(readFileSync(join(outside, "hooks", "keep"), "utf8")).toBe("host");
+  });
+
+  it("refuses a link at the directory itself", () => {
+    symlinkSync(outside, join(root, "g"));
+    expect(() => openAgentDir(root, "g")).toThrow(AgentFsError);
+    expect(openAgentDir(root, "missing")).toBeUndefined();
   });
 });
 
