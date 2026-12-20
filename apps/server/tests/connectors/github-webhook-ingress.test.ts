@@ -7,7 +7,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { GitHubWebhookConnector } from "#src/connectors/github-webhook.js";
-import { ReplayCache, webhookMaxBodyBytes, GITHUB_WEBHOOK_MAX_BODY_BYTES } from "#src/connectors/webhook-ingress.js";
+import { ReplayCache, webhookMaxBodyBytes, webhookUnverifiedBodyBudgetBytes, GITHUB_WEBHOOK_MAX_BODY_BYTES } from "#src/connectors/webhook-ingress.js";
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from "#src/config/config.js";
 
 const SECRET = "test-webhook-secret";
@@ -67,22 +67,42 @@ describe("GitHub webhook ingress — body cap", () => {
   });
 });
 
-describe("GitHub webhook ingress — bodies read before the signature check", () => {
-  /** A body that streams nothing until `release()`, and says when it was first read. */
-  function heldBody(text: string) {
-    let started!: () => void;
-    const read = new Promise<void>((r) => (started = r));
+describe("GitHub webhook ingress — bytes buffered before the signature check", () => {
+  beforeEach(() => setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig));
+  afterEach(() => resetRuntimeConfigForTests());
+
+  /**
+   * A chunked body that sends `first` at once, then nothing until `release()`
+   * (when it sends `rest` and ends) or `fail()` (the client went away).
+   * `sent` resolves once the first chunk has been read.
+   */
+  function slowBody(first: string, rest = "") {
+    let sentFirst!: () => void;
+    const sent = new Promise<void>((r) => (sentFirst = r));
     let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    let fail!: () => void;
+    const gate = new Promise<"go" | "fail">((r) => {
+      release = () => r("go");
+      fail = () => r("fail");
+    });
+    let pulls = 0;
     const stream = new ReadableStream<Uint8Array>({
       async pull(ctrl) {
-        started();
-        await gate;
-        ctrl.enqueue(new TextEncoder().encode(text));
+        pulls++;
+        if (pulls === 1) {
+          ctrl.enqueue(new TextEncoder().encode(first));
+          return;
+        }
+        sentFirst();
+        if ((await gate) === "fail") {
+          ctrl.error(new Error("client went away"));
+          return;
+        }
+        if (rest) ctrl.enqueue(new TextEncoder().encode(rest));
         ctrl.close();
       },
     }, { highWaterMark: 0 }); // pulled only when the handler reads it
-    return { stream, read, release };
+    return { stream, sent, release, fail };
   }
   const postStream = (conn: GitHubWebhookConnector, body: ReadableStream<Uint8Array>, signedAs: string, delivery: string) =>
     conn.honoApp.request("/webhooks/github", {
@@ -91,26 +111,69 @@ describe("GitHub webhook ingress — bodies read before the signature check", ()
       body,
       duplex: "half",
     } as RequestInit);
+  const unsigned = (conn: GitHubWebhookConnector, body: string, delivery: string) =>
+    conn.honoApp.request("/webhooks/github", { method: "POST", headers: { ...headers(body, delivery), "x-hub-signature-256": "sha256=00" }, body });
 
-  it("answers 503 while the in-flight unauthenticated bodies are at the limit, and takes the next once one finishes", async () => {
-    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", maxInflightBodies: 1 });
-    const held = heldBody("{}");
-    const first = postStream(conn, held.stream, "signed-for-another-body", "h1");
-    await held.read;
-    const refused = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: headers("{}", "h2"), body: "{}" });
-    expect(refused.status).toBe(503);
-    held.release();
-    expect((await first).status).toBe(401); // unsigned for the body it sent: rejected, slot freed
-    const next = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: { ...headers("{}", "h3"), "x-hub-signature-256": "sha256=00" }, body: "{}" });
-    expect(next.status).toBe(401);
+  it("serves a signed delivery while many slow unsigned bodies are still arriving", async () => {
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]" });
+    const slow = Array.from({ length: 40 }, () => slowBody("{"));
+    const pending = slow.map((s, i) => postStream(conn, s.stream, "not-this-body", `slow-${i}`));
+    await Promise.all(slow.map((s) => s.sent));
+    const res = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: headers(prBody, "real"), body: prBody });
+    expect(res.status).toBe(202);
+    for (const s of slow) s.release();
+    expect((await Promise.all(pending)).map((r) => r.status)).toEqual(slow.map(() => 401));
   });
 
-  it("gives up on a body that has not arrived by the read deadline, answering 408 and freeing its slot", async () => {
-    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", maxInflightBodies: 1, bodyReadDeadlineMs: 20 });
-    const held = heldBody("{}"); // never released
-    expect((await postStream(conn, held.stream, "{}", "s1")).status).toBe(408);
-    const next = await conn.honoApp.request("/webhooks/github", { method: "POST", headers: { ...headers("{}", "s2"), "x-hub-signature-256": "sha256=00" }, body: "{}" });
-    expect(next.status).toBe(401);
+  it("answers 503 to a body whose bytes would pass the budget, by chunk or by declared length", async () => {
+    const conn = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", unverifiedBodyBudgetBytes: 100 });
+    const held = slowBody("x".repeat(80));
+    const first = postStream(conn, held.stream, "x", "h1");
+    await held.sent;
+    // Declared 50 bytes: refused before a byte is read.
+    const declared = await unsigned(conn, "y".repeat(50), "h2");
+    expect([declared.status, declared.headers.get("retry-after")]).toEqual([503, "5"]);
+    // Chunked, 30 bytes: refused at the chunk that passes the budget.
+    const overflow = slowBody("z".repeat(30), "");
+    expect((await postStream(conn, overflow.stream, "z", "h3")).status).toBe(503);
+    // What still fits is read.
+    expect((await unsigned(conn, "w".repeat(20), "h4")).status).toBe(401);
+    held.release();
+    expect((await first).status).toBe(401);
+  });
+
+  it("gives the bytes back when a body completes, times out or its client goes away", async () => {
+    const budget = 100;
+    const fits = (conn: GitHubWebhookConnector, delivery: string) => unsigned(conn, "q".repeat(budget), delivery);
+
+    const completes = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", unverifiedBodyBudgetBytes: budget });
+    const a = slowBody("a".repeat(60), "a".repeat(10));
+    const pa = postStream(completes, a.stream, "a", "c1");
+    await a.sent;
+    expect((await fits(completes, "c2")).status).toBe(503);
+    a.release();
+    expect((await pa).status).toBe(401);
+    expect((await fits(completes, "c3")).status).toBe(401);
+
+    const timesOut = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", unverifiedBodyBudgetBytes: budget, bodyReadDeadlineMs: 20 });
+    const b = slowBody("b".repeat(60)); // never released
+    expect((await postStream(timesOut, b.stream, "b", "t1")).status).toBe(408);
+    expect((await fits(timesOut, "t2")).status).toBe(401);
+
+    const abandons = new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: "bot[bot]", unverifiedBodyBudgetBytes: budget });
+    const d = slowBody("d".repeat(60));
+    const pd = postStream(abandons, d.stream, "d", "a1");
+    await d.sent;
+    expect((await fits(abandons, "a2")).status).toBe(503);
+    d.fail();
+    expect((await pd).status).toBe(400);
+    expect((await fits(abandons, "a3")).status).toBe(401);
+  });
+
+  it("reads the budget from WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES, ignoring a value that isn't a positive integer", () => {
+    expect(webhookUnverifiedBodyBudgetBytes(undefined, {})).toBe(64 * 1024 * 1024);
+    expect(webhookUnverifiedBodyBudgetBytes(10, { WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES: "4096" })).toBe(4096);
+    for (const bad of ["0", "-1", "abc", "1.5"]) expect(webhookUnverifiedBodyBudgetBytes(10, { WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES: bad })).toBe(10);
   });
 });
 

@@ -1875,8 +1875,9 @@ Admin dashboard:
   25 MiB. Inbound webhooks: `/webhooks/github` 25 MiB, the Slack and
   Jira routes 1 MiB (`WEBHOOK_MAX_BODY_BYTES` overrides all of them; refused
   with 413 while the body is read, before the signature check). The GitHub
-  route also reads at most `WEBHOOK_MAX_INFLIGHT_BODIES` (default 16) unsigned
-  bodies at once (503 past it) and each within 15 s (408).
+  route also buffers at most `WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES` (default
+  64 MiB) of unsigned body bytes across all deliveries, charged as they arrive
+  (503 past it), and reads each body within 15 s (408).
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —
   required for **per-repo dashboard visibility**: with it (plus the `team` /
   `membership` / `organization` webhook subscriptions and

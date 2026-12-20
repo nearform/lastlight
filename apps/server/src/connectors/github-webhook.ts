@@ -14,11 +14,11 @@ import {
 import { getInstallationDirectory } from "../engine/github/installations.js";
 import { logger } from "../logging/logger.js";
 import {
+  ByteBudget,
   GITHUB_WEBHOOK_MAX_BODY_BYTES,
-  InflightLimit,
   WEBHOOK_BODY_READ_DEADLINE_MS,
   readWebhookBody,
-  webhookMaxInflightBodies,
+  webhookUnverifiedBodyBudgetBytes,
   ReplayCache,
   webhookMaxBodyBytes,
 } from "./webhook-ingress.js";
@@ -55,10 +55,12 @@ export interface GitHubWebhookConfig {
    */
   maxBodyBytes?: number;
   /**
-   * Most unauthenticated bodies read at once; more are answered 503 before a
-   * byte is read. Default: `WEBHOOK_MAX_INFLIGHT_BODIES`, else 16.
+   * Most bytes of unauthenticated bodies buffered at once, across every
+   * delivery whose signature is not yet checked; a delivery whose next chunk
+   * (or declared length) would pass it is answered 503. Default:
+   * `WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES`, else 64 MiB.
    */
-  maxInflightBodies?: number;
+  unverifiedBodyBudgetBytes?: number;
   /** Longest a body may take to arrive before it is answered 408 (default 15 s). */
   bodyReadDeadlineMs?: number;
   /** Test seam: the clock the delivery-id replay cache reads. */
@@ -260,21 +262,26 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
     // GitHub webhook endpoint. (`/health` is owned by main()'s shared app so it
     // exists in chat-only mode too — see src/server.ts.)
     const maxBody = this.config.maxBodyBytes ?? webhookMaxBodyBytes(GITHUB_WEBHOOK_MAX_BODY_BYTES);
-    // Until its signature is checked a body is anyone's: only so many are
-    // read at once, each within a deadline, so a flood of large or slow bodies
-    // cannot hold the process's memory.
-    const inflight = new InflightLimit(this.config.maxInflightBodies ?? webhookMaxInflightBodies());
+    // Until its signature is checked a body is anyone's: the bytes buffered
+    // across all such bodies are bounded, charged as they arrive (a slow
+    // client holds only what it has sent), and each body must arrive within a
+    // deadline, so a flood of large or slow bodies cannot hold the process's
+    // memory or crowd out GitHub's own deliveries.
+    const unverified = new ByteBudget(this.config.unverifiedBodyBudgetBytes ?? webhookUnverifiedBodyBudgetBytes());
     const deadlineMs = this.config.bodyReadDeadlineMs ?? WEBHOOK_BODY_READ_DEADLINE_MS;
+    const readErrors = { 400: "request body not received", 408: "request body timed out", 413: "request body too large" } as const;
     this.app.post("/webhooks/github", async (c) => {
-      const release = inflight.tryAcquire();
-      if (!release) {
-        log.warn("Refused a GitHub delivery: too many unverified bodies in flight");
-        return c.json({ error: "busy" }, 503, { "Retry-After": "5" });
-      }
+      const lease = unverified.lease();
       let body: string;
       try {
-        const read = await readWebhookBody(c.req.raw, { maxBytes: maxBody, deadlineMs });
-        if (!read.ok) return c.json({ error: read.status === 413 ? "request body too large" : "request body timed out" }, read.status);
+        const read = await readWebhookBody(c.req.raw, { maxBytes: maxBody, deadlineMs, lease });
+        if (!read.ok) {
+          if (read.status === 503) {
+            log.warn("Refused a GitHub delivery: too many unverified body bytes in flight");
+            return c.json({ error: "busy" }, 503, { "Retry-After": "5" });
+          }
+          return c.json({ error: readErrors[read.status] }, read.status);
+        }
         body = read.body;
         // Verify webhook signature
         const signature = c.req.header("x-hub-signature-256");
@@ -282,7 +289,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
           return c.json({ error: "Invalid signature" }, 401);
         }
       } finally {
-        release();
+        lease.release();
       }
 
       const eventType = c.req.header("x-github-event");
