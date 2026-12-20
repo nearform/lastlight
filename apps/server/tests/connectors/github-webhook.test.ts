@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { initInstallationDirectory, resetInstallationDirectoryForTests } from "#src/engine/github/installations.js";
 import { createHmac } from "crypto";
 
 // src/connectors/github-webhook.ts now logs webhook/installation events via
@@ -888,6 +889,28 @@ describe("GitHubWebhookConnector — installation repo sync", () => {
     expect(json).toMatchObject({ accepted: true, kind: "installation-sync" });
     expect(getInstallationRepos().sort()).toEqual(["newco/one", "newco/two"]);
     expect(isManagedRepo("oldco/one")).toBe(false);
+  });
+
+  it("learns an installation's account only from `installation.account`, never from a repository's owner", async () => {
+    const dir = initInstallationDirectory({ appId: "1", privateKeyPath: "/nonexistent.pem" });
+    try {
+      dir.note("oldco", 1, "Organization");
+      // A delivery under installation 1 about a repository now owned by another account.
+      await postInstallationEvent(connector(), "repository", {
+        action: "transferred",
+        installation: { id: 1 },
+        repository: { id: 11, full_name: "newowner/one", name: "one", owner: { login: "newowner", type: "User" } },
+      });
+      expect(dir.list().map((i) => i.account)).toEqual(["oldco"]);
+      // The installation's own account, as an installation event names it, still re-keys.
+      await postInstallationEvent(connector(), "installation", {
+        action: "new_permissions_accepted",
+        installation: { id: 1, account: { login: "renamedco", type: "Organization" } },
+      });
+      expect(dir.list().map((i) => i.account)).toEqual(["renamedco"]);
+    } finally {
+      resetInstallationDirectoryForTests();
+    }
   });
 
   it("renames and drops a repo on repository renamed / deleted events", async () => {

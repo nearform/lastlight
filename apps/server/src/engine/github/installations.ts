@@ -128,10 +128,11 @@ export class InstallationDirectory {
       // Fill in a type we didn't have — a record seeded by an earlier event
       // that carried no `account.type` can't be linked until we learn it.
       if (!known.accountType && accountType) known.accountType = accountType;
-      // A delivery names the installation's account as it is NOW (its
-      // `installation.account`, or the owner of one of its repos). Another
-      // login than the one recorded means the account was renamed: re-key, so
-      // the old login, which anyone may register, no longer resolves here.
+      // The caller passes the installation's account as GitHub names it NOW
+      // (a delivery's `installation.account`, never a repository's owner).
+      // Another login than the one recorded means the account was renamed:
+      // re-key, so the old login, which anyone may register, no longer
+      // resolves here.
       if (known.account.toLowerCase() !== key) this.renameAccount(value, owner);
     } else {
       this.byId.set(value, {
@@ -149,7 +150,8 @@ export class InstallationDirectory {
 
   /**
    * The installation's account was renamed (`installation_target` → `renamed`,
-   * or a delivery naming it under a new login): it resolves under `login` only.
+   * or an `installation.account` naming it under a new login): it resolves
+   * under `login` only.
    */
   renameAccount(id: string | number, login: string): void {
     const value = String(id);

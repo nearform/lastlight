@@ -300,15 +300,20 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
 
       const action = payload.action;
 
-      // EVERY delivery names the installation it came from. That is the
-      // cheapest and freshest owner→installation mapping there is, and the App
-      // may be installed on several accounts — so record it before anything
-      // else, including on deliveries we go on to filter out. Signature is
-      // already verified, so the payload is trusted here.
+      // A delivery that names its installation's account (`installation.account`,
+      // on the installation events) is the cheapest and freshest
+      // owner→installation mapping there is, and the App may be installed on
+      // several accounts — so record it before anything else, including on
+      // deliveries we go on to filter out. Only that field: a repository's
+      // owner is not the installation's account (a repo transferred out of an
+      // installed account still delivers under the old installation), and
+      // keying the installation by it would mint tokens for one account on
+      // another's installation. Every other owner resolves through the App's
+      // installation list. Signature is already verified.
       getInstallationDirectory()?.note(
-        payload.installation?.account?.login ?? payload.repository?.owner?.login,
+        payload.installation?.account?.login,
         payload.installation?.id,
-        payload.installation?.account?.type ?? payload.repository?.owner?.type,
+        payload.installation?.account?.type,
       );
 
       // Keep the discovered installation-repo list live. These events carry no
