@@ -1267,6 +1267,14 @@ describe("KubernetesSandbox artifact upload", () => {
         cfg(apis, { namespace: "ns-artifacts", artifactStore }),
       );
       await sbx.provision();
+      // The token resolves while the agent pod exists (its exit hook uploads then).
+      const resolvedWhilePodRan: Array<string | undefined> = [];
+      const createPod = apis.core.createNamespacedPod;
+      apis.core.createNamespacedPod = vi.fn(async (arg: any) => {
+        const c = secretsCreated.find((x: any) => x.metadata.name.endsWith("-creds"));
+        resolvedWhilePodRan.push(artifactStore.resolve(c.stringData.LASTLIGHT_ARTIFACT_TOKEN));
+        return createPod(arg);
+      });
 
       await sbx.runAgent(
         "t1",
@@ -1278,7 +1286,9 @@ describe("KubernetesSandbox artifact upload", () => {
       const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
       const token = creds.stringData.LASTLIGHT_ARTIFACT_TOKEN;
       expect(token).toBeTruthy();
-      expect(artifactStore.resolve(token)).toBe("t1");
+      expect(resolvedWhilePodRan).toEqual(["t1"]);
+      // The turn is over once its pod has ended: the token no longer resolves.
+      expect(artifactStore.resolve(token)).toBeUndefined();
 
       // Script no longer starts with a bare `exec` — a post-run upload step
       // must run after the agent, so the agent's own exit code ($?) can be
@@ -1326,7 +1336,7 @@ describe("KubernetesSandbox artifact upload", () => {
       expect(t2.skill).not.toBe(t1.skill);
       expect(artifactStore.resolve(t1.artifact)).toBeUndefined();
       expect(skillRegistry.get(t1.skill)).toBeUndefined();
-      expect(artifactStore.resolve(t2.artifact)).toBe("t1");
+      expect(artifactStore.resolve(t2.artifact)).toBeUndefined();
       expect(skillRegistry.get(t2.skill)).toBeDefined();
 
       await sbx.dispose();
@@ -1351,6 +1361,27 @@ describe("KubernetesSandbox artifact upload", () => {
     expect(creds.stringData.LASTLIGHT_ARTIFACT_TOKEN).toBeUndefined();
   });
 
+  it("a command pod after an agent turn gets no artifact token, and the turn's token no longer resolves", async () => {
+    const { apis, secretsCreated } = fakeApis();
+    const artifactStore = createArtifactStore(new LocalArtifactBackend(() => "/tmp/artifact-test"));
+    const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { namespace: "ns-artifacts-after", artifactStore }));
+    await sbx.provision();
+    await sbx.runAgent(
+      "t1",
+      "hello",
+      { model: "anthropic/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace" } as any,
+      () => {},
+    );
+    const agentToken = secretsCreated.filter((x: any) => x.metadata.name.endsWith("-creds")).at(-1).stringData
+      .LASTLIGHT_ARTIFACT_TOKEN;
+    expect(agentToken).toBeTruthy();
+    await sbx.runCommand("t1", "true", { cwd: "/w", timeoutSeconds: 30 } as any);
+    const cmdCreds = secretsCreated.filter((x: any) => x.metadata.name.endsWith("-creds")).at(-1);
+    expect(cmdCreds.stringData.LASTLIGHT_ARTIFACT_TOKEN).toBeUndefined();
+    expect(artifactStore.resolve(agentToken)).toBeUndefined();
+    await sbx.dispose();
+  });
+
   it(
     "defaults to the module artifactStore singleton when none is injected — " +
       "the same instance the /internal/sandbox-artifacts route resolves against",
@@ -1362,6 +1393,13 @@ describe("KubernetesSandbox artifact upload", () => {
       // throwaway per-instance store.
       const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { namespace: "ns-artifacts-default" }));
       await sbx.provision();
+      let resolvedWhilePodRan: string | undefined;
+      const createPod = apis.core.createNamespacedPod;
+      apis.core.createNamespacedPod = vi.fn(async (arg: any) => {
+        const c = secretsCreated.find((x: any) => x.metadata.name.endsWith("-creds"));
+        resolvedWhilePodRan = sharedArtifactStore.resolve(c.stringData.LASTLIGHT_ARTIFACT_TOKEN);
+        return createPod(arg);
+      });
 
       await sbx.runAgent(
         "t1",
@@ -1378,7 +1416,8 @@ describe("KubernetesSandbox artifact upload", () => {
       // this resolves to `undefined` and the test fails. `register` keys on
       // `this.opts.taskId` (the constructor's `factoryOpts.taskId`, "t1"),
       // not the `taskId` arg passed to `runAgent`.
-      expect(sharedArtifactStore.resolve(token)).toBe("t1");
+      expect(resolvedWhilePodRan).toBe("t1");
+      expect(sharedArtifactStore.resolve(token)).toBeUndefined();
 
       await sbx.dispose();
       expect(sharedArtifactStore.resolve(token)).toBeUndefined();

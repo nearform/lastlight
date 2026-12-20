@@ -51,17 +51,21 @@ export class ArtifactTooLarge extends Error {
 }
 
 /**
- * An upload refused because the token already has one unpacking, or the
- * harness already has {@link DEFAULT_MAX_CONCURRENT_UNPACKS} in flight. Each
- * unpack can hold its decompressed cap twice in scratch space before the
- * token is charged, so parallel uploads are refused rather than queued.
+ * An upload refused because the token, or the run it belongs to, already has
+ * one unpacking, or the harness already has {@link DEFAULT_MAX_CONCURRENT_UNPACKS}
+ * in flight. Each unpack can hold its decompressed cap twice in scratch space
+ * before the token is charged, so parallel uploads are refused rather than
+ * queued. The per-run share keeps one run (every token it was minted) from
+ * holding every harness slot.
  */
 export class ArtifactBusy extends Error {
-  constructor(scope: "token" | "harness") {
+  constructor(scope: "token" | "run" | "harness") {
     super(
       scope === "token"
         ? "an artifact upload for this token is already in progress"
-        : "too many artifact uploads in progress; retry later",
+        : scope === "run"
+          ? "an artifact upload for this run is already in progress"
+          : "too many artifact uploads in progress; retry later",
     );
     this.name = "ArtifactBusy";
   }
@@ -360,6 +364,9 @@ export function createArtifactStore(
 ): ArtifactStore {
   const maxInFlight = opts?.maxConcurrentUnpacks ?? DEFAULT_MAX_CONCURRENT_UNPACKS;
   const inFlight = new Set<string>();
+  // runKeys with an unpack in flight. One sandbox runs one pod at a time, so a
+  // run never has two legitimate uploads at once.
+  const inFlightRuns = new Set<string>();
   const maxBundleBytes = opts?.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES;
   const maxDecompressedBytes = opts?.maxDecompressedBytes ?? DEFAULT_MAX_DECOMPRESSED_BYTES;
   const maxRunBytes =
@@ -386,14 +393,17 @@ export function createArtifactStore(
       if (!runKey) throw new Error(`unknown artifact token`);
       // Checked and taken in one synchronous step, before the first await.
       if (inFlight.has(token)) throw new ArtifactBusy("token");
+      if (inFlightRuns.has(runKey)) throw new ArtifactBusy("run");
       if (inFlight.size >= maxInFlight) throw new ArtifactBusy("harness");
       inFlight.add(token);
+      inFlightRuns.add(runKey);
       try {
         await unpackBundle(backend, runKey, body, maxBundleBytes, maxDecompressedBytes, (bytes, files) =>
           registry.charge(token, bytes, files, maxRunBytes, maxRunEntries),
         );
       } finally {
         inFlight.delete(token);
+        inFlightRuns.delete(runKey);
       }
     },
     async gc(runKey) {

@@ -164,10 +164,11 @@ export class KubernetesSandbox implements Sandbox {
    *  any — `runPod` carries it into the creds Secret + skills-init; `dispose`
    *  evicts it from the registry. */
   private skillToken?: string;
-  /** Artifact-upload token minted by the last `runAgent()` call, if any —
-   *  `runPod` carries it into the creds Secret; the in-pod script reads it back
-   *  via env to authenticate the `.lastlight/` upload; `dispose` evicts it from
-   *  the store. Never minted for `runCommand` (nothing to upload). */
+  /** Artifact-upload token of the `runAgent()` turn in progress, if any —
+   *  `runPod` carries it into that turn's creds Secret only; the in-pod script
+   *  reads it back via env to authenticate the `.lastlight/` upload. Evicted as
+   *  soon as the turn's pod has ended (and by `dispose`). Never minted for, or
+   *  handed to, a `runCommand` pod (nothing to upload). */
   private artifactToken?: string;
 
   constructor(
@@ -282,10 +283,10 @@ export class KubernetesSandbox implements Sandbox {
     // `RunSecrets`), piped to stdin by the generated script — never as a CLI
     // arg (`ps`-visible) or inline env. The run's agent context rides the
     // same file's first line (the stdin frame), never a workspace file.
-    // One token per turn. The previous turn's pod could read its token from
-    // its env, so evict it before minting this one rather than leaving it to
-    // the registry's TTL.
-    if (this.artifactToken) this.artifactStore.evict(this.artifactToken);
+    // One token per turn, alive only while this turn's pod runs: the pod reads
+    // it from its env, so it is evicted the moment the pod has ended (below)
+    // rather than left to the registry's TTL or the next turn.
+    this.evictArtifactToken();
     this.artifactToken = this.artifactStore.register(this.opts.taskId);
     const frame = { secrets: opts.piSecrets, agentContext: opts.agentContext };
 
@@ -316,33 +317,45 @@ export class KubernetesSandbox implements Sandbox {
     // `dispose`; `runAgent` has no further use for them (the orchestrator
     // reconstructs the result from the streamed events), so the return is
     // ignored here — unlike `runCommand`, which threads them into its poll.
-    await this.abortable(opts.signal, "kubernetes agent", () => this.runPod({
-      signal: opts.signal,
-      taskId,
-      command: [
-        "sh",
-        "-c",
-        script,
-        "sh",
-        opts.model,
-        this.harnessEndpoint,
-        opts.profile ?? "",
-        opts.thinking ?? "",
-        opts.webSearchProvider ?? "",
-      ],
-      // The turn's credential joins this pod's creds Secret — one pod per turn,
-      // so it reaches this agent run and nothing else.
-      env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },
-      cwd: opts.agentCwd,
-      onLine: parseLine(onEvent),
-      // The pi secrets (and the agent context) ride the prompt Secret as its
-      // first line (the stdin frame), never the creds Secret: that one is
-      // `envFrom`'d into every container's env (init containers included), the
-      // prompt file only into the agent container.
-      promptText: agentStdin(prompt, frame),
-      timeoutSeconds: opts.timeoutSeconds,
-    }));
+    try {
+      await this.abortable(opts.signal, "kubernetes agent", () => this.runPod({
+        signal: opts.signal,
+        taskId,
+        command: [
+          "sh",
+          "-c",
+          script,
+          "sh",
+          opts.model,
+          this.harnessEndpoint,
+          opts.profile ?? "",
+          opts.thinking ?? "",
+          opts.webSearchProvider ?? "",
+        ],
+        // The turn's credential joins this pod's creds Secret — one pod per turn,
+        // so it reaches this agent run and nothing else.
+        env: { ...this.opts.env, ...opts.sandboxEnv, ...(opts.credentialEnv ?? {}) },
+        cwd: opts.agentCwd,
+        onLine: parseLine(onEvent),
+        // The pi secrets (and the agent context) ride the prompt Secret as its
+        // first line (the stdin frame), never the creds Secret: that one is
+        // `envFrom`'d into every container's env (init containers included), the
+        // prompt file only into the agent container.
+        promptText: agentStdin(prompt, frame),
+        artifactToken: this.artifactToken,
+        timeoutSeconds: opts.timeoutSeconds,
+      }));
+    } finally {
+      // The log stream ends when the pod's container exits, after its exit
+      // hook's upload has returned; nothing uses the token past that.
+      this.evictArtifactToken();
+    }
     return undefined; // orchestrator reconstructs the result from the streamed events
+  }
+
+  private evictArtifactToken(): void {
+    if (this.artifactToken) this.artifactStore.evict(this.artifactToken);
+    this.artifactToken = undefined;
   }
 
   /** Guard the free-form `runAgent` options against their closed sets so an
@@ -440,10 +453,13 @@ export class KubernetesSandbox implements Sandbox {
     /** Prompt text for a `runAgent` call — creates a prompt Secret mounted
      *  into the pod. Omitted for `runCommand` (no prompt to deliver). */
     promptText?: string;
+    /** The turn's artifact-upload token — `runAgent` pods only; a command pod
+     *  gets none. */
+    artifactToken?: string;
     /** Deletes the pod when it aborts: the pod IS the turn (`sandbox/abort.ts`). */
     signal?: AbortSignal;
   }): Promise<RunHandles> {
-    const { taskId, command, env, cwd, onLine, timeoutSeconds, promptText, signal } = input;
+    const { taskId, command, env, cwd, onLine, timeoutSeconds, promptText, artifactToken, signal } = input;
     // `Rfc1123Label`, not a raw string: threading the type through is what makes
     // "a Secret name is only ever derived from a pod name" a compile-time fact
     // (F6) — `RunSecrets` takes this label directly, so a raw string can't reach
@@ -462,7 +478,7 @@ export class KubernetesSandbox implements Sandbox {
       podLabel,
       env,
       skillToken: this.skillToken,
-      artifactToken: this.artifactToken,
+      artifactToken,
       promptText,
     });
     // Handle set the moment the Secrets exist and the pod name is fixed — so
@@ -646,10 +662,7 @@ export class KubernetesSandbox implements Sandbox {
       this.skillRegistry.evict(this.skillToken);
       this.skillToken = undefined;
     }
-    if (this.artifactToken) {
-      this.artifactStore.evict(this.artifactToken);
-      this.artifactToken = undefined;
-    }
+    this.evictArtifactToken();
   }
 }
 

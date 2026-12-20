@@ -343,4 +343,26 @@ describe("artifact store — concurrent uploads", () => {
     await first.catch(() => undefined);
     rmSync(root, { recursive: true, force: true });
   });
+  it("lets one run hold only one harness slot, whatever tokens it was minted", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ll-artifacts-busy-"));
+    const store = createArtifactStore(new LocalArtifactBackend(() => root), { maxConcurrentUnpacks: 4 });
+    // Two turns of one run (the earlier token not yet evicted) and one other run.
+    const turn1 = store.register("run-a");
+    const turn2 = store.register("run-a");
+    const other = store.register("run-b");
+    const body = openBody();
+    const first = store.unpack(turn1, body);
+    await expect(store.unpack(turn2, Readable.from([Buffer.alloc(0)]))).rejects.toBeInstanceOf(ArtifactBusy);
+    // Another run still gets a slot.
+    await expect(store.unpack(other, Readable.from([gzipSync(Buffer.from("x"))]))).rejects.not.toBeInstanceOf(
+      ArtifactBusy,
+    );
+    body.push(null);
+    await first.catch(() => undefined);
+    // Once the run's upload settles, the run takes uploads again.
+    await expect(store.unpack(turn2, Readable.from([gzipSync(Buffer.from("x"))]))).rejects.not.toBeInstanceOf(
+      ArtifactBusy,
+    );
+    rmSync(root, { recursive: true, force: true });
+  });
 });

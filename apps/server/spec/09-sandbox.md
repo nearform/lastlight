@@ -662,9 +662,11 @@ harness's own Hono app.
   `LASTLIGHT_ARTIFACT_MAX_TOKEN_BYTES` / `LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES`).
   A breach is `ArtifactTooLarge` (HTTP 413) and nothing of that upload is
   stored. Each unpack can hold up to twice the decompressed cap in harness
-  scratch space before the token is charged, so a token has at most one upload
-  unpacking and the harness at most four (`maxConcurrentUnpacks`); another is
-  refused with `ArtifactBusy` (HTTP 429) rather than queued.
+  scratch space before the token is charged, so a token, and the run it was
+  minted for (every token of one `taskId`), has at most one upload unpacking
+  and the harness at most four (`maxConcurrentUnpacks`); another is refused
+  with `ArtifactBusy` (HTTP 429) rather than queued. The per-run share keeps
+  one run from holding every harness slot.
 
 **Host-side artifact reclaim.** Because those bytes are host-local, three paths
 reclaim them: the admin cancel route calls `artifactStore.gc(taskId)`
@@ -680,7 +682,9 @@ backend-agnostic — with no k8s runs in flight, nothing is ever registered, so
 every request is rejected. Each turn's token replaces the last one: a new
 skill bundle evicts the previous bundle's token and a new `runAgent` evicts the
 previous turn's artifact token before minting its own, so an earlier turn's pod
-never holds a token that still resolves. `dispose()` evicts whichever tokens
+never holds a token that still resolves. The artifact token is also evicted the
+moment its turn's pod has ended, and only an agent pod's creds Secret carries
+one: a `runCommand` pod gets no `LASTLIGHT_ARTIFACT_TOKEN`. `dispose()` evicts whichever tokens
 remain (skill, artifact) from their registries regardless of success/failure. The `toEndpoints` egress rule (see Egress above) is what
 makes all three channels reachable from inside either egress policy.
 
