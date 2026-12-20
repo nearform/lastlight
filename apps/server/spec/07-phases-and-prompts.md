@@ -405,7 +405,7 @@ for the gondolin (in-repo) path.
 PR-body links use `{{artifactUrl}}`, which resolves to the dashboard's
 Artifacts view rather than a GitHub blob URL. The browser-QA prompts instead use
 `{{artifactBaseUrl}}` — the unauthenticated, image-only public base
-(`<publicUrl>/admin/api/public/artifacts/<owner>/<repo>/<issueKey>` — that route streams only the requested bytes of a media file of at most 64 MiB, at most 16 responses at once, else `503`; empty when
+(`<publicUrl>/admin/api/public/artifacts/<owner>/<repo>/<issueKey>` — that route streams only the requested bytes of a media file of at most 64 MiB, at most 256 responses at once (else `503`), each for at most 60 s; empty when
 no `PUBLIC_URL`) — to embed each screenshot inline (`![cap]({{artifactBaseUrl}}/<name>.png)`)
 so it renders directly in the GitHub comment. The agent writes these URLs
 unsigned; the harness signs every one under the run's own base as it posts the

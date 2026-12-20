@@ -439,7 +439,8 @@ export interface AdminConfig {
   /**
    * Most public media responses streaming at once (the unauthenticated
    * `/admin/api/public/artifacts/...` route); more are answered 503. Default
-   * `PUBLIC_ARTIFACT_MAX_CONCURRENT`.
+   * `PUBLIC_ARTIFACT_MAX_CONCURRENT` (256); each stream is destroyed after
+   * `PUBLIC_ARTIFACT_STREAM_DEADLINE_MS` (60 s).
    */
   publicArtifactMaxConcurrent?: number;
   /**

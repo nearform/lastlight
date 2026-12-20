@@ -34,8 +34,15 @@ export const ADMIN_SECURITY_HEADERS: Readonly<Record<string, string>> = {
  * video). A larger one is answered 404 from its size, never read.
  */
 export const PUBLIC_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024;
-/** Public media responses streaming at once; more are answered 503. */
-export const PUBLIC_ARTIFACT_MAX_CONCURRENT = 16;
+/**
+ * Public media responses streaming at once; more are answered 503. Each holds
+ * one open file and streams from it (nothing is buffered whole), so this only
+ * bounds file handles: it is set well above what a handful of slow readers can
+ * occupy, and {@link PUBLIC_ARTIFACT_STREAM_DEADLINE_MS} frees a stalled one.
+ */
+export const PUBLIC_ARTIFACT_MAX_CONCURRENT = 256;
+/** Longest one public media response may stream before it is destroyed and its slot freed. */
+export const PUBLIC_ARTIFACT_STREAM_DEADLINE_MS = 60_000;
 
 export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
   const sessionLog = new SessionLog(config.sessionsDir);
@@ -85,7 +92,8 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
     isManaged: isManagedRepo,
     recordedRepoId: (owner, repo) => publicArtifactStore?.repoIdOf(owner, repo),
   });
-  // Each public read holds a file open while its body streams: only so many at once.
+  // Each public read holds a file open while its body streams: only so many at
+  // once (a file-handle bound, not a throughput one), each for at most a minute.
   const publicReads = new InflightLimit(config.publicArtifactMaxConcurrent ?? PUBLIC_ARTIFACT_MAX_CONCURRENT);
   app.get("/admin/api/public/artifacts/:owner/:repo/:key/:doc", async (c) => {
     const { owner, repo, key, doc } = c.req.param();
@@ -113,6 +121,7 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
       }
       return fileRangeResponse(c.req.header("range"), file, mime, "public, max-age=300", doc, release, {
         headOnly: c.req.raw.method === "HEAD",
+        maxStreamMs: PUBLIC_ARTIFACT_STREAM_DEADLINE_MS,
       });
     } catch (err: unknown) {
       release();

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { createAdminRoutes, safeArtifactFilename, type AdminConfig } from "#src/admin/routes.js";
-import { mountAdmin, ADMIN_SECURITY_HEADERS, PUBLIC_ARTIFACT_MAX_BYTES } from "#src/admin/index.js";
+import { mountAdmin, ADMIN_SECURITY_HEADERS, PUBLIC_ARTIFACT_MAX_BYTES, PUBLIC_ARTIFACT_STREAM_DEADLINE_MS } from "#src/admin/index.js";
 import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { JiraHealth } from "#src/engine/jira/health.js";
 import { BuildAssetStore } from "#src/state/build-assets.js";
@@ -1965,6 +1965,48 @@ describe("public artifact image route (mountAdmin carve-out)", () => {
     const last = await get(app, signed("home.png"));
     expect(last.status).toBe(200);
     await last.text();
+  });
+
+  it("keeps serving while dozens of readers hold their responses open (the slot limit only guards file handles)", async () => {
+    const app = mount(dir);
+    const held = await Promise.all(Array.from({ length: 64 }, () => get(app, signed("home.png"))));
+    expect(held.every((r) => r.status === 200)).toBe(true);
+    const next = await get(app, signed("home.png"));
+    expect([next.status, await next.text()]).toEqual([200, "PNG-BYTES"]);
+    await Promise.all(held.map((r) => r.text()));
+  });
+
+  it("destroys a public stream nobody reads after a minute, freeing its slot", async () => {
+    // A file far larger than any stream buffer, so it cannot finish unread.
+    const ref = { owner: "acme", repo: "widget", issueKey: "issue-1" };
+    new BuildAssetStore(dir).write(ref, "long.mp4", "x".repeat(8 * 1024 * 1024));
+    const app = new Hono();
+    mountAdmin(app, mockDb, makeConfig({ adminPassword: "secret", buildAssetsDir: dir, publicArtifactMaxConcurrent: 1 }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stalled = await get(app, signed("long.mp4"));
+      expect(stalled.status).toBe(200);
+      vi.advanceTimersByTime(PUBLIC_ARTIFACT_STREAM_DEADLINE_MS - 1);
+      expect((await get(app, signed("home.png"))).status).toBe(503);
+      vi.advanceTimersByTime(1);
+      // The destroyed stream ends (or errors) once what it buffered is drained.
+      const reader = stalled.body!.getReader();
+      let bytes = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+        }
+      } catch {
+        // destroyed mid-stream
+      }
+      expect(bytes).toBeLessThan(8 * 1024 * 1024);
+      const next = await get(app, signed("home.png"));
+      expect([next.status, await next.text()]).toEqual([200, "PNG-BYTES"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("carries the artifact security headers on 200, 206 and 416", async () => {

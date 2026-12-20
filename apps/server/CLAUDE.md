@@ -1512,7 +1512,8 @@ Runtime:
   (`src/admin/artifact-visibility.ts`, fail closed). The public route streams
   only the requested byte range from a file opened through agent-fs, refuses
   (404) a file over `PUBLIC_ARTIFACT_MAX_BYTES` (64 MiB) and serves at most
-  `PUBLIC_ARTIFACT_MAX_CONCURRENT` (16) responses at once (503 past it).
+  `PUBLIC_ARTIFACT_MAX_CONCURRENT` (256, a file-handle bound) responses at
+  once (503 past it), each destroyed after 60 s.
   Equivalent config: `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root
   (default `$STATE_DIR/build-assets`; layout
