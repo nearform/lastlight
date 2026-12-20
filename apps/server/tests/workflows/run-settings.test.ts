@@ -5,6 +5,7 @@
  * And a run's repo-won fix / dependencies / review leaves are re-clamped
  * against the operator's current blocks on every execution.
  */
+import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defaultDependenciesConfig,
@@ -24,6 +25,7 @@ import {
   type RunSettings,
 } from "#src/workflows/run-settings.js";
 import { clampRepoPolicyLeaves, restoreRepoRunConfig, type RepoConfigRunRecord } from "#src/workflows/repo-run-config.js";
+import { defaultRepoConfigPolicy, type RepoConfigPolicy } from "lastlight-shared/repo-config-schema";
 import { createAdmissionController } from "#src/workflows/admission.js";
 import { makeTestDb } from "../helpers/state-db.js";
 
@@ -201,6 +203,83 @@ describe("restore re-clamps the repo's leaves against the operator's current blo
       dependencies: {},
       review: {},
     });
+  });
+});
+
+describe("restore re-checks the repo's leaves against the operator's CURRENT repoConfig policy", () => {
+  const record: RepoConfigRunRecord = {
+    repo: REPO,
+    defaultBranch: "main",
+    treeSha: "abc",
+    fetchedAt: "",
+    assets: ["workflows/prompts/triage.md"],
+    warnings: [],
+    applied: {
+      models: { architect: "anthropic/claude-pricey", default: "openai/gpt-cheap" },
+      variants: { architect: "high" },
+      approval: { post_architect: false },
+      autonomyGates: { post_pr: false },
+      disabled: { workflows: ["pr-review"] },
+      fix: { maxAttempts: 2 },
+      notifications: { "slack.channel": "#repo" },
+      sandbox: "heavy",
+    },
+  };
+  const operator = {
+    models: { default: "op/model", architect: "op/model" },
+    variants: {},
+    approval: { post_architect: true },
+    fix: { ...defaultFixConfig(), maxAttempts: 5 },
+    resolveLayer: async () => ({ repo: REPO, defaultBranch: "main", treeSha: "abc", fetchedAt: "", root: tmpdir(), assets: [], warnings: [] }),
+  };
+  const withPolicy = (policy: Partial<RepoConfigPolicy>) =>
+    setRuntimeConfig({ repoConfig: { ...defaultRepoConfigPolicy(), ...policy } } as unknown as LastLightConfig);
+  afterEach(() => resetRuntimeConfigForTests());
+
+  it("keeps every leaf, and the asset tree, while the policy still allows them", async () => {
+    withPolicy({});
+    const { repoConfig } = await restoreRepoRunConfig(record, operator);
+    expect(repoConfig.models.architect).toBe("anthropic/claude-pricey");
+    expect(repoConfig.variants.architect).toBe("high");
+    expect(repoConfig.approval.post_architect).toBe(false);
+    expect(repoConfig.autonomyGates).toEqual({ post_pr: false });
+    expect(repoConfig.disabled.workflows).toEqual(["pr-review"]);
+    expect(repoConfig.fix.maxAttempts).toBe(2);
+    expect(repoConfig.notifications.slack.channel).toBe("#repo");
+    expect(repoConfig.sandbox).toBe("heavy");
+    expect(repoConfig.assetRoot).toBe(tmpdir());
+  });
+
+  it("drops every applied leaf and the asset tree once repoConfig is disabled", async () => {
+    withPolicy({ enabled: false });
+    const { repoConfig } = await restoreRepoRunConfig(record, operator);
+    expect(repoConfig.models.architect).toBe("op/model");
+    expect(repoConfig.variants.architect).toBeUndefined();
+    expect(repoConfig.approval.post_architect).toBe(true);
+    expect(repoConfig.autonomyGates).toEqual({});
+    expect(repoConfig.disabled.workflows).toEqual([]);
+    expect(repoConfig.fix.maxAttempts).toBe(5);
+    expect(repoConfig.notifications.slack.channel).toBeNull();
+    expect(repoConfig.sandbox).toBeUndefined();
+    expect(repoConfig.assetRoot).toBeUndefined();
+  });
+
+  it("drops the leaves a narrowed allowKeys / allowedModels no longer admit, and the tree when allowAssets is off", async () => {
+    withPolicy({ allowKeys: ["models", "fix"], allowedModels: ["openai/gpt-cheap"], allowAssets: false });
+    const { repoConfig } = await restoreRepoRunConfig(record, operator);
+    // allowedModels: the pricey model is out, the cheap one still in.
+    expect(repoConfig.models.architect).toBe("op/model");
+    expect(repoConfig.models.default).toBe("openai/gpt-cheap");
+    // Keys no longer allowed follow the operator.
+    expect(repoConfig.variants.architect).toBeUndefined();
+    expect(repoConfig.approval.post_architect).toBe(true);
+    expect(repoConfig.autonomyGates).toEqual({});
+    expect(repoConfig.disabled.workflows).toEqual([]);
+    expect(repoConfig.notifications.slack.channel).toBeNull();
+    expect(repoConfig.sandbox).toBeUndefined();
+    // Still allowed and within the ceiling.
+    expect(repoConfig.fix.maxAttempts).toBe(2);
+    expect(repoConfig.assetRoot).toBeUndefined();
   });
 });
 

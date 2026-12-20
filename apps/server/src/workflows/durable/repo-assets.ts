@@ -37,7 +37,7 @@ import type { StateDb } from "../../state/db.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 import { createAssetResolver, getAssetLayers, getDisabledAssets, makeLayer } from "../loader.js";
-import { restoreRepoRunConfig, type RepoConfigRunRecord } from "../repo-run-config.js";
+import { appliedUnderCurrentPolicy, restoreRepoRunConfig, type RepoConfigRunRecord } from "../repo-run-config.js";
 
 export const AGENT_CONTEXT_SNAPSHOT = "agent-context.md";
 
@@ -83,16 +83,20 @@ export function recordFromContext(context: unknown): RepoConfigRunRecord | undef
 /**
  * The executor inputs a recorded layer carries for the sandbox. The services
  * and their bounds are stored whole on the record (`repoConfigRunRecord`), so
- * this is a read, never a re-resolve: a run keeps what it was dispatched with.
+ * this is a read, never a re-resolve: a run keeps what it was dispatched with,
+ * unless the operator has since disabled repo config or dropped `services`
+ * from `allowKeys`.
  */
 export function repoExecutorConfigFromRecord(
   record: RepoConfigRunRecord,
 ): Pick<ExecutorConfig, "services" | "serviceBounds"> | undefined {
-  const services = record.applied?.services;
+  // Only while the operator's policy still lets a repo declare services.
+  const applied = appliedUnderCurrentPolicy(record.applied ?? {});
+  const services = applied.services;
   if (!services || Object.keys(services).length === 0) return undefined;
   return {
     services,
-    serviceBounds: record.applied.serviceBounds ?? { allowedImages: null, maxServices: 0 },
+    serviceBounds: applied.serviceBounds ?? { allowedImages: null, maxServices: 0 },
   };
 }
 
@@ -122,7 +126,10 @@ async function assetsForRecord(deps: RunAssetsDeps, record: RepoConfigRunRecord,
   const snapshots = deps.blobs ? new RunBlobs(deps.blobs, deps.runId) : undefined;
   const snapshot = await readSnapshot(snapshots, log, deps.runId);
 
-  const { repoConfig, warning } = await restoreRepoRunConfig(record, { resolveLayer: deps.resolveLayer });
+  const { repoConfig, warning, assetsRevoked } = await restoreRepoRunConfig(record, { resolveLayer: deps.resolveLayer });
+  // The operator no longer lets the repo ship assets: the agent context
+  // composed from them earlier is the repo's too, so it is not reused.
+  if (assetsRevoked) return fallback;
   if (warning) await recordScratch(deps, { restoreWarnings: [warning] }, log);
   const root = repoConfig.assetRoot;
   if (!root) return snapshot === undefined ? fallback : { ...fallback, agentContext: snapshot };
