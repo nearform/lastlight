@@ -488,6 +488,13 @@ export interface LastLightConfig {
    * reopened, a reporter's re-triage comment). 0 turns a limit off.
    */
   triageLimits: AnswerLimitsConfig;
+  /**
+   * The same caps on `pr-review` runs of FORK pull requests (anyone who can
+   * fork a public repo can open one and push to it): runs per PR author per
+   * repo, and per repo, in the last hour. Same-repo PRs and explicit requests
+   * are not counted. 0 turns a limit off.
+   */
+  reviewLimits: AnswerLimitsConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   /**
    * Sandbox-workspace reaping (issue #106). The harness owns cleanup of the
@@ -1281,6 +1288,13 @@ export function getTriageLimits(): AnswerLimitsConfig {
   return currentConfig?.triageLimits ?? DEFAULT_TRIAGE_LIMITS;
 }
 
+export const DEFAULT_REVIEW_LIMITS: AnswerLimitsConfig = { perAuthorPerHour: 10, perRepoPerHour: 60 };
+
+/** `reviewLimits` (see {@link LastLightConfig.reviewLimits}). */
+export function getReviewLimits(): AnswerLimitsConfig {
+  return currentConfig?.reviewLimits ?? DEFAULT_REVIEW_LIMITS;
+}
+
 export function getDependencyBotLogins(): readonly string[] {
   return currentConfig?.dependencies?.botLogins ?? DEFAULT_DEPENDENCY_BOT_LOGINS;
 }
@@ -1796,6 +1810,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     dependencies: fileCfg.dependencies,
     answerLimits: fileCfg.answerLimits,
     triageLimits: fileCfg.triageLimits,
+    reviewLimits: fileCfg.reviewLimits,
     concurrency: fileCfg.concurrency,
     cleanup: fileCfg.cleanup,
     feedback: fileCfg.feedback,
@@ -1853,6 +1868,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   dependencies: DependenciesConfig;
   answerLimits: AnswerLimitsConfig;
   triageLimits: AnswerLimitsConfig;
+  reviewLimits: AnswerLimitsConfig;
   otel: OtelConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   cleanup: { sandbox: SandboxCleanupConfig };
@@ -2209,6 +2225,11 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     perAuthorPerHour: nonNegativeNumber(triageLimitsRaw.perAuthorPerHour) ?? DEFAULT_TRIAGE_LIMITS.perAuthorPerHour,
     perRepoPerHour: nonNegativeNumber(triageLimitsRaw.perRepoPerHour) ?? DEFAULT_TRIAGE_LIMITS.perRepoPerHour,
   };
+  const reviewLimitsRaw = isPlainObject(raw.reviewLimits) ? raw.reviewLimits : {};
+  const reviewLimits: AnswerLimitsConfig = {
+    perAuthorPerHour: nonNegativeNumber(reviewLimitsRaw.perAuthorPerHour) ?? DEFAULT_REVIEW_LIMITS.perAuthorPerHour,
+    perRepoPerHour: nonNegativeNumber(reviewLimitsRaw.perRepoPerHour) ?? DEFAULT_REVIEW_LIMITS.perRepoPerHour,
+  };
 
   const maxWorkflows =
     typeof concurrencyRaw.maxWorkflows === "number" && concurrencyRaw.maxWorkflows > 0
@@ -2441,6 +2462,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     dependencies,
     answerLimits,
     triageLimits,
+    reviewLimits,
     otel: normalizeOtelFileConfig(otelRaw),
     concurrency: { maxWorkflows, maxQueueWaitMs },
     cleanup: { sandbox: sandboxCleanup },

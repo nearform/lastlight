@@ -377,6 +377,17 @@ triageLimits:
   perAuthorPerHour: 5
   perRepoPerHour: 30
 
+# The same caps on `pr-review` runs of FORK pull requests: anyone who can fork a
+# public repo can open PRs and push to them, and each new head is a review. Counted
+# per PR author per repo and per repo, after the dispatch gate (a head already
+# reviewed costs nothing), on every route (events, check settles, the sweep).
+# Same-repo PRs and explicit requests (`@bot review`, `/api/run`) are not counted.
+# An engaged limit is logged, never commented; the sweep offers the PR again
+# later. 0 = no limit.
+reviewLimits:
+  perAuthorPerHour: 10
+  perRepoPerHour: 60
+
 concurrency:
   maxWorkflows: 4          # env override: MAX_CONCURRENT_WORKFLOWS
   maxQueueWaitMs: 3600000  # 1 hr; env override: MAX_QUEUE_WAIT_MS

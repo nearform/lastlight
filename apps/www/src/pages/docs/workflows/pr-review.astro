@@ -108,6 +108,15 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<a href="/docs/pr-state">the PR state model</a>.
 	</p>
 
+	<p>
+		Reviews of <strong>fork</strong> pull requests are rate-limited:
+		<code>reviewLimits</code> (default 10 per PR author per repo and 60 per
+		repo an hour) counts every review run of a fork PR that the checks above
+		let through, on every route. Pull requests from a branch of the repo
+		itself and explicit requests are not counted. A limited review is logged,
+		not commented, and the sweep offers the PR again later.
+	</p>
+
 	<h2>How much review a re-review is owed</h2>
 
 	<p>

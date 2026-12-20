@@ -1,6 +1,6 @@
 /**
  * Per-author and per-repo caps on runs anyone can start (an issue opened,
- * reopened or commented on), counted over the last hour.
+ * reopened or commented on; a review of a fork PR), counted over the last hour.
  *
  * The count and the decision are one step: the guard returns `run: true`
  * long before dispatch writes the run's row, so counting rows alone lets a
@@ -51,6 +51,12 @@ export class RunRateLimiter {
     limits: RunLimits,
     label: string,
     onCountError?: (err: unknown) => void,
+    /**
+     * False when `author` is not the run row's `triggered_by` (a fork PR's
+     * author, whose review may be started by a check suite or the sweep): the
+     * author limit then counts this process's reservations only.
+     */
+    authorIsTriggeredBy = true,
   ): Promise<string | undefined> {
     const now = this.now();
     const since = new Date(now - HOUR_MS).toISOString();
@@ -69,7 +75,7 @@ export class RunRateLimiter {
     // Every read first; then check and reserve with no await in between.
     const counts = await Promise.all(
       keys.map(async (k) => {
-        if (!db) return { before: 0, after: 0 };
+        if (!db || (k.author !== undefined && !authorIsTriggeredBy)) return { before: 0, after: 0 };
         try {
           const [all, after] = await Promise.all([
             db.runs.countRunsForRepoSince(workflowName, repo, since, k.author),
