@@ -42,17 +42,19 @@ The body is assembled from eight blocks, in this exact order, separated by blank
 
 ### Block 1 — header comments
 
-Three HTML comments, each on its own line, in this exact order:
+Four HTML comments, each on its own line, in this exact order:
 
 ```
 <!-- lastlight-security-scan-version: 1 -->
 <!-- lastlight-security-scan-date: YYYY-MM-DD -->
 <!-- lastlight-security-scan-ts: YYYY-MM-DDTHH:MM:SSZ -->
+<!-- lastlight-security-scan-sha: <full 40-hex commit SHA> -->
 ```
 
 - `version` is a format version. Bump if the structure changes incompatibly — `security-feedback` will check this and refuse to parse unknown versions.
 - `date` matches the title.
 - `ts` is an ISO-8601 UTC timestamp with second precision (no milliseconds).
+- `sha` is the full commit SHA this scan covered up to (the `head` that `scripts/changeset.sh` wrote). The next scan starts from it.
 
 ### Block 2 — intro paragraph
 
@@ -235,6 +237,7 @@ A scan with 1 critical + 1 high finding renders like:
 <!-- lastlight-security-scan-version: 1 -->
 <!-- lastlight-security-scan-date: 2026-04-21 -->
 <!-- lastlight-security-scan-ts: 2026-04-21T10:00:00Z -->
+<!-- lastlight-security-scan-sha: f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0 -->
 
 Reviewing 3 commits since 2026-04-14 (a1b2c3d..f9e8d7c). Findings here focus on SDLC and workflow changes — Dependabot, GitHub Code Scanning, and Renovate handle the rest. Tick the box once the underlying issue is resolved or recorded in `SECURITY.md`.
 

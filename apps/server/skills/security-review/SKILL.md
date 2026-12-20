@@ -1,7 +1,7 @@
 ---
 name: security-review
 description: Diff-scoped security review of SDLC concerns GitHub's scanners miss — workflow/CI hardening, auth changes, secret handling, supply-chain churn. Files one dated summary issue with a task-list of findings. Use on a security cron or when asked to scan a repo.
-version: 2.0.0
+version: 2.1.0
 tags: [github, security, review]
 ---
 
@@ -35,10 +35,12 @@ exactly when composing the issue (§9).
 
 1. Clone the target repo via `github_clone_repo`.
 2. **Prior scan anchor.** Query issues labelled `security-scan` (open OR closed),
-   newest first. Read the latest one's body for the
-   `<!-- lastlight-security-scan-ts: ... -->` comment and use that ISO-8601
-   timestamp as `priorScanTs`. No prior scan issue → `priorScanTs = now - 30 days`
-   (bootstrap floor — keeps the first run finite).
+   newest first. From the latest one's body read the
+   `<!-- lastlight-security-scan-sha: ... -->` comment as `priorScanSha` and
+   the `<!-- lastlight-security-scan-ts: ... -->` timestamp as `priorScanTs`.
+   No prior scan issue → no `priorScanSha`, and `priorScanTs = now - 30 days`
+   (bootstrap floor — keeps the first run finite). An older issue without the
+   sha comment gives only `priorScanTs`.
 3. Read `SECURITY.md` at the repo root (if present): per-tool severity floors
    (default `medium`; skip `low`/`info`), the accepted-risks table, and the
    false-positives table (both keyed by finding fingerprint).
@@ -52,15 +54,31 @@ author email and subject are set by whoever made the commit and nothing verifies
 them, so a commit is never dropped for looking like a bot's. A real bot commit
 that only bumps versions simply leaves nothing behind after step 3.
 
-1. `git log --since="${priorScanTs}" --pretty=format:'%H|%s'`. Every commit in
-   the range is in scope.
-2. Accumulate changed files from every commit
-   (`git diff-tree --no-commit-id --name-only -r ${sha}`) into a deduped
-   `changedFiles` set.
-3. Drop only churn, file by file, judged on the diff over the whole range
-   (`git diff ${baseSha}..HEAD -- <file>`, where `baseSha` is
-   `git rev-list -1 --before="${priorScanTs}" HEAD`; with no such commit, keep
-   the file):
+1. Run this skill's changeset script from the checkout (resolve `<skill-dir>`
+   from the available-skills catalogue, which gives this skill's absolute
+   staged path):
+
+   ```bash
+   bash <skill-dir>/scripts/changeset.sh --out /tmp/changeset \
+     --prior-sha "${priorScanSha}" --since "${priorScanTs}"
+   ```
+
+   Omit `--prior-sha` when there is none. The scan range is chosen by commit
+   **ancestry**, never by commit date (a commit's date is set by whoever made
+   it): the range starts after `priorScanSha` when it is a commit HEAD
+   descends from, else after the newest commit on HEAD's first-parent history
+   older than `priorScanTs`. Use what it writes, and never re-derive the range
+   with `git log --since` or per-commit `diff-tree`:
+   - `/tmp/changeset/base` → `baseSha` (empty: the whole history is in range)
+   - `/tmp/changeset/head` → `scanSha`, recorded in the summary issue's
+     `lastlight-security-scan-sha` comment for the next scan
+   - `/tmp/changeset/commits` → every commit in the range, merges included
+   - `/tmp/changeset/files` → `changedFiles`, every path that differs between
+     `baseSha` and `scanSha` (one diff, so commits brought in by a merge are
+     covered)
+2. Drop only churn, file by file, judged on the diff over the whole range
+   (`git diff ${baseSha}..${scanSha} -- <file>`; with an empty `baseSha`,
+   keep the file):
    - **Manifest** (`package.json`, `pyproject.toml`, `Cargo.toml`, `Gemfile`,
      `go.mod`, `composer.json`): drop it only when **every** changed line is a
      version change of an entry that already existed. Any added or removed
@@ -75,8 +93,10 @@ that only bumps versions simply leaves nothing behind after step 3.
      changing with it. Otherwise keep it, and review it under **Supply-chain
      churn** below. A binary lockfile you cannot read (`bun.lockb`) is kept.
    - Every other path is kept, whatever commit it came from.
-4. Build `commitsReviewed` = every commit in the range that touched a file still
-   in `changedFiles`, as `{ shortSha, subject }` (used in the scope note).
+3. Build `commitsReviewed` = every commit in the range that touched a file still
+   in `changedFiles` (`git log --format='%h|%s' ${baseSha}..${scanSha} -- <files>`,
+   or `${scanSha}` alone with an empty `baseSha`), as `{ shortSha, subject }`
+   (used in the scope note).
 
 **Early exit.** If `changedFiles` is empty after filtering, **stop**: run no
 scanner, create no issue, emit no Slack message. Write the run summary file (§10)
@@ -104,12 +124,13 @@ Three sources, all narrowed to the changeset. Do **not** run `npm audit` or
 drowns the signal).
 
 - **Gitleaks (commit range):**
-  `gitleaks detect --source . --log-opts="--since=${priorScanTs}" --report-format json --report-path /tmp/gitleaks.json`
-  — secrets introduced in the new history.
+  `gitleaks detect --source . --log-opts="${baseSha}..${scanSha}" --report-format json --report-path /tmp/gitleaks.json`
+  (with an empty `baseSha`, `--log-opts="${scanSha}"`) — secrets introduced in
+  the new history, by ancestry, merged branches included.
 - **Semgrep (changed files only):**
   `semgrep --config auto --json $(printf -- '--include=%s ' "${changedFiles[@]}")`
   — only files that changed; far less noise.
-- **Claude SDLC review** — the unique value-add. Read `git diff ${priorScanTs}..HEAD`
+- **Claude SDLC review** — the unique value-add. Read `git diff ${baseSha}..${scanSha}`
   plus the current contents of changed files against the checklist below. Each
   match becomes a finding with `tool: "claude"` and the §4 severity.
 
@@ -203,7 +224,8 @@ Write `{issueDir}/security-summary.md`:
 # Security Scan Summary — {repo}
 
 **Date**: {YYYY-MM-DD}
-**Prior scan anchor**: {priorScanTs} (issue #{priorScanIssueNumber} or "bootstrap floor")
+**Prior scan anchor**: {baseSha or "whole history"} from {priorScanSha or priorScanTs} (issue #{priorScanIssueNumber} or "bootstrap floor")
+**Scanned up to**: {scanSha}
 **Commits reviewed**: {N} (commits whose changes survived the §1.5 churn filter)
 **Changed files**: {nFiles}
 **Summary issue**: #{summaryIssueNumber} (or "none — no findings")
