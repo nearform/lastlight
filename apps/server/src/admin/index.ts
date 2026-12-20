@@ -80,9 +80,12 @@ export function mountAdmin(app: Hono, db: StateDb, config: AdminConfig): void {
     const mime = binaryMimeForArtifact(doc);
     if (!mime) return c.json({ error: `not found: ${doc}` }, 404); // media-only gate
     const sig = c.req.query("sig");
+    // Unsigned: only a GitHub issue/PR key (`issue-N`). A Jira ticket's or a
+    // run-scoped key's media is stored under the repo too, but the repo being
+    // public says nothing about that ticket or run.
     const allowed =
       sig === undefined
-        ? await mayServeUnsigned(owner, repo)
+        ? /^issue-\d+$/.test(key) && (await mayServeUnsigned(owner, repo))
         : verifyArtifactSig(urlKey, { owner, repo, key, doc }, sig);
     if (!allowed) return c.json({ error: "not found" }, 404);
     try {

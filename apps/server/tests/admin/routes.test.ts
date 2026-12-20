@@ -2006,6 +2006,19 @@ describe("public artifact route: unsigned URLs on public repos", () => {
     expect(res.status).toBe(404);
   });
 
+  it("404s an unsigned URL for a key that is not a GitHub issue or PR (a Jira ticket, a run-scoped key)", async () => {
+    const store = new BuildAssetStore(dir);
+    for (const key of ["jira-kan-7", "explore-abc123"]) {
+      store.write({ owner: "acme", repo: "widget", issueKey: key }, "home.png", "PNG-BYTES");
+      const app = mount(fakeGithub(async () => "public").client);
+      const unsigned = await get(app, `/admin/api/public/artifacts/acme/widget/${key}/home.png`);
+      expect(unsigned.status).toBe(404);
+      const sig = artifactSig(artifactUrlKey("test-secret"), { owner: "acme", repo: "widget", key, doc: "home.png" });
+      const signed = await get(app, `/admin/api/public/artifacts/acme/widget/${key}/home.png?sig=${sig}`);
+      expect(signed.status).toBe(200);
+    }
+  });
+
   it("404s a wrong signature even on a public repo", async () => {
     const app = mount(fakeGithub(async () => "public").client);
     for (const path of [`${base}?sig=AAAA`, `${base}?sig=`]) {
