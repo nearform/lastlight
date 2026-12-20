@@ -176,7 +176,20 @@ environments, so the repository settings decide which refs may run them:
 | Environment | Jobs | What it guards |
 |---|---|---|
 | `npm-release` | `publish.yml` → `npm`, `agentic-pi-npm.yml` → `npm` | the npm OIDC token. Each package's trusted-publisher entry on npmjs.com names the workflow **and** this environment, so a token minted from any other job cannot publish. |
-| `cloudflare-deploy` | `deploy-www.yml`, `deploy-evals.yml` | `CLOUDFLARE_API_TOKEN`, stored as this environment's secret (not a repository secret). |
+| `cloudflare-deploy` | `deploy-www.yml` → `deploy`, `deploy-evals.yml` → `deploy` | `CLOUDFLARE_API_TOKEN`, stored as this environment's secret (not a repository secret). |
+
+The jobs that hold those credentials run no workspace or dependency code. The
+build and pack happen in a job before them (`publish.yml` → `npm-pack`,
+`agentic-pi-npm.yml` → `pack`, and each site workflow's `build`) with
+`contents: read` only, no environment, no persisted checkout token, and
+`pnpm install --frozen-lockfile --ignore-scripts` (no package's install scripts
+run; nothing in the build needs one). That job uploads the tarballs or the built
+site as an artifact. The npm `npm` job downloads the tarballs and runs
+`npm publish <tarball> --access public --provenance` (same order, same
+skip-if-already-published check); each site's `deploy` job checks out only its
+`wrangler.jsonc`, downloads the site and runs `npx --yes wrangler@<version>
+deploy` with lifecycle scripts off. The wrangler version is pinned in both site
+workflows: bump it there when the lockfile's wrangler moves.
 
 Both environments allow only `main` and the release tag patterns (`v*`,
 `agentic-pi-v*`), and a repository ruleset limits who may create those tags. So
@@ -300,7 +313,8 @@ Run on a clean `main`, up to date with origin.
    ```
 
    `publish.yml` runs `checks` (reuses `ci.yml`) → `images` (`docker buildx bake
-   --push core`, then `sandbox-qa` non-fatal) → `npm` (publishes the six
+   --push core`, then `sandbox-qa` non-fatal) → `npm-pack` (builds and packs,
+   no credential) → `npm` (publishes the six
    non-agentic-pi packages in dependency order via OIDC trusted publishing;
    agentic-pi ships separately from `agentic-pi-npm.yml`, step 3's second tag).
    `:latest` moves only for a real, non-prerelease Release.
@@ -321,7 +335,7 @@ Run on a clean `main`, up to date with origin.
    sample — re-run the manual `npm run deploy` afterward to restore real
    results.
 
-5. **Watch the release run** (`checks → images → npm`) to green:
+5. **Watch the release run** (`checks → images → npm-pack → npm`) to green:
 
    ```bash
    gh run watch <run-id> --exit-status
