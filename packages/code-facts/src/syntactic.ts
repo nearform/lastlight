@@ -65,6 +65,8 @@ import {
   grammarAvailable,
   interestingKinds,
   literalKindOf,
+  MAX_CALLEE_CHARS,
+  nodeLength,
   supportedKinds,
 } from "./langs/descriptor.js";
 import type { ConstantRule, DeclarationRule, LanguageDescriptor, SyntaxNode } from "./langs/descriptor.js";
@@ -335,12 +337,17 @@ export function scanSource(
     }
 
     if (sink.callees && kind === descriptor.callKind) {
+      // A callee over MAX_CALLEE_CHARS is skipped by its range, before its
+      // text is read: a chained call's callee is the whole chain before it.
+      const fn = descriptor.calleeOf ? null : node.field("function");
       const callee = descriptor.calleeOf
         ? descriptor.calleeOf(node)
-        : node.field("function")?.text();
+        : fn && nodeLength(fn) <= MAX_CALLEE_CHARS
+          ? fn.text()
+          : null;
       // `a.b.c(...)` → `a.b.c`; anything with a newline or a paren is a computed
       // callee and naming it would be noise. Identical to tier 1's filter.
-      if (callee && callee.length <= 80 && !/[\n()]/.test(callee)) {
+      if (callee && callee.length <= MAX_CALLEE_CHARS && !/[\n()]/.test(callee)) {
         for (const open of stack) {
           if (open.keep && !open.site.callees.includes(callee)) open.site.callees.push(callee);
         }

@@ -24,6 +24,7 @@ import {
   interestingKinds,
 } from "../src/langs/index.js";
 import type { AllDocument, SymbolFact } from "../src/schema.js";
+import { javaTextCharsForTests } from "../src/langs/java.js";
 import { createRequire } from "node:module";
 
 function all(fixture: Fixture): AllDocument {
@@ -356,6 +357,26 @@ describe("the descriptor tables", () => {
     expect(by.get("A.run")?.callees.sort()).toEqual(["B.go", "stop"]);
     expect([...by.keys()].some((name) => name.endsWith("local"))).toBe(false);
     expect(by.get("I.ping")).toMatchObject({ kind: "interface-method", exported: true });
+  });
+
+  it("java: node text read per file is linear in the file — long call chains, one annotation over many declarators", () => {
+    // A chain a.b().b()…: every receiver is the whole prefix of the chain.
+    const n = 3_000;
+    const chain = `class C {\n  void run() { a${".b()".repeat(n)}; }\n}\n`;
+    const chainSites: ReturnType<typeof scanDeclarations> = [];
+    javaTextCharsForTests(true);
+    scanSource(JAVA_DESCRIPTOR, "src/main/java/C.java", chain, { callees: true, declaration: (site) => chainSites.push(site) });
+    expect(javaTextCharsForTests(true)).toBeLessThanOrEqual(4 * chain.length);
+    // The short end of the chain is still a callee; the long receivers are not.
+    expect(chainSites.find((s) => s.name === "C.run")?.callees).toContain("a.b");
+
+    // One large annotation in front of many declarators of one field.
+    const declarators = 3_000;
+    const field = `class D {\n  @A("${"x".repeat(20_000)}") public int ${Array.from({ length: declarators }, (_, i) => `f${i}`).join(", ")};\n}\n`;
+    javaTextCharsForTests(true);
+    const sites = scanDeclarations("src/main/java/D.java", field)!;
+    expect(javaTextCharsForTests(true)).toBeLessThanOrEqual(4 * field.length);
+    expect(sites.filter((s) => s.kind === "property" && s.exported)).toHaveLength(declarators);
   });
 
   it("test paths, per language convention", () => {
