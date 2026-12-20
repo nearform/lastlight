@@ -30,6 +30,7 @@ import {
   resolveReviewPost,
   type HeadReview,
 } from "../../engine/pr-decisions.js";
+import { newReviewNonce, reviewIntentNonce, withReviewIntentMarker } from "../../engine/github/review-intent-marker.js";
 import { logger } from "../../logging/logger.js";
 import { chat, type ChatFunction } from "../../engine/llm.js";
 import { writePostedSummary } from "../../engine/github/review-summary.js";
@@ -49,7 +50,7 @@ import {
 } from "../../engine/review-ledger.js";
 import { resolveHostRepoDir } from "./host-repo-dir.js";
 import { hostGit, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
-import type { ReviewRecorder } from "./review-record.js";
+import type { ReviewRecorder, ReviewRecordView } from "./review-record.js";
 
 const log = logger("post-review");
 
@@ -92,6 +93,12 @@ export interface PostReviewRunScope {
    * (a YAML run): the boot config, read where each guard needs it.
    */
   reviewPolicy?: PostReviewPolicy;
+  /**
+   * The harness's review record for this PR (`review-record.ts`). With it the
+   * plan takes only a recorded review on the head as one of ours; without it
+   * (no state DB) any review by the bot's account there counts.
+   */
+  readRecord?: () => Promise<Pick<ReviewRecordView, "postedIds">>;
 }
 
 /** The `review:` leaves `post-review` reads. */
@@ -624,30 +631,51 @@ export type ReviewPublishResult =
 
 /**
  * Has THIS run's review already landed on the plan's head? Read off GitHub
- * just now, through the same {@link resolveReviewPost} the plan asked: a
- * review of ours on the head that the dispatch snapshot did not see is
- * ours. Null = post (no head to key on, or nothing new there); a failed
- * read is null too — the same fail-open direction the plan's own check takes.
+ * just now. With a review record (`nonces` from this run's intents), the
+ * answer is a review on the head whose body carries one of those nonces
+ * (`review-intent-marker.ts`): nothing else is taken as this run's, so a review
+ * another run's agent submitted under the bot's account is neither recorded
+ * nor allowed to stand in for this run's post. Without a record (no state DB:
+ * an eval), the older rule: a review of ours on the head that the dispatch
+ * snapshot did not see ({@link resolveReviewPost}). Null = post; a failed read
+ * is null too — the same fail-open direction the plan's own check takes.
  */
-async function alreadyPosted(plan: ReviewPostPlan, github: GitHubClient): Promise<{ reason: string; id: number | null } | null> {
+async function alreadyPosted(
+  plan: ReviewPostPlan,
+  github: GitHubClient,
+  nonces: string[] | null,
+): Promise<{ reason: string; id: number | null } | null> {
   if (!plan.headSha) return null;
-  const atHead = await github
+  const history = await github
     .getBotReviewHistory(plan.owner, plan.repo, plan.prNumber, plan.headSha, getRuntimeConfig()?.botLogin)
-    .then((h) => h.atHead)
     .catch(() => null);
-  const post = resolveReviewPost({ atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
-  return post.decision === "skip" ? { reason: post.reason, id: typeof atHead?.id === "number" ? atHead.id : null } : null;
+  if (!history) return null;
+  if (nonces) {
+    const mine = new Set(nonces);
+    const own = (history.atHeadAll ?? []).find((r) => {
+      const nonce = reviewIntentNonce(r.body);
+      return nonce !== null && mine.has(nonce);
+    });
+    if (!own) return null;
+    return { reason: `already-posted: this run's ${own.state} is on this head`, id: typeof own.id === "number" ? own.id : null };
+  }
+  const post = resolveReviewPost({ atHead: history.atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
+  return post.decision === "skip" ? { reason: post.reason, id: null } : null;
 }
 
 /**
  * PUBLISH a planned review — idempotently. Before each POST it asks GitHub
- * whether this run's review is already on the head ({@link alreadyPosted},
- * keyed on the head SHA and the dispatch snapshot's review there), so:
+ * whether this run's review is already on the head ({@link alreadyPosted}),
+ * so:
  *
  * - a retry or replay after a crash that landed the POST but not its record
  *   posts nothing (`posted: "already"`);
  * - an inline POST that errored but actually landed is not followed by a
  *   second, body-only copy.
+ *
+ * Each POST attempt writes an intent with a fresh nonce first, and the posted
+ * body ends with that nonce. Only an id GitHub returned to this run's POST, or
+ * the id of a review carrying one of this run's nonces, is recorded as posted.
  *
  * Otherwise the inline review, then on a rejection the body-only fallback;
  * both rejected fails the phase.
@@ -662,28 +690,35 @@ export async function publishReviewPost(
   // Every review the harness posts is recorded (`review-record.ts`), so the
   // review guard of another run on this PR leaves it alone. A failed write
   // throws before or after the POST and the step retries; the retry finds the
-  // review already on the head and records its id there.
+  // review already on the head (by its nonce) and records its id there.
   const recordPosted = async (id: number | null | undefined): Promise<void> => {
     if (!record) return;
     if (typeof id === "number") await record.posted(id, plan.headSha);
     else log.warn("GitHub returned no id for the posted review; it is not recorded", { repo: `${owner}/${repo}`, prNumber });
   };
-  const landed = await alreadyPosted(plan, github);
+  const nonces = record ? await record.nonces() : null;
+  const landed = await alreadyPosted(plan, github, nonces);
   if (landed) {
     log.info("Not posting a review — this run's review is already on the head", { repo: `${owner}/${repo}`, prNumber, reason: landed.reason });
     await recordPosted(landed.id);
     return { success: true, summary: `${landed.reason} — ${plan.headSha!.slice(0, 7)}`, posted: "already" };
   }
-  await record?.intent(plan.headSha);
+  const nonce = newReviewNonce();
+  await record?.intent(plan.headSha, nonce);
+  const mine = nonces ? [...nonces, nonce] : null;
   try {
-    const posted = await github.createPullRequestReview(owner, repo, prNumber, { ...plan.review, commitId });
+    const posted = await github.createPullRequestReview(owner, repo, prNumber, {
+      ...plan.review,
+      body: withReviewIntentMarker(plan.review.body, nonce),
+      commitId,
+    });
     await recordPosted(posted?.id);
     return { success: true, summary: plan.summary, posted: "inline" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // An error is not proof nothing landed (a timeout after GitHub accepted
     // the review): ask before posting a second copy.
-    const after = await alreadyPosted(plan, github);
+    const after = await alreadyPosted(plan, github, mine);
     if (after) {
       log.warn("Inline review POST errored but the review landed; not posting the body-only copy", { err, reason: after.reason });
       await recordPosted(after.id);
@@ -692,7 +727,11 @@ export async function publishReviewPost(
     log.warn("Inline review POST failed; retrying body-only", { err });
     let posted: { id: number | null } | undefined;
     try {
-      posted = await github.createPullRequestReview(owner, repo, prNumber, { ...plan.bodyOnly, commitId });
+      posted = await github.createPullRequestReview(owner, repo, prNumber, {
+        ...plan.bodyOnly,
+        body: withReviewIntentMarker(plan.bodyOnly.body, nonce),
+        commitId,
+      });
     } catch (err2) {
       const msg2 = err2 instanceof Error ? err2.message : String(err2);
       await record?.failed(plan.headSha);
@@ -908,8 +947,17 @@ export class GitHubPostReviewHandler {
       // head we reviewed yesterday (post — that is the whole ask). The
       // discriminator is the dispatch snapshot, which is why `atDispatch` comes
       // off the persisted run context rather than a fresh read.
+      // Only a review the harness recorded posting is "ours" here: a review
+      // another run's agent submitted under the bot's account (dismissed or
+      // not) must not stand in for this run's post.
+      let ownAtHead = history.atHead;
+      if (this.run.readRecord) {
+        const { postedIds } = await this.run.readRecord();
+        const recorded = (history.atHeadAll ?? []).find((r) => typeof r.id === "number" && postedIds.has(r.id));
+        ownAtHead = recorded ?? null;
+      }
       const post = resolveReviewPost({
-        atHead: history.atHead,
+        atHead: ownAtHead,
         atDispatch: dispatchReview(ctx),
         explicitRequest,
       });

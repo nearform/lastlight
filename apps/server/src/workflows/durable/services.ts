@@ -300,8 +300,11 @@ export function reviewEffects(
       const readRecord = recordStore ? () => readReviewRecord(recordStore, target, run.runId) : undefined;
       return (await dismissUnpostedReviews(resolveReviewGitHubClient(deps.config), target, a.baseline, a.after, readRecord)) as unknown as Json;
     },
-    [REVIEW_PLAN_EFFECT]: async ({ args }) =>
-      (await reviewPoster(scope(args as unknown as ReviewPlanArgs)).plan()) as unknown as Json,
+    [REVIEW_PLAN_EFFECT]: async ({ args }) => {
+      const target = guardTarget();
+      const readRecord = recordStore && target ? () => readReviewRecord(recordStore, target, run.runId) : undefined;
+      return (await reviewPoster({ ...scope(args as unknown as ReviewPlanArgs), ...(readRecord ? { readRecord } : {}) }).plan()) as unknown as Json;
+    },
     [REVIEW_PUBLISH_EFFECT]: async ({ args }) => {
       const plan = args as unknown as ReviewPostPlan;
       const record = recordStore

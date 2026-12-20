@@ -1611,6 +1611,21 @@ run still in flight); the guard then throws `ReviewGuardPendingError` and its
 step retry reads again, rather than accepting it unrecorded. More unrecorded
 reviews on a commit than open intents there, and none on it is accepted.
 
+**The harness knows its own reviews by a nonce.** Each POST attempt writes
+its intent with a fresh random nonce, and the posted body ends with
+`<!-- lastlight-review-intent: <nonce> -->` (`engine/github/review-intent-marker.ts`).
+The nonce lives only in the state DB until the review carrying it is posted.
+`publishReviewPost` records a review id as posted only when GitHub returned
+it to the run's own POST, or when the review on the head carries one of the
+run's own nonces (a retry after a crash finding the review it posted); any
+other bot review on the head is neither recorded nor taken as the run's post,
+so the run posts its own. The plan step likewise counts only a recorded review
+on the head as an earlier one of ours. The `pull_request_review.submitted`
+check (`handlers/own-review-check.ts`) waits on an unrecorded review only while
+another live run's open intent covers its commit AND its body ends with that
+intent's nonce, reading again up to 12 times 5 s apart; after that, or when no
+such intent covers it, it is dismissed like any review the harness did not post.
+
 **Which profile a workflow gets is the workflow's own metadata** — its
 definition's `policy.gitAccess`, read through the catalog by
 `target-policy.ts` and turned into the run's `GitSandboxAccess` by

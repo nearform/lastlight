@@ -86,6 +86,8 @@ const guardB = (db: StateDb, gh: ReturnType<typeof fakeGitHub>) =>
     readReviewRecord(db, pr, "run-b"),
   );
 
+const NONCE = "f".repeat(32);
+
 describe("review record + guard: overlapping runs", () => {
   it("run B's guard leaves run A's posted review alone", async () => {
     const db = await makeTestDb();
@@ -132,7 +134,7 @@ describe("review record + guard: overlapping runs", () => {
     const gh = fakeGitHub();
     // Run A wrote its intent and GitHub accepted the review; its id is not recorded yet.
     const recA = reviewRecorder(db, pr, "run-a");
-    await recA.intent(HEAD);
+    await recA.intent(HEAD, NONCE);
     const id = gh.add("CHANGES_REQUESTED");
 
     await expect(guardB(db, gh)).rejects.toBeInstanceOf(ReviewGuardPendingError);
@@ -147,7 +149,7 @@ describe("review record + guard: overlapping runs", () => {
     await startRun(db, "run-a");
     await startRun(db, "run-b");
     const gh = fakeGitHub();
-    await reviewRecorder(db, pr, "run-a").intent(HEAD);
+    await reviewRecorder(db, pr, "run-a").intent(HEAD, NONCE);
     const one = gh.add("CHANGES_REQUESTED");
     const two = gh.add("APPROVED");
 
@@ -159,11 +161,11 @@ describe("review record + guard: overlapping runs", () => {
   it("an intent covers nothing once its run has finished, or on another commit, or from the guard's own run", async () => {
     for (const setup of [
       async (db: StateDb) => {
-        await reviewRecorder(db, pr, "run-a").intent(HEAD);
+        await reviewRecorder(db, pr, "run-a").intent(HEAD, NONCE);
         await db.runs.finishRun("run-a", "failed");
       },
-      async (db: StateDb) => reviewRecorder(db, pr, "run-a").intent("0ther5ha"),
-      async (db: StateDb) => reviewRecorder(db, pr, "run-b").intent(HEAD),
+      async (db: StateDb) => reviewRecorder(db, pr, "run-a").intent("0ther5ha", NONCE),
+      async (db: StateDb) => reviewRecorder(db, pr, "run-b").intent(HEAD, NONCE),
     ]) {
       const db = await makeTestDb();
       await startRun(db, "run-a");
@@ -180,8 +182,19 @@ describe("review record + guard: overlapping runs", () => {
     await startRun(db, "run-a");
     await startRun(db, "run-b");
     const rec = reviewRecorder(db, pr, "run-a");
-    await rec.intent(HEAD);
+    await rec.intent(HEAD, NONCE);
     await rec.failed(HEAD);
     expect((await readReviewRecord(db, pr, "run-b")).openIntents).toEqual([]);
+  });
+
+  it("a run reads back only its own intents' nonces, and another run's open intent carries its nonce", async () => {
+    const db = await makeTestDb();
+    await db.runs.createRun({ id: "run-a", workflowName: "pr-review", triggerId: "t", owner: "acme", repo: "widgets", issueNumber: 3, currentPhase: "p", status: "running", context: {}, startedAt: new Date().toISOString() });
+    const pr = { owner: "acme", repo: "widgets", prNumber: 3 };
+    await reviewRecorder(db, pr, "run-a").intent("sha-1", "a".repeat(32));
+    await reviewRecorder(db, pr, "run-b").intent("sha-1", "b".repeat(32));
+    expect(await reviewRecorder(db, pr, "run-a").nonces()).toEqual(["a".repeat(32)]);
+    const view = await readReviewRecord(db, pr, "run-b");
+    expect(view.openIntents).toEqual([{ runId: "run-a", headSha: "sha-1", nonce: "a".repeat(32) }]);
   });
 });

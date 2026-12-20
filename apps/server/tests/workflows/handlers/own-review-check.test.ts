@@ -11,6 +11,7 @@ import { resetRuntimeConfigForTests, setRuntimeConfig, type LastLightConfig } fr
 import { checkOwnReview, type OwnReview } from "#src/workflows/handlers/own-review-check.js";
 import { ROGUE_REVIEW_DISMISS_MESSAGE } from "#src/workflows/handlers/review-guard.js";
 import type { ReviewRecordStore } from "#src/workflows/handlers/review-record.js";
+import { withReviewIntentMarker } from "#src/engine/github/review-intent-marker.js";
 
 const BOT = "last-light[bot]";
 const SECRET = "test-webhook-secret";
@@ -50,7 +51,7 @@ describe("the webhook hands the bot's own reviews to the guard", () => {
     expect(await deliver(conn, reviewPayload(BOT), "d1")).toEqual({ accepted: true, kind: "own-review-check" });
     await deliver(conn, reviewPayload("alice"), "d2");
     await deliver(conn, reviewPayload("other-app[bot]"), "d3");
-    expect(seen).toEqual([{ owner: "acme", repo: "widgets", prNumber: 12, reviewId: 9001, state: "approved", commitId: "sha-1" }]);
+    expect(seen).toEqual([{ owner: "acme", repo: "widgets", prNumber: 12, reviewId: 9001, state: "approved", commitId: "sha-1", body: "" }]);
   });
 
   it("ownReviewOf matches the login case-insensitively and refuses a malformed payload", () => {
@@ -60,7 +61,7 @@ describe("the webhook hands the bot's own reviews to the guard", () => {
 });
 
 /** A review record with these posted ids and open intents (of live runs). */
-function store(posted: number[][], intents: Array<{ runId: string; headSha: string }> = []): ReviewRecordStore {
+function store(posted: number[][], intents: Array<{ runId: string; headSha: string; nonce?: string }> = []): ReviewRecordStore {
   let reads = 0;
   return {
     activity: {
@@ -82,7 +83,8 @@ function github() {
   return { dismissed, client: { dismissPullRequestReview: async (_o: string, _r: string, _p: number, id: number, msg: string) => void dismissed.push([id, msg]) } };
 }
 
-const REVIEW: OwnReview = { owner: "acme", repo: "widgets", prNumber: 12, reviewId: 9001, state: "approved", commitId: "sha-1" };
+const NONCE = "b".repeat(32);
+const REVIEW: OwnReview = { owner: "acme", repo: "widgets", prNumber: 12, reviewId: 9001, state: "approved", commitId: "sha-1", body: withReviewIntentMarker("Looks good.", NONCE) };
 
 describe("checkOwnReview", () => {
   it("leaves a review the harness recorded posting alone", async () => {
@@ -107,7 +109,7 @@ describe("checkOwnReview", () => {
     const gh = github();
     const waits: number[] = [];
     const verdict = await checkOwnReview(
-      { github: gh.client, store: store([[], [9001]], [{ runId: "r-other", headSha: "sha-1" }]), wait: async (ms) => void waits.push(ms) },
+      { github: gh.client, store: store([[], [9001]], [{ runId: "r-other", headSha: "sha-1", nonce: NONCE }]), wait: async (ms) => void waits.push(ms) },
       REVIEW,
     );
     expect(verdict).toBe("recorded");
@@ -117,7 +119,27 @@ describe("checkOwnReview", () => {
 
   it("an intent on another commit covers nothing", async () => {
     const gh = github();
-    const verdict = await checkOwnReview({ github: gh.client, store: store([[]], [{ runId: "r-other", headSha: "sha-2" }]), wait: async () => {} }, REVIEW);
+    const verdict = await checkOwnReview({ github: gh.client, store: store([[]], [{ runId: "r-other", headSha: "sha-2", nonce: NONCE }]), wait: async () => {} }, REVIEW);
     expect(verdict).toBe("dismissed");
+  });
+
+  it("an intent covers only a review that carries its nonce: anything else on the commit is dismissed at once", async () => {
+    const gh = github();
+    const waits: number[] = [];
+    const intents = [{ runId: "r-other", headSha: "sha-1", nonce: NONCE }];
+    for (const body of ["LGTM", withReviewIntentMarker("LGTM", "c".repeat(32))]) {
+      expect(await checkOwnReview({ github: gh.client, store: store([[]], intents), wait: async (ms) => void waits.push(ms) }, { ...REVIEW, body })).toBe("dismissed");
+    }
+    expect(waits).toEqual([]);
+  });
+
+  it("does not give up on a covered review: once the reads run out it is treated as not posted and dismissed", async () => {
+    const gh = github();
+    const verdict = await checkOwnReview(
+      { github: gh.client, store: store([[]], [{ runId: "r-other", headSha: "sha-1", nonce: NONCE }]), wait: async () => {}, attempts: 3 },
+      REVIEW,
+    );
+    expect(verdict).toBe("dismissed");
+    expect(gh.dismissed).toEqual([[9001, ROGUE_REVIEW_DISMISS_MESSAGE]]);
   });
 });

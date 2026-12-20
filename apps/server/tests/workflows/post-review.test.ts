@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { stripReviewIntentMarker } from "#src/engine/github/review-intent-marker.js";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -212,7 +213,7 @@ describe("post-review action (runPostReview)", () => {
   function makeExecutor(
     taskId: string,
     ctxOverrides: Partial<TemplateContext> = {},
-    scope: Pick<PostReviewRunScope, "modelFor" | "chat" | "store" | "workflowId"> = {},
+    scope: Pick<PostReviewRunScope, "modelFor" | "chat" | "store" | "workflowId" | "readRecord"> = {},
   ) {
     const ctx: TemplateContext = {
       owner: "acme",
@@ -885,7 +886,7 @@ describe("post-review action (runPostReview)", () => {
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
 
         expect(posted.comments.map((c) => c.line)).toEqual([7, 8]);
-        expect(posted.body).toBe("Requesting changes for the two blocking defects.");
+        expect(stripReviewIntentMarker(posted.body)).toBe("Requesting changes for the two blocking defects.");
         // The model was asked with the posted set only — the withheld three
         // were never in its input, so it cannot have named them.
         expect(seen[0]).toBe("fake/summary");
@@ -1281,6 +1282,33 @@ describe("post-review action (runPostReview)", () => {
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
+      expect(reviews).toHaveLength(0);
+      expect(outcome.results[0]!.output).toMatch(/^already-posted:/);
+    });
+
+    it("with the review record, a bot review on the head the harness never recorded does not stand in for this run's post", async () => {
+      // Another run's agent submitted (and the guard may since have dismissed)
+      // a review under the bot's account after dispatch: it is not ours.
+      setPriorReviews([reviewAtHead("LGTM", "2026-08-05T20:41:02Z")]);
+      const taskId = "widget-42-athead-foreign";
+      seedFindings(taskId, "widget", { summary: "Had a real look.", event: "COMMENT", findings: [] });
+      const run: PostReviewRunScope = {
+        ctx: { owner: "acme", repo: "widget", issueNumber: 42, issueTitle: "", issueBody: "", issueLabels: [], commentBody: "", sender: "cli", branch: "b", taskId, issueDir: ".lastlight/issue-42", bootstrapLabel: "x", headSha: HEAD_SHA, ...snapshot(null) } as TemplateContext,
+        config: { githubApiBaseUrl: baseUrl, sandboxDir: join(stateDir, "sandboxes"), stateDir } as unknown as PostReviewRunScope["config"],
+        taskId,
+        readRecord: async () => ({ postedIds: new Set<number>() }),
+      };
+      const plan = await reviewPoster(run).plan();
+      expect(plan.action).toBe("post");
+      expect(plan.action === "post" && plan.review.body).toContain("Had a real look.");
+    });
+
+    it("with the review record, a recorded review on the head is still this run's re-entry", async () => {
+      setPriorReviews([reviewAtHead("Had another look.", "2026-08-05T20:41:02Z")]);
+      const taskId = "widget-42-athead-recorded";
+      seedFindings(taskId, "widget", { summary: "Had another look.", event: "APPROVE", findings: [] });
+      const { executor } = makeExecutor(taskId, { ...snapshot(null) }, { readRecord: async () => ({ postedIds: new Set([7]) }) });
+      const outcome = await executor.execute();
       expect(reviews).toHaveLength(0);
       expect(outcome.results[0]!.output).toMatch(/^already-posted:/);
     });

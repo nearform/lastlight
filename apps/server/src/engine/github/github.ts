@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import type { Octokit } from "octokit";
+import { stripReviewIntentMarker } from "./review-intent-marker.js";
 import { githubAppClient, githubTokenClient } from "./github-app-client.js";
 import { getInstallationDirectory } from "./installations.js";
 import type { InlineComment, ReviewEvent } from "./review-poster.js";
@@ -2196,6 +2197,13 @@ export class GitHubClient {
     atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null;
     latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null;
     /**
+     * Every review by `botLogin` on `headSha`, newest first, with its body as
+     * GitHub holds it (the harness's intent marker included): what
+     * `publishReviewPost` searches for this run's own review. The bodies of
+     * `atHead` and `latest` have the marker removed.
+     */
+    atHeadAll?: Array<{ id: number | null; state: string; body: string | null; submittedAt: string | null }>;
+    /**
      * Humans whose standing verdict is CHANGES_REQUESTED — their latest
      * APPROVED / CHANGES_REQUESTED / DISMISSED review, which is how GitHub
      * itself reads it (a later COMMENTED review does not lift a change
@@ -2223,23 +2231,26 @@ export class GitHubClient {
     // we want — re-pushes invalidate stale reviews here naturally.
     let atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null = null;
     let latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null = null;
+    const atHeadAll: Array<{ id: number | null; state: string; body: string | null; submittedAt: string | null }> = [];
     for (let i = reviews.length - 1; i >= 0; i--) {
       const r = reviews[i]!;
       if (r.user?.login !== botLogin) continue;
+      if (r.commit_id === headSha) {
+        atHeadAll.push({ id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null });
+      }
       if (!latest && r.commit_id) {
         latest = {
           state: r.state,
           sha: r.commit_id,
-          body: r.body ?? null,
+          body: stripReviewIntentMarker(r.body ?? null),
           submittedAt: r.submitted_at ?? null,
         };
       }
       if (!atHead && r.commit_id === headSha) {
-        atHead = { id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null };
+        atHead = { id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: stripReviewIntentMarker(r.body ?? null), submittedAt: r.submitted_at ?? null };
       }
-      if (atHead && latest) break;
     }
-    return { atHead, latest, changesRequestedBy };
+    return { atHead, latest, atHeadAll, changesRequestedBy };
   }
 
   /**

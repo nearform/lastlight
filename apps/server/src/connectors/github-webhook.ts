@@ -1132,7 +1132,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
 export function ownReviewOf(
   payload: any,
   botLogin: string,
-): { owner: string; repo: string; prNumber: number; reviewId: number; state: string; commitId: string | null } | undefined {
+): { owner: string; repo: string; prNumber: number; reviewId: number; state: string; commitId: string | null; body: string } | undefined {
   const login = String(payload?.review?.user?.login ?? "").toLowerCase();
   const bot = botLogin.toLowerCase();
   if (!login || !bot || login !== bot) return undefined;
@@ -1141,7 +1141,8 @@ export function ownReviewOf(
   const reviewId = Number(payload?.review?.id);
   if (!owner || !repo || !Number.isSafeInteger(prNumber) || prNumber <= 0 || !Number.isSafeInteger(reviewId) || reviewId <= 0) return undefined;
   const commitId = typeof payload.review.commit_id === "string" ? payload.review.commit_id : null;
-  return { owner, repo, prNumber, reviewId, state: String(payload.review.state ?? ""), commitId };
+  const body = typeof payload.review.body === "string" ? payload.review.body : "";
+  return { owner, repo, prNumber, reviewId, state: String(payload.review.state ?? ""), commitId, body };
 }
 
 export function isBotSenderOf(payload: { sender?: { login?: string; type?: string } | null }, botLogin: string): boolean {

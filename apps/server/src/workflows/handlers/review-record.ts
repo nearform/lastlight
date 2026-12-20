@@ -12,7 +12,9 @@
  * survives a restart and every run on the host reads the same rows), targeted
  * at `pr` / `owner/repo#N`:
  *
- * - `review.intent` — written BEFORE the POST: `detail.runId`, `detail.headSha`.
+ * - `review.intent` — written BEFORE the POST: `detail.runId`, `detail.headSha`,
+ *   `detail.nonce` (the marker the posted body ends with,
+ *   `engine/github/review-intent-marker.ts`).
  * - `review.post` — written after it: `outcome: "ok"` + `detail.reviewId`, or
  *   `"error"` when GitHub rejected it. Either one closes the run's earlier
  *   intents.
@@ -44,20 +46,22 @@ export interface ReviewRecordPr {
 
 /** One run's writes to the record. */
 export interface ReviewRecorder {
-  /** Before the POST. Throws when it cannot be written: the review is then not posted. */
-  intent(headSha: string | null): Promise<void>;
+  /** Before the POST, with the nonce the posted body will carry. Throws when it cannot be written: the review is then not posted. */
+  intent(headSha: string | null, nonce: string): Promise<void>;
   /** After GitHub accepted the review. */
   posted(reviewId: number, headSha: string | null): Promise<void>;
   /** After GitHub rejected it (closes the intent). Best-effort. */
   failed(headSha: string | null): Promise<void>;
+  /** The nonces of this run's own intents on the PR, so a retry can find the review it posted. */
+  nonces(): Promise<string[]>;
 }
 
 /** What the guard reads. */
 export interface ReviewRecordView {
   /** Every review id the harness recorded posting on the PR. */
   postedIds: Set<number>;
-  /** Intents not yet closed, of OTHER runs that are still in flight. */
-  openIntents: Array<{ runId: string; headSha: string }>;
+  /** Intents not yet closed, of OTHER runs that are still in flight (`nonce` empty for one written without). */
+  openIntents: Array<{ runId: string; headSha: string; nonce: string }>;
 }
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
@@ -69,8 +73,8 @@ const targetId = (pr: ReviewRecordPr): string => `${pr.owner}/${pr.repo}#${pr.pr
 export function reviewRecorder(store: ReviewRecordStore, pr: ReviewRecordPr, runId: string): ReviewRecorder {
   const base = { actorType: "system" as const, targetType: "pr", targetId: targetId(pr) };
   return {
-    async intent(headSha) {
-      await store.activity.record({ ...base, action: "review.intent", detail: { runId, headSha: headSha ?? "" } });
+    async intent(headSha, nonce) {
+      await store.activity.record({ ...base, action: "review.intent", detail: { runId, headSha: headSha ?? "", nonce } });
     },
     async posted(reviewId, headSha) {
       await store.activity.record({ ...base, action: "review.post", detail: { runId, headSha: headSha ?? "", reviewId } });
@@ -81,6 +85,10 @@ export function reviewRecorder(store: ReviewRecordStore, pr: ReviewRecordPr, run
       } catch (err) {
         log.warn("Could not record a rejected review post", { prNumber: pr.prNumber, err });
       }
+    },
+    async nonces() {
+      const { activity } = await store.activity.list({ targetType: "pr", targetId: targetId(pr), limit: READ_LIMIT, action: "review.intent" });
+      return activity.filter((row) => str(row, "runId") === runId).map((row) => str(row, "nonce")).filter((n) => /^[0-9a-f]{32}$/.test(n));
     },
   };
 }
@@ -124,7 +132,7 @@ export async function readReviewRecord(
     }
     // A finished run posts nothing more: its unclosed intent (a crash between
     // the POST and its record) no longer covers anything.
-    if (live.get(runId)) openIntents.push({ runId, headSha });
+    if (live.get(runId)) openIntents.push({ runId, headSha, nonce: str(row, "nonce") });
   }
   return { postedIds, openIntents };
 }
