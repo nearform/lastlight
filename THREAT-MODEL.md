@@ -6,7 +6,7 @@ Last Light is a self-hosted GitHub-maintenance agent (pnpm + Turborepo monorepo)
 
 Deployment facts (Source: owner decision 2026-12 unless marked):
 - The docker sandbox backend is the production backend and the intended default.
-- One instance can serve several GitHub App installations (several accounts/orgs = tenants) on one host.
+- One instance can serve several GitHub App installations (several accounts/orgs) on one host, and they all belong to one operator: installations are not mutually distrusting tenants. Repo-to-repo separation against PR authors (P2) and the sandboxed agent (P4) still holds across all of them. Source: owner decision 2026-12-20.
 - `/webhooks/*` and the admin dashboard/API are internet-facing behind Caddy TLS; the harness listens on 127.0.0.1 only (`apps/server/docker-compose.yml`).
 - The dashboard/API requires login: GitHub OAuth restricted to an org, Slack OIDC restricted to a workspace, or a password. With none configured it refuses every request; `LASTLIGHT_AUTH_DISABLED=true` is for local development only.
 - A maintainer gate (OWNER/MEMBER/COLLABORATOR) decides who can start work from GitHub comments. Slack messages do not pass this gate; `SLACK_ALLOWED_USERS` restricts them (empty = everyone in the workspace).
@@ -19,7 +19,7 @@ Least trusted first.
 - P2 Issue/comment/PR author, including fork PR authors. Controls: issue and PR titles and bodies, comments, labels they can set, branch names, every file in a PR head (lockfiles, manifests, `.lastlight/` files, `AGENTS.md`/`CLAUDE.md`, symlinks, git metadata in a checkout). Trusted for: nothing; starting @mention work only if GitHub reports OWNER/MEMBER/COLLABORATOR.
 - P3 Web content: pages, search results and package contents the agent fetches. Controls: tool results fed to the agent. Trusted for: nothing.
 - P4 The sandboxed agent, assumed prompt-injected and hostile. Controls: everything it can write in its workspace (files, symlinks, `.git/`, harvested docs, review JSON, notes), its stdout/transcript, its tool-call arguments, network requests from the sandbox, the minted token it holds for the phase. Trusted for: nothing beyond its own workspace and its phase's token scope.
-- P5 Another tenant: runs of another installation or repo on the same host. Controls: everything P2/P4 control, within their own runs. Trusted for: nothing outside their own repos.
+- P5 Another repo's runs of the same operator: runs against another managed repo (of any installation) on the same host. Controls: everything P2/P4 control, within their own runs. Trusted for: nothing outside their own repos. Cannot choose resource names to attack another repo: creating a repo, or choosing its owner/repo name, in an installed account is operator-trusted. Source: owner decision 2026-12-20.
 - P6 Slack and Jira users. Controls: messages, slash/button actions, Jira ticket text. Trusted for: starting workflows and resolving approvals when allowed by `SLACK_ALLOWED_USERS` (Slack) or the Jira project mapping. Source: owner decision 2026-12.
 - P7 Logged-in dashboard user. Controls: admin API requests. Trusted for: viewing runs/transcripts, cancelling and retrying runs, resolving approvals, managing repo approval. Any logged-in dashboard user may see every managed repo's runs and transcripts; `teamVisibility` only filters list views and fails open by design. Source: owner decision 2026-12.
 - P8 Operator. Controls: `instance/` overlay (config.yaml, workflows, prompts, secrets), compose profiles, `sandbox.egress.allowHosts`, `unrestrictedEgress` in overlay workflows. Trusted for: everything on the host.
@@ -29,7 +29,7 @@ Least trusted first.
 - A1 Host and harness integrity: code execution in the harness, host file read/write, the Docker socket (= root on the host).
 - A2 Harness secrets: GitHub App private key, webhook/signing secrets, `ADMIN_SECRET`, OAuth client secrets, model provider keys, the state DB.
 - A3 Per-phase GitHub installation tokens and the write access they carry on managed repos.
-- A4 Tenant separation: one installation's/repo's code, transcripts, caches, artifacts and tokens kept from another.
+- A4 Repo separation: one repo's code, transcripts, caches, artifacts and tokens kept from another repo's runs, against P2 and P4. Installations belong to one operator, so separation between installations is the same repo-to-repo separation, not a tenant boundary.
 - A5 Integrity of what lands on GitHub: bot approvals, merges, signed commits, review verdicts.
 - A6 Private source code and transcripts (sent only to GitHub and the configured model provider).
 - A7 Model-provider spend and host capacity.
@@ -37,7 +37,7 @@ Least trusted first.
 
 ## Wanted
 - W1 A sandboxed or prompt-injected agent (P4) causes an effect on the host or harness beyond its workspace: host file read/write (including via symlinks or git metadata it leaves for host-side code), code execution in the harness, reaching A2. Where: S6, S7, S3, S11. Why: the harness is the trust root of the host. Source: owner decision 2026-12.
-- W2 Crossing the tenant/repo boundary: one installation's or repo's run reads, affects or obtains credentials for another's (tokens, workspaces, caches, artifacts, transcripts, approvals). Where: S4, S6, S7, S11, S3. Why: one host serves several installations. Source: owner decision 2026-12.
+- W2 Crossing the repo boundary: one repo's run (its PR author P2 or its agent P4) reads, affects or obtains credentials for another repo's (tokens, workspaces, caches, artifacts, transcripts, approvals). Where: S4, S6, S7, S11, S3. Why: one host serves many repos, and a PR author or hostile agent of one must not reach another. Installations on a host are the same operator, so crossing between installations matters only as this repo-to-repo crossing. Source: owner decision 2026-12; scope 2026-12-20.
 - W3 Bypassing the sandbox egress policy (strict allowlist) or exfiltrating credentials from a sandbox (model keys, tokens beyond their phase). Where: S7, S8. Why: the allowlist is the structural data-loss control. Source: owner decision 2026-12.
 - W4 Unauthenticated or stale access to the admin API/dashboard, or an OAuth/login path admitting someone outside the configured org/workspace. Where: S2, S3. Why: the dashboard exposes transcripts, controls and approvals. Source: owner decision 2026-12.
 - W5 A PR author (P2) getting unreviewed code to carry the bot's approval or to be merged by the bot. Where: S9, S4, S8. Why: an approval or merge is taken as a human-grade signal. Source: owner decision 2026-12.
@@ -55,6 +55,7 @@ Least trusted first.
 - N8 A logged-in dashboard user seeing runs of repos outside their GitHub teams. Reason: team visibility is a view filter, not access control (issue #169). Source: owner decision 2026-12.
 - N10 Anyone who can reach `/admin/api/login` keeping password login closed by sending wrong passwords: the backoff is one global counter (single password, no username, no trustworthy client address), capped at 60 s per lock. Reason: accepted; OAuth sign-in and token refresh are unaffected, and the low cap bounds the wait once the requests stop. Source: owner decision G15, 2026-12; cap lowered 2026-12.
 - N9 Slack sign-in matched by workspace domain, where a renamed workspace's freed domain could be claimed by another workspace. Reason: accepted risk; operators may configure the team id instead. Source: owner decision 2026-12.
+- N11 Defects whose only attacker is another installation on the same host, or whoever creates or names a repo in an installed account: for example collisions between names derived from owner/repo (cache volumes, workspace directories, kubernetes pod, Secret and PVC names) that need a chosen repo name, and fairness of shared capacity between installations. Reason: every installation on a host belongs to one operator, and creating repos in an installed account is operator-trusted. Separation against P2 and P4 stays under W2. Source: owner decision 2026-12-20.
 
 ## Validation
 - V1 A finding names the least-trusted principal that sends the input (P1..P9), the entry point (route, webhook event, file in a PR head, agent tool call or workspace file), the path through the code to the operation, and the control that is missing. Source: owner decision 2026-12.
