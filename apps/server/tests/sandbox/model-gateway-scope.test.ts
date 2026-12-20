@@ -113,7 +113,7 @@ describe("model gateway: per-network listeners and per-phase scopes", () => {
   it("writer: puts the token check script beside the config", async () => {
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-njs-"));
     await writeModelGatewayConfig(stateDir, ENV, "docker");
-    expect(readFileSync(join(stateDir, "proxy", "model-gateway.js"), "utf8")).toBe(renderModelGatewayNjs());
+    expect(readFileSync(join(stateDir, "proxy", "gateway", "model-gateway.js"), "utf8")).toBe(renderModelGatewayNjs());
   });
 });
 
@@ -129,7 +129,7 @@ describe("gateway grants", () => {
     a.allow("acme");
     a.allow(WEB_SEARCH_SCOPE);
     a.allow("acme");
-    const dir = join(stateDir, "proxy", GATEWAY_TOKENS_DIR);
+    const dir = join(stateDir, "proxy", "gateway", GATEWAY_TOKENS_DIR);
     const file = join(dir, hash(a.token));
     const [expiry, scopes] = readFileSync(file, "utf8").split("\n");
     expect(Number(expiry)).toBeGreaterThan(Date.now());

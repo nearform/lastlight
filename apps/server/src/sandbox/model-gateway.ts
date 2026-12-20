@@ -22,7 +22,7 @@
  * ({@link grantGatewayAccess}) as its placeholder key; the harness adds a
  * provider to the grant when a turn of that phase resolves a model of it, and
  * deletes the grant when the phase ends. The gateway checks the token in njs
- * ({@link renderModelGatewayNjs}) against `proxy/gateway-tokens/<sha256>`, a
+ * ({@link renderModelGatewayNjs}) against `proxy/gateway/gateway-tokens/<sha256>` (`/app/data/proxy/gateway-tokens/` in the sidecar), a
  * file holding only an expiry and the scopes — never the token itself.
  * Web-search routes (some of which fetch any URL from the provider's side)
  * exist only on the open network's listener: a strict sandbox has no route to
@@ -43,7 +43,7 @@ import {
 } from "lastlight-shared/providers";
 import type { SandboxBackend } from "../config/config.js";
 import { providerRegistry, type WireEndpoint } from "../config/provider-registry.js";
-import { SANDBOX_NETWORKS, type SandboxEgressMode } from "./sandbox-networks.js";
+import { SANDBOX_NETWORKS, SIDECAR_CONFIG_MOUNT, SIDECAR_CONFIG_SUBPATHS, type SandboxEgressMode } from "./sandbox-networks.js";
 
 /**
  * The gateway's fixed address on one sandbox network. It holds one on each
@@ -62,12 +62,12 @@ export const MODEL_GATEWAY_KEY_PLACEHOLDER = "lastlight-model-gateway";
 
 /** The scope a grant needs for the web-search routes (open network only). */
 export const WEB_SEARCH_SCOPE = "web-search";
-/** Directory under `<stateDir>/proxy/` holding one file per live grant. */
+/** Directory under `<stateDir>/proxy/gateway/` holding one file per live grant. */
 export const GATEWAY_TOKENS_DIR = "gateway-tokens";
 /** The token check, written beside the gateway config. */
 export const MODEL_GATEWAY_NJS_FILE = "model-gateway.js";
-/** Where the gateway container sees the proxy directory. */
-const GATEWAY_PROXY_DIR = "/app/data/proxy";
+/** Where the gateway container sees its own config directory (`proxy/gateway`). */
+const GATEWAY_PROXY_DIR = SIDECAR_CONFIG_MOUNT;
 /** A grant outlives no phase by much: revoked at phase end, expired after this. */
 export const GATEWAY_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_PREFIX = "llgw_";
@@ -82,8 +82,23 @@ export interface GatewayGrant {
   revoke(): void;
 }
 
+/** The gateway's own config directory: no other sidecar mounts it. */
+function gatewayDir(stateDir: string): string {
+  return join(stateDir, SIDECAR_CONFIG_SUBPATHS.gateway);
+}
+
 function tokensDir(stateDir: string): string {
-  return join(stateDir, "proxy", GATEWAY_TOKENS_DIR);
+  return join(gatewayDir(stateDir), GATEWAY_TOKENS_DIR);
+}
+
+/**
+ * Remove what an earlier version wrote to the shared `proxy/` directory that
+ * every sidecar mounted: the gateway config (keys), its token check and grants.
+ */
+function removeLegacyGatewayFiles(stateDir: string): void {
+  const legacy = join(stateDir, "proxy");
+  for (const f of ["model-gateway.conf", MODEL_GATEWAY_NJS_FILE]) rmSync(join(legacy, f), { force: true });
+  rmSync(join(legacy, GATEWAY_TOKENS_DIR), { recursive: true, force: true });
 }
 
 /**
@@ -755,7 +770,7 @@ function upstreamUrl(prefix: string, raw: string): URL {
 }
 
 /**
- * Write `<stateDir>/proxy/model-gateway.conf` (mode 0600: it holds keys) and
+ * Write `<stateDir>/proxy/gateway/model-gateway.conf` (mode 0600: it holds keys) and
  * the token check beside it, and return the config's path. A docker
  * deployment with no gateway provider gets the key-free stub (the sidecar
  * always runs); every other backend gets nothing, and a stale file is removed
@@ -772,8 +787,11 @@ export async function writeModelGatewayConfig(
   backend: SandboxBackend = "docker",
   onWarn: (msg: string, fields: Record<string, unknown>) => void = () => undefined,
 ): Promise<string | undefined> {
-  const dir = join(stateDir, "proxy");
+  const dir = gatewayDir(stateDir);
   const path = join(dir, "model-gateway.conf");
+  removeLegacyGatewayFiles(stateDir);
+  // Always present: compose mounts it as a volume subpath, which must exist.
+  mkdirSync(dir, { recursive: true });
   // Only docker runs use the gateway; elsewhere a key file would be a needless
   // second copy of the key.
   if (backend !== "docker") {

@@ -151,14 +151,16 @@ services:
     restart: unless-stopped
     command: ["-conf", "/app/data/proxy/Corefile.strict"]
     volumes:
-      # Only the generated config directory, read-only: never the state DB,
-      # sessions, clones or credential store in the rest of agent-data.
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
       - type: volume
         source: agent-data
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -171,14 +173,16 @@ services:
     restart: unless-stopped
     command: ["-conf", "/app/data/proxy/Corefile.open"]
     volumes:
-      # Only the generated config directory, read-only: never the state DB,
-      # sessions, clones or credential store in the rest of agent-data.
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
       - type: volume
         source: agent-data
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -192,14 +196,16 @@ services:
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-strict.conf", "-g", "daemon off;"]
     volumes:
-      # Only the generated config directory, read-only: never the state DB,
-      # sessions, clones or credential store in the rest of agent-data.
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
       - type: volume
         source: agent-data
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -219,14 +225,16 @@ services:
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-open.conf", "-g", "daemon off;"]
     volumes:
-      # Only the generated config directory, read-only: never the state DB,
-      # sessions, clones or credential store in the rest of agent-data.
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
       - type: volume
         source: agent-data
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -243,8 +251,8 @@ services:
   # (it holds .40 on both and listens only there) with a
   # placeholder key; it swaps in the real key and forwards over HTTPS on
   # proxy-egress. Its config (mode 0600, written by the harness/egress-init)
-  # holds the keys, so it mounts ONLY the proxy config directory — not the
-  # rest of agent-data. Not on `internal`, like the firewalls. Runs by
+  # holds the keys, so it mounts ONLY its own config directory (proxy/gateway)
+  # — not the rest of agent-data, and no other sidecar mounts that one. Not on `internal`, like the firewalls. Runs by
   # default: on docker every provider whose key is set goes through it unless
   # the operator opts out (`sandbox.modelGateway: false`); with nothing to
   # carry, its config answers 404 to everything. Each request must carry the
@@ -264,7 +272,7 @@ services:
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/gateway
     depends_on:
       egress-init:
         condition: service_completed_successfully
@@ -296,14 +304,16 @@ services:
     # move together if a future image changes its user.
     command: ["--config=/app/data/proxy/otel-collector.yaml"]
     volumes:
-      # Only the generated config directory, read-only: never the state DB,
-      # sessions, clones or credential store in the rest of agent-data.
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
       - type: volume
         source: agent-data
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/otel
     depends_on:
       egress-init:
         condition: service_completed_successfully

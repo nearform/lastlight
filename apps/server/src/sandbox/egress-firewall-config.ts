@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { dockerSandboxAllowlist, mergeAllowlist } from "./egress-allowlist.js";
 import { isIP } from "node:net";
@@ -9,6 +9,7 @@ import {
   SANDBOX_OPEN_SUBNET,
   SANDBOX_STRICT_IP_RANGE,
   SANDBOX_STRICT_SUBNET,
+  SIDECAR_CONFIG_SUBPATHS,
   type SandboxEgressMode,
 } from "./sandbox-networks.js";
 
@@ -517,12 +518,12 @@ ${hardDenyZones}`;
 
 /**
  * Write the firewall config files (two nginx confs, the open guard, two
- * Corefiles) under $STATE_DIR/proxy/. Idempotent.
- * Returns the directory path. Compose bind-mounts this dir into the
- * coredns + nginx containers read-only.
+ * Corefiles) under $STATE_DIR/proxy/firewall/. Idempotent.
+ * Returns the directory path. Compose mounts this dir, and only this dir,
+ * into the coredns + nginx containers read-only.
  */
 export function writeEgressFirewallConfigs(stateDir: string): string {
-  const dir = join(stateDir, "proxy");
+  const dir = join(stateDir, SIDECAR_CONFIG_SUBPATHS.firewall);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "nginx-strict.conf"), renderNginxStrictConf());
   writeFileSync(join(dir, "nginx-open.conf"), renderNginxOpenConf());
@@ -703,7 +704,8 @@ ${pipelineBlocks.join("\n")}
 }
 
 /**
- * Write the in-network collector config to $STATE_DIR/proxy/otel-collector.yaml.
+ * Write the in-network collector config to $STATE_DIR/proxy/otel/otel-collector.yaml
+ * (its own directory: no other sidecar mounts it).
  * Mode 0600 — it can contain backend auth headers. Called at harness boot
  * (and by the compose `egress-init` one-shot) so the file exists before the
  * `otel-collector` service reads it. `opts.active` gates forwarding — see
@@ -712,8 +714,10 @@ ${pipelineBlocks.join("\n")}
  * via `otelForwardActiveFromEnv`.
  */
 export function writeOtelCollectorConfig(stateDir: string, opts: { active: boolean; env?: NodeJS.ProcessEnv }): string {
-  const dir = join(stateDir, "proxy");
+  const dir = join(stateDir, SIDECAR_CONFIG_SUBPATHS.otel);
   mkdirSync(dir, { recursive: true });
+  // An earlier version wrote it to the shared proxy/ directory every sidecar mounted.
+  rmSync(join(stateDir, "proxy", "otel-collector.yaml"), { force: true });
   const path = join(dir, "otel-collector.yaml");
   // Mode 0600 — it can carry backend auth headers. In the docker deployment
   // the writer (harness/egress-init, gosu'd to `lastlight`) and the collector

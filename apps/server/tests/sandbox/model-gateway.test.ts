@@ -272,19 +272,19 @@ describe("model gateway nginx config", () => {
     expect(renderModelGatewayConf(env)).toBeUndefined();
   });
 
-  it("writer: 0600 file in <stateDir>/proxy", async () => {
+  it("writer: 0600 file in <stateDir>/proxy/gateway", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
     const path = (await writeModelGatewayConfig(stateDir, env))!;
-    expect(path).toBe(join(stateDir, "proxy", "model-gateway.conf"));
+    expect(path).toBe(join(stateDir, "proxy", "gateway", "model-gateway.conf"));
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
   it("writer: tightens an existing file's mode to 0600", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
-    mkdirSync(join(stateDir, "proxy"));
-    writeFileSync(join(stateDir, "proxy", "model-gateway.conf"), "old", { mode: 0o644 });
+    mkdirSync(join(stateDir, "proxy", "gateway"), { recursive: true });
+    writeFileSync(join(stateDir, "proxy", "gateway", "model-gateway.conf"), "old", { mode: 0o644 });
     const path = (await writeModelGatewayConfig(stateDir, env))!;
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });

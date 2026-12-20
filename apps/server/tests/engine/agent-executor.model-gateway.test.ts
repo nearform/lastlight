@@ -107,7 +107,7 @@ describe("executor: model gateway (docker)", () => {
 
 describe("executor: per-phase gateway grants (docker)", () => {
   const grantFiles = (stateDir: string) => {
-    const dir = join(stateDir, "proxy", GATEWAY_TOKENS_DIR);
+    const dir = join(stateDir, "proxy", "gateway", GATEWAY_TOKENS_DIR);
     return existsSync(dir) ? readdirSync(dir) : [];
   };
 
@@ -134,7 +134,7 @@ describe("executor: per-phase gateway grants (docker)", () => {
     const grant = grantGatewayAccess(stateDir);
     const env = await resolveModelCredentials("acme/some-model", "docker", stateDir, grant);
     expect(env).toEqual({ ACME_API_KEY: grant.token });
-    const file = join(stateDir, "proxy", GATEWAY_TOKENS_DIR, createHash("sha256").update(grant.token).digest("hex"));
+    const file = join(stateDir, "proxy", "gateway", GATEWAY_TOKENS_DIR, createHash("sha256").update(grant.token).digest("hex"));
     expect(readFileSync(file, "utf8").split("\n")[1]).toBe("acme");
     grant.revoke();
   });

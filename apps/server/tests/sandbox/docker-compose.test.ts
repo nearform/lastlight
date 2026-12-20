@@ -280,8 +280,9 @@ describe("docker-compose egress topology", () => {
 
   // Every sandbox-reachable sidecar reads only its config: none may see the
   // state DB, sessions, clones or the credential store under /app/data.
+  // Which subdirectory each one mounts is pinned in sidecar-config-dirs.test.ts.
   it.each(["model-gateway", "otel-collector", ...FIREWALL_SERVICES])(
-    "%s mounts only the proxy config directory, read-only — not the whole agent-data volume",
+    "%s mounts only its own config directory under proxy/, read-only — not the whole agent-data volume",
     (svc) => {
       const volumes = compose.services[svc]?.volumes ?? [];
       expect(volumes).toHaveLength(1);
@@ -290,7 +291,7 @@ describe("docker-compose egress topology", () => {
         source: "agent-data",
         target: "/app/data/proxy",
         read_only: true,
-        volume: { subpath: "proxy" },
+        volume: { subpath: expect.stringMatching(/^proxy\/[a-z]+$/) },
       });
     },
   );

@@ -90,3 +90,22 @@ export function sandboxEgressMode(unrestricted: boolean): SandboxEgressMode {
 export function defaultSandboxNetworkName(mode: SandboxEgressMode): string {
   return `lastlight_${SANDBOX_NETWORKS[mode].composeKey}`;
 }
+
+/**
+ * Where each sandbox-facing sidecar's generated config lives: a directory
+ * under the state dir, and the `volume.subpath` of `agent-data` compose mounts
+ * (read-only, at {@link SIDECAR_CONFIG_MOUNT}) into that sidecar and no other.
+ * So the DNS and SNI firewalls never see the model gateway's provider keys or
+ * the collector's backend auth headers, and those two never see each other's.
+ */
+export const SIDECAR_CONFIG_SUBPATHS = {
+  /** Both CoreDNS and both egress nginx: Corefiles, nginx confs, the open guard. */
+  firewall: "proxy/firewall",
+  /** The model gateway: its conf (provider keys), token check and grants. */
+  gateway: "proxy/gateway",
+  /** The OTel collector: its config (backend auth headers). */
+  otel: "proxy/otel",
+} as const;
+
+/** Where every sidecar sees its own config directory. */
+export const SIDECAR_CONFIG_MOUNT = "/app/data/proxy";
