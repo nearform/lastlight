@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "fs";
-import { resolve } from "path";
+import { execFileSync } from "child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
 import { parse } from "yaml";
 import {
   COREDNS_OPEN_IP,
@@ -313,5 +315,86 @@ describe("docker-compose egress topology", () => {
   it("egress-init also writes the model gateway config", () => {
     const command = JSON.stringify(compose.services["egress-init"]?.command);
     expect(command).toContain("writeModelGatewayConfig(d,process.env,c.sandbox)");
+  });
+});
+
+/**
+ * The internet-facing Caddy container gets only DOMAIN, never the shared
+ * secrets file. A one-shot `caddy-env` (no network) reads the secrets file
+ * through compose's own env_file parsing and writes DOMAIN alone to a volume;
+ * Caddy's entrypoint exports it from there.
+ */
+describe("caddy env", () => {
+  type Svc = {
+    env_file?: unknown;
+    environment?: unknown;
+    entrypoint?: string[];
+    volumes?: string[];
+    depends_on?: Record<string, { condition?: string }>;
+    network_mode?: string;
+    networks?: unknown;
+    ports?: unknown;
+    restart?: string;
+  };
+  const caddy = compose.services.caddy as Svc;
+  const caddyEnv = compose.services["caddy-env"] as Svc;
+
+  /** A compose `$$` is a literal `$` once compose has interpolated the file. */
+  const shellOf = (svc: Svc): string => {
+    const ep = svc.entrypoint ?? [];
+    expect(ep.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    return ep[2].replaceAll("$$", "$");
+  };
+
+  it("caddy has no env_file and no environment beyond what its entrypoint sets", () => {
+    expect(caddy.env_file).toBeUndefined();
+    expect(caddy.environment).toBeUndefined();
+  });
+
+  it("caddy-env reads the secrets file but has no network and no ports, and caddy waits for it", () => {
+    expect(JSON.stringify(caddyEnv.env_file)).toContain("./instance/secrets/.env");
+    expect(caddyEnv.network_mode).toBe("none");
+    expect(caddyEnv.networks).toBeUndefined();
+    expect(caddyEnv.ports).toBeUndefined();
+    expect(caddyEnv.restart).toBe("no");
+    expect(caddy.depends_on?.["caddy-env"]?.condition).toBe("service_completed_successfully");
+    expect(caddyEnv.volumes).toContain("caddy-env:/out");
+    expect(caddy.volumes).toContain("caddy-env:/run/caddy-env:ro");
+  });
+
+  it("passes DOMAIN, and only DOMAIN, from caddy-env through to caddy's process env", () => {
+    const dir = mkdtempSync(join(tmpdir(), "caddy-env-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      // Stand-in for the caddy binary: prints the env it was exec'd with.
+      writeFileSync(join(bin, "caddy"), "#!/bin/sh\nenv\n", { mode: 0o755 });
+      const writer = shellOf(caddyEnv).replaceAll("/out/", `${dir}/`);
+      execFileSync("/bin/sh", ["-c", writer], {
+        env: { PATH: process.env.PATH, DOMAIN: "bot.example.com", GITHUB_APP_PRIVATE_KEY: "secret" },
+      });
+      expect(readFileSync(join(dir, "domain"), "utf-8")).toBe("bot.example.com");
+
+      const reader = shellOf(caddy).replaceAll("/run/caddy-env/", `${dir}/`);
+      const out = execFileSync("/bin/sh", ["-c", reader], {
+        env: { PATH: `${bin}:${process.env.PATH}` },
+        encoding: "utf-8",
+      });
+      expect(out.split("\n")).toContain("DOMAIN=bot.example.com");
+      expect(out).not.toContain("secret");
+
+      // Unset or empty DOMAIN stays unset in caddy: Caddy substitutes a set but
+      // empty variable as empty, so only unset reaches the Caddyfile's
+      // `{$DOMAIN:localhost}` fallback.
+      execFileSync("/bin/sh", ["-c", writer], { env: { PATH: process.env.PATH } });
+      expect(readFileSync(join(dir, "domain"), "utf-8")).toBe("");
+      const noDomain = execFileSync("/bin/sh", ["-c", reader], {
+        env: { PATH: `${bin}:${process.env.PATH}` },
+        encoding: "utf-8",
+      });
+      expect(noDomain).not.toMatch(/^DOMAIN=/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

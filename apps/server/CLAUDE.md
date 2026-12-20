@@ -1958,7 +1958,10 @@ Deploy defaults worth knowing:
   GID 0) and logs a `WARNING` when the socket is not group read/write — fix that
   on the host.
 - **`DOMAIN`** — production needs the real public hostname; empty or unset
-  falls back to `localhost` with Caddy's internal CA (local use only).
+  falls back to `localhost` with Caddy's internal CA (local use only). Caddy
+  receives DOMAIN alone: the one-shot `caddy-env` service copies it out of
+  `instance/secrets/.env`, and the internet-facing Caddy container never gets
+  the rest of that file.
 - **Caddy** sends `Strict-Transport-Security` and
   `X-Content-Type-Options: nosniff` and strips `Server`. The harness adds
   `nosniff`, `X-Frame-Options: DENY`, a CSP of `script-src 'self';

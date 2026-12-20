@@ -99,8 +99,8 @@ printf 'managedRepos:\\n  - your-org/repo-one\\n' > instance/config.yaml`} />
 			<h3 style="color: var(--teal);">Docker-free, for local development (native + gondolin)</h3>
 			<p>On a Linux host with <code>/dev/kvm</code> exposed, the <a href="https://github.com/nearform/lastlight/blob/main/apps/server/deploy/native/README.md" target="_blank" rel="noopener">native systemd deploy</a> runs the harness directly under systemd and uses gondolin for sandboxing — no Docker required. gondolin runs file search, the GitHub tools, host git and command phases on the host, so it is for local development and trusted repositories only, not a security boundary for untrusted ones. Production uses the Docker deploy below.</p>
 		</div>
-		<CodeBlock lang="bash" code={`# DOMAIN lives in instance/secrets/.env (read by Caddy via env_file) —
-# no repo-root .env needed.
+		<CodeBlock lang="bash" code={`# DOMAIN lives in instance/secrets/.env (Caddy receives DOMAIN alone, never
+# the rest of the file) — no repo-root .env needed.
 
 # Build and start
 docker compose up -d

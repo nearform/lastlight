@@ -327,6 +327,23 @@ services:
         ipv4_address: 172.30.2.30
       proxy-egress: {}
 
+  # One-shot: hands Caddy its DOMAIN and nothing else from the overlay secrets
+  # file. Compose parses instance/secrets/.env into this container's env (the
+  # same parsing the agent gets); it writes DOMAIN alone to the caddy-env
+  # volume and exits. No network, no ports. Runs on every `up`, before caddy.
+  caddy-env:
+    image: caddy:2-alpine
+    restart: "no"
+    network_mode: none
+    env_file:
+      - path: ./instance/secrets/.env
+        required: false
+    volumes:
+      - caddy-env:/out
+    entrypoint:
+      ["/bin/sh", "-c",
+       "printf '%s' \"$${DOMAIN:-}\" > /out/domain.tmp && mv /out/domain.tmp /out/domain"]
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -337,12 +354,22 @@ services:
       - ./apps/server/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+      - caddy-env:/run/caddy-env:ro
     # Caddyfile uses `{$DOMAIN:localhost}` (Caddy's own env substitution), so
-    # DOMAIN just needs to be in the container env. Read it from the overlay
-    # secrets file directly — no repo-root .env / ${DOMAIN} interpolation.
-    env_file:
-      - path: ./instance/secrets/.env
-        required: false
+    # DOMAIN just needs to be in the process env. The internet-facing container
+    # never sees the shared secrets file: caddy-env (above) copies DOMAIN alone
+    # out of it, and this entrypoint exports that one value (left unset when
+    # empty, so `{$DOMAIN:localhost}` falls back) before starting Caddy with
+    # the image's default command. An overlay Caddyfile that needs
+    # more variables adds them to this service in its compose override.
+    # After changing DOMAIN: `lastlight server start caddy` (reruns caddy-env),
+    # then `lastlight server restart caddy`.
+    depends_on:
+      caddy-env:
+        condition: service_completed_successfully
+    entrypoint:
+      ["/bin/sh", "-c",
+       "d=\"$$(cat /run/caddy-env/domain)\"; if [ -n \"$$d\" ]; then DOMAIN=\"$$d\"; export DOMAIN; fi; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"]
     # Caddy's memory footprint is tiny (typically <50 MB even under load).
     mem_limit: 256m
     memswap_limit: 256m
@@ -405,6 +432,7 @@ volumes:
   # used; remove it with `docker volume rm lastlight_pkg-cache`.
   caddy-data:
   caddy-config:
+  caddy-env:        # one file: the DOMAIN caddy-env hands to caddy
   # Only ever populated when the `postgres` profile is up. Declared
   # unconditionally because compose requires every referenced volume to exist,
   # profile or not — an empty declaration costs nothing.
