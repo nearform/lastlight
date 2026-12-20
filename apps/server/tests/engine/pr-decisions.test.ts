@@ -1512,6 +1512,44 @@ describe("isGeneratedPath", () => {
     expect(isGeneratedPath("src/api.generated.json", everything)).toBe(true);
   });
 
+  it("never treats an install manifest or toolchain pin as generated, whatever the config", () => {
+    const everything = ["**", "**/*", "**/*.json", "**/*.toml", "**/*.txt", "**/*.xml", "**/*.yml"];
+    for (const path of [
+      "package.json",
+      "packages/a/package.json",
+      "go.mod",
+      "go.work",
+      "Cargo.toml",
+      "crates/x/Cargo.toml",
+      "pyproject.toml",
+      "requirements.txt",
+      "requirements-dev.txt",
+      "requirements/prod.txt",
+      "constraints.txt",
+      "setup.cfg",
+      "Pipfile",
+      "Gemfile",
+      "x.gemspec",
+      "composer.json",
+      "pom.xml",
+      "gradle/wrapper/gradle-wrapper.properties",
+      "deno.json",
+      "pubspec.yaml",
+      "environment.yml",
+      "Directory.Packages.props",
+      "app/app.csproj",
+      "nuget.config",
+      "Project.toml",
+      ".cargo/config.toml",
+      ".tool-versions",
+    ]) {
+      expect(isGeneratedPath(path, everything), path).toBe(false);
+      expect(hasMaterialChange([path], everything), path).toBe(true);
+    }
+    // Lockfiles stay generated-capable: their content has its own check.
+    expect(isGeneratedPath("Package.resolved", everything)).toBe(true);
+  });
+
   it("never treats source, markup or compiled code as generated, whatever its name or the config", () => {
     const everything = ["**", "**/*.generated.*", "**/__generated__/**", "**/*.min.js"];
     for (const path of [

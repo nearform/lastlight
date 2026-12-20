@@ -54,10 +54,57 @@ const NEVER_GENERATED_BASENAMES = new Set([
   ".pnpmfile.cjs",
   ".pnpmfile.mjs",
   "pnpm-workspace.yaml",
+  // Install manifests: what an install fetches, and the scripts it runs.
+  "package.json",
+  "deno.json",
+  "deno.jsonc",
+  "bunfig.toml",
+  "go.mod",
+  "go.work",
+  "cargo.toml",
+  "rust-toolchain",
+  "rust-toolchain.toml",
+  "pyproject.toml",
+  "setup.cfg",
+  "pipfile",
+  "pip.conf",
+  "environment.yml",
+  "environment.yaml",
+  "gemfile",
+  "composer.json",
+  "pom.xml",
+  "gradle.properties",
+  "gradle-wrapper.properties",
+  "maven-wrapper.properties",
+  "build.sbt",
+  "pubspec.yaml",
+  "podfile",
+  "cartfile",
+  "project.toml",
+  "vcpkg.json",
+  "conanfile.txt",
+  "nuget.config",
+  "packages.config",
+  "directory.packages.props",
+  "directory.build.props",
+  "directory.build.targets",
+  "global.json",
+  ".tool-versions",
+  "mise.toml",
+  ".mise.toml",
+  ".nvmrc",
+  ".node-version",
+  ".python-version",
 ]);
 
-/** Basename prefixes (lowercased): `Dockerfile`, `Dockerfile.dev`, … */
+/**
+ * Basename prefixes (lowercased): `Dockerfile`, `Dockerfile.dev`, … and the
+ * pip requirement / constraint files (`requirements-dev.txt`,
+ * `constraints.txt`) — those only with a `.txt` / `.in` extension, see
+ * {@link isNeverGeneratedPath}.
+ */
 const NEVER_GENERATED_PREFIXES = ["dockerfile", "containerfile"];
+const PIP_REQUIREMENT_PREFIXES = ["requirements", "constraints"];
 
 /** Basename suffixes (lowercased): shell, batch and container build files. */
 const NEVER_GENERATED_SUFFIXES = [
@@ -71,6 +118,11 @@ const NEVER_GENERATED_SUFFIXES = [
   ".mk",
   ".dockerfile",
   ".containerfile",
+  // Install manifests by extension: Ruby gemspecs, .NET project files.
+  ".gemspec",
+  ".csproj",
+  ".fsproj",
+  ".vbproj",
 ];
 
 /**
@@ -95,14 +147,28 @@ const SOURCE_EXTENSIONS = new Set([
 ]);
 
 /** Directory names (lowercased): any path with one of these as a segment. */
-const NEVER_GENERATED_DIRS = new Set([".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab"]);
+const NEVER_GENERATED_DIRS = new Set([
+  ".github",
+  ".circleci",
+  ".buildkite",
+  ".husky",
+  ".devcontainer",
+  ".gitlab",
+  // Package-manager config directories (registry, sources, wrappers).
+  ".cargo",
+  ".mvn",
+  ".yarn",
+]);
 
 /**
  * Is this path excluded from `review.generatedPaths` whatever the config says?
  *
  * The single list of paths a push may never slip past a review by calling them
  * generated: CI configuration, scripts, container and make files, source and
- * compiled code (by extension, {@link SOURCE_EXTENSIONS}), and the
+ * compiled code (by extension, {@link SOURCE_EXTENSIONS}), the install
+ * manifests that declare what an install fetches and which scripts it runs
+ * (`package.json`, `go.mod`, `Cargo.toml`, `pyproject.toml`, `requirements*.txt`,
+ * `Gemfile`, `composer.json`, `pom.xml`, `build.gradle*`, …), and the
  * package-manager config that decides where an install fetches from.
  */
 export function isNeverGeneratedPath(path: string): boolean {
@@ -111,6 +177,11 @@ export function isNeverGeneratedPath(path: string): boolean {
   if (segments.slice(0, -1).some((s) => NEVER_GENERATED_DIRS.has(s))) return true;
   if (NEVER_GENERATED_BASENAMES.has(base)) return true;
   if (NEVER_GENERATED_PREFIXES.some((p) => base.startsWith(p))) return true;
+  if (base.endsWith(".txt") || base.endsWith(".in")) {
+    // `requirements-dev.txt`, `constraints.txt`, `requirements/prod.txt`.
+    if (PIP_REQUIREMENT_PREFIXES.some((p) => base.startsWith(p))) return true;
+    if (segments.slice(0, -1).includes("requirements")) return true;
+  }
   const dot = base.lastIndexOf(".");
   if (dot >= 0 && SOURCE_EXTENSIONS.has(base.slice(dot))) return true;
   return NEVER_GENERATED_SUFFIXES.some((s) => base.endsWith(s));

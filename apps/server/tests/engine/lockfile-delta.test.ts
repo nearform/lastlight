@@ -206,6 +206,29 @@ describe("lockfile recognition", () => {
     for (const p of ["go.sum", "bun.lockb", "Gemfile.lock", "poetry.lock"]) expect(isLockfilePath(p)).toBe(true);
     expect(isLockfilePath("src/lock.ts")).toBe(false);
   });
+
+  it("recognises Swift, Gradle, Julia, conda and the other common lockfile spellings", () => {
+    for (const p of [
+      "Package.resolved",
+      "App.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+      "Cartfile.resolved",
+      "buildscript-gradle.lockfile",
+      "gradle/dependency-locks/compileClasspath.lockfile",
+      "Manifest.toml",
+      "JuliaManifest.toml",
+      "conda-lock.yml",
+      "conda-lock.yaml",
+      "go.work.sum",
+      "vcpkg-lock.json",
+      "shrinkwrap.yaml",
+      "flake.lock",
+      "deno.lock",
+      "pixi.lock",
+    ]) {
+      expect(isLockfilePath(p), p).toBe(true);
+    }
+    for (const p of ["src/resolved.ts", "docs/lockfile.md", "Manifest.md"]) expect(isLockfilePath(p), p).toBe(false);
+  });
 });
 
 describe("verifyLockfileDelta", () => {

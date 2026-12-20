@@ -52,7 +52,34 @@ export function lockfileKind(path: string): LockfileKind | null {
   return null;
 }
 
-const OTHER_LOCKFILE_NAMES = new Set(["go.sum", "bun.lock", "packages.lock.json", "gradle.lockfile"]);
+/** Exact lockfile basenames (lowercased) no suffix rule below catches. */
+const OTHER_LOCKFILE_NAMES = new Set([
+  "go.sum",
+  "go.work.sum",
+  "bun.lock",
+  "packages.lock.json",
+  "shrinkwrap.yaml",
+  "conda-lock.yml",
+  "conda-lock.yaml",
+  "manifest.toml",
+  "juliamanifest.toml",
+]);
+
+/**
+ * Lockfile basename suffixes (lowercased): `*.lock` (Cargo, Gemfile, poetry,
+ * uv, flake, deno, pixi, …), `bun.lockb`, Gradle's `*.lockfile`, SwiftPM's
+ * `Package.resolved` and Carthage's `Cartfile.resolved`, and `*-lock.json` / `*-lock.yaml` /
+ * `*-lock.yml` (`vcpkg-lock.json`, `conda-lock.yml`).
+ */
+const LOCKFILE_SUFFIXES = [
+  ".lock",
+  ".lockb",
+  ".lockfile",
+  ".resolved",
+  "-lock.json",
+  "-lock.yaml",
+  "-lock.yml",
+];
 
 /**
  * Is this path a dependency lockfile of any ecosystem? Recognition is broader
@@ -64,8 +91,7 @@ export function isLockfilePath(path: string): boolean {
   return (
     lockfileKind(path) !== null ||
     OTHER_LOCKFILE_NAMES.has(base) ||
-    base.endsWith(".lock") ||
-    base.endsWith(".lockb")
+    LOCKFILE_SUFFIXES.some((s) => base.endsWith(s) && base.length > s.length)
   );
 }
 

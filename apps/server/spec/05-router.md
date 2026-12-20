@@ -1117,16 +1117,25 @@ Two consequences worth stating outright:
   full repo-relative paths only (a linear segment-wise matcher,
   `src/engine/generated-paths.ts`), and `isNeverGeneratedPath` excludes
   `.github/`, scripts (`*.sh`, `*.ps1`, `*.bat`, …), `Dockerfile*`,
-  `*.Dockerfile`, Makefiles, other CI/install config and any source,
-  markup or compiled file by extension (`.ts`, `.js`, `.py`, `.go`,
-  `.html`, `.wasm`, …) whatever the config says or the file name claims. **Lockfiles under an APPROVE:** when the prior review is an APPROVE
+  `*.Dockerfile`, Makefiles, other CI/install config, the install
+  manifests (`package.json`, `go.mod`, `Cargo.toml`, `pyproject.toml`,
+  `requirements*.txt`, `Gemfile`, `*.gemspec`, `composer.json`, `pom.xml`,
+  `build.gradle*`, `*.csproj`, toolchain pins such as `.tool-versions`, …)
+  and any source, markup or compiled file by extension (`.ts`, `.js`, `.py`,
+  `.go`, `.html`, `.wasm`, …) whatever the config says or the file name
+  claims. **Lockfiles under an APPROVE:** a lockfile is recognised broadly
+  (`isLockfilePath`: `*.lock`, `*.lockb`, `*.lockfile`, `*.resolved` such as
+  SwiftPM's `Package.resolved`, `*-lock.json|yaml|yml`, `go.sum`,
+  `go.work.sum`, `Manifest.toml`, `conda-lock.yml`, …) so an unsupported one
+  still blocks the carry-over; when the prior review is an APPROVE
   and the delta holds a lockfile, `resolvePrState` runs the deterministic
   check in `src/engine/lockfile-delta.ts` (npm v2/v3, pnpm v6+, yarn classic
   and berry; base and head blobs read through `GitHubClient.getFileAtRef`,
   8 MiB cap) into `PrState.lockfileDeltaCheck`: every changed resolved URL
   must use an origin the base lockfile already used, and every changed package
-  must also have changed in a `package.json` in the same delta. Anything else
-  (`null`, a failure, an unsupported lockfile) dispatches. CHANGES_REQUESTED
+  must also have changed in a `package.json` in the same delta (and since a
+  `package.json` is never generated, such a delta gets a full review anyway).
+  Anything else (`null`, a failure, an unsupported lockfile) dispatches. CHANGES_REQUESTED
   and COMMENT verdicts carry over without the check.
 - **A merge from the base is not a new change** (issue #378). The gate above
   asks whether the delta since our last review is all derived output, and a
