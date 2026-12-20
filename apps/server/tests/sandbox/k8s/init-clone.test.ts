@@ -142,21 +142,21 @@ describe("buildCloneInitContainer reuse refresh (Task 18b)", () => {
     // `<base>`, and the fix prompt's step-1 `git fetch origin {{baseBranch}}`
     // writes FETCH_HEAD and nothing else — leaving the very next
     // `git merge origin/<base>` on the ref it thought it had just moved.
-    expect(scriptText).toContain('remote set-branches --add origin "$base"');
+    expect(scriptText).toContain('remote set-branches --add -- origin "$base"');
     // `set-branches --add` does NOT dedupe and `ensure_base` runs once per
     // phase, so the configured refspecs are READ first and the add is guarded.
     expect(scriptText).toMatch(
-      /config --get-all remote\.origin\.fetch[^\n]*grep -qxF "\$dest"[\s\S]{0,120}remote set-branches --add origin "\$base"/,
+      /config --get-all remote\.origin\.fetch[^\n]*grep -qxF "\$dest"[\s\S]{0,120}remote set-branches --add -- origin "\$base"/,
     );
     // Best-effort: a second line of defence, never a reason to fail provisioning.
-    expect(scriptText).toMatch(/remote set-branches --add origin "\$base" \|\| true/);
+    expect(scriptText).toMatch(/remote set-branches --add -- origin "\$base" \|\| true/);
   });
 
   it("keeps the refspec add inside ensure_base's guard (no base / recreate ⇒ untouched)", () => {
     const lines = scriptText.split("\n");
     const defAt = lines.findIndex((l) => l.trim() === "ensure_base() {");
     const guardLineAt = lines.findIndex((l, i) => i > defAt && l.includes('[ "$base" != "$branch" ]'));
-    const addAt = lines.findIndex((l) => l.includes("remote set-branches --add origin"));
+    const addAt = lines.findIndex((l) => l.includes("remote set-branches --add -- origin"));
     const closeAt = lines.findIndex((l, i) => i > defAt && l === "}");
     expect(guardLineAt).toBeGreaterThan(defAt);
     expect(addAt).toBeGreaterThan(guardLineAt); // after `[ -n "$base" ] … || return 0`

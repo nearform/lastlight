@@ -181,7 +181,7 @@ const CLONE_SCRIPT = [
   // configured refspecs first. Best-effort — a second line of defence, not the
   // mechanism (the explicit `dest` refspec below is).
   '  git -C "$repo_dir" config --get-all remote.origin.fetch 2>/dev/null | grep -qxF "$dest" \\',
-  '    || git -C "$repo_dir" remote set-branches --add origin "$base" || true',
+  '    || git -C "$repo_dir" remote set-branches --add -- origin "$base" || true',
   // Always fetch with an EXPLICIT `--depth`: a bare fetch into a shallow
   // repository has awkward depth semantics and can deepen much further than
   // intended.
