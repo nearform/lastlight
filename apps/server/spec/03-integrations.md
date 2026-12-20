@@ -728,7 +728,7 @@ refresh token and the client secret never leave the harness process.
 | `GET /admin/api/mcp` | admin | `{ servers: [{ name, transport, url?, auth: "oauth"\|"env"\|"none", enabled, signedIn?, expiresAt?, refreshable?, signInPending?, lastError? }] }` — every configured server, never a secret value |
 | `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean, loopbackPort?: number }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }`; a `loopbackPort` that is not an integer 1024–65535 is **400** |
 | `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the loopback and paste paths |
-| `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration |
+| `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration, then asks the authorization server to revoke the stored refresh and access tokens (RFC 7009) when its metadata names a `revocation_endpoint` (https, or http on loopback); a failed revocation is logged and does not undo the sign-out |
 | `GET /oauth/mcp/callback` | **public** | a small HTML page, `cache-control: no-store` |
 
 An unknown server is **404**, a server without `oauth` **400**, a failure

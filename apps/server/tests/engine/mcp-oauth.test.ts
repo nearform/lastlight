@@ -483,6 +483,47 @@ describe("McpOAuthService — sign-in", () => {
     expect(await svc.accessToken("tracker", { url: fake.url, oauth: {} }, { minValiditySeconds: 60 })).toBeUndefined();
   });
 
+  it("logout asks the authorization server to revoke the refresh and access tokens", async () => {
+    await fake.close();
+    fake = await startFakeMcp({ name: "tracker", oauth: true, revocation: "ok" });
+    servers.tracker = { url: fake.url, oauth: {} };
+    const svc = service();
+    await signIn(svc);
+    const map = JSON.parse(readFileSync(storePath(), "utf8"));
+    const { access_token, refresh_token } = map[mcpAuthKey("tracker", fake.url)].tokens;
+    const clientId = map[mcpAuthKey("tracker", fake.url)].clientInformation.client_id;
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(fake.revocations).toEqual([
+      { token: refresh_token, hint: "refresh_token", clientId },
+      { token: access_token, hint: "access_token", clientId },
+    ]);
+    // The access token a turn may have copied no longer works at the server.
+    const res = await fetch(fake.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("a failed revocation does not stop the logout", async () => {
+    await fake.close();
+    fake = await startFakeMcp({ name: "tracker", oauth: true, revocation: "fail" });
+    servers.tracker = { url: fake.url, oauth: {} };
+    const svc = service();
+    await signIn(svc);
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(fake.revocations).toHaveLength(2);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+  });
+
+  it("logout sends no revocation when the authorization server advertises no endpoint", async () => {
+    const svc = service();
+    await signIn(svc);
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(fake.revocations).toEqual([]);
+  });
+
   it("refuses a sign-in whose ${VAR} client secret the harness env doesn't set, naming the var only", async () => {
     servers.tracker = { url: fake.url, oauth: { clientId: "pre", clientSecret: "${TRACKER_SECRET}" } };
     await expect(service({ env: {} }).startLogin("tracker", { baseUrl: "x" })).rejects.toMatchObject({

@@ -92,6 +92,12 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 /** Each refresh request's time limit. */
 const REFRESH_TIMEOUT_MS = 30_000;
 
+/** Each revocation request's time limit (logout waits for it). */
+const REVOKE_TIMEOUT_MS = 10_000;
+
+/** Hosts a revocation endpoint may use plain http on (pi-mcp's rule for its token endpoint). */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
 /** A request the routes answer with `status` and `message` (never a secret). */
 export class McpOAuthRequestError extends Error {
   constructor(
@@ -409,18 +415,92 @@ export class McpOAuthService {
    * Forget `name`'s tokens and client registration. Returns whether anything
    * was stored. Waits for the server's lock, so a refresh already in flight
    * finishes first and cannot write the tokens back afterwards.
+   *
+   * The stored refresh and access tokens are then revoked at the
+   * authorization server (RFC 7009) when its metadata names a
+   * `revocation_endpoint`: an access token a turn already received stops
+   * working there, not only here. Best effort — a failed revocation is logged
+   * and the local sign-out stands.
    */
   async logout(name: string): Promise<boolean> {
-    const { url } = this.oauthServer(name);
-    return this.withLock(mcpAuthKey(name, url), async () => {
+    const { url, oauth } = this.oauthServer(name);
+    let revocable: McpOAuthState | undefined;
+    const removed = await this.withLock(mcpAuthKey(name, url), async () => {
       // Inside the lock: a sign-in starting concurrently records its pending
       // state under the same lock, so it is either cleared here or started
       // after this logout — never left to complete it.
       for (const [state, p] of this.pending) if (p.server === name) this.pending.delete(state);
       this.generations.set(name, (this.generations.get(name) ?? 0) + 1);
       this.lastErrors.delete(name);
+      revocable = this.store.get(name, url, mcpOAuthFingerprint(oauth));
       return this.store.delete(name, url);
     });
+    // After the local delete, so a slow or failing authorization server can
+    // never leave the tokens usable here.
+    if (revocable?.tokens) await this.revokeTokens(name, url, oauth, revocable);
+    return removed;
+  }
+
+  /**
+   * Revoke `state`'s refresh token, then its access token, at the
+   * authorization server's `revocation_endpoint`. Skipped when the metadata
+   * names none. Never throws; never logs a token.
+   */
+  private async revokeTokens(name: string, url: string, oauth: PiMcpOAuthConfig, state: McpOAuthState): Promise<void> {
+    const fetchFn = this.opts.fetch ?? globalThis.fetch;
+    let endpoint: URL;
+    let headers: Headers;
+    let clientParams: URLSearchParams;
+    try {
+      const metadata =
+        state.discovery?.authorizationServerMetadata ??
+        (
+          await discoverOAuthServerInfo(url, {
+            ...(oauth.authServerMetadataUrl ? { authorizationServerMetadataUrl: new URL(oauth.authServerMetadataUrl) } : {}),
+            ...(this.opts.fetch ? { fetch: this.opts.fetch } : {}),
+            signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+          })
+        ).authorizationServerMetadata;
+      const raw = (metadata as Record<string, unknown> | undefined)?.revocation_endpoint;
+      if (typeof raw !== "string" || raw === "") return;
+      endpoint = new URL(raw);
+      if (endpoint.protocol !== "https:" && !LOOPBACK_HOSTS.has(endpoint.hostname)) {
+        log.warn("MCP token revocation skipped: the revocation endpoint is not https", { server: name });
+        return;
+      }
+      const clientSecret = this.clientSecret(name, oauth);
+      const client: OAuthClientInformationMixed | undefined = oauth.clientId
+        ? { client_id: oauth.clientId, ...(clientSecret ? { client_secret: clientSecret } : {}) }
+        : state.clientInformation;
+      headers = new Headers({ "content-type": "application/x-www-form-urlencoded" });
+      clientParams = new URLSearchParams();
+      if (client?.client_secret) {
+        // As pi-mcp authenticates the token endpoint, so a server that accepts one accepts the other.
+        headers.set("Authorization", `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`);
+      } else if (client) {
+        clientParams.set("client_id", client.client_id);
+      }
+    } catch (err) {
+      log.warn("MCP token revocation skipped", { server: name, reason: describeError(err) });
+      return;
+    }
+    const tokens: Array<[string | undefined, "refresh_token" | "access_token"]> = [
+      [state.tokens?.refresh_token, "refresh_token"],
+      [state.tokens?.access_token, "access_token"],
+    ];
+    for (const [token, hint] of tokens) {
+      if (!token) continue;
+      try {
+        const body = new URLSearchParams(clientParams);
+        body.set("token", token);
+        body.set("token_type_hint", hint);
+        const res = await fetchFn(endpoint, { method: "POST", headers, body, signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS) });
+        await res.body?.cancel();
+        if (!res.ok) log.warn("MCP token revocation was refused", { server: name, tokenType: hint, status: res.status });
+      } catch (err) {
+        log.warn("MCP token revocation failed", { server: name, tokenType: hint, reason: describeError(err) });
+      }
+    }
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
