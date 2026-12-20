@@ -16,19 +16,24 @@ on:
         required: true
         type: string
 
+# Read-only by default. The build job runs third-party package code (the
+# gondolin CLI and its dependency tree), so only the release job, which runs
+# none, holds contents: write.
 permissions:
-  contents: write  # creating/updating a GitHub Release needs write
+  contents: read
 
-# Pin the gondolin CLI used for the build so a published image is
-# byte-stable against a known CLI version. Bump deliberately.
-env:
-  GONDOLIN_VERSION: '0.12.0'
+# The gondolin CLI is the one agentic-pi depends on, at the version the
+# workspace lockfile pins: installed with --frozen-lockfile (integrity-checked)
+# and --ignore-scripts, never fresh from the registry. Bump it in
+# packages/agentic-pi/package.json and the lockfile, deliberately.
 
 jobs:
   build:
     name: build (${{ matrix.arch }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +60,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -71,15 +79,19 @@ jobs:
             qemu-system-x86 qemu-system-arm qemu-utils \
             lz4 cpio e2fsprogs
 
-      - name: Install gondolin CLI
-        run: npm install -g "@earendil-works/gondolin@${GONDOLIN_VERSION}"
+      # agentic-pi's own dependency tree, as the lockfile resolved it, with no
+      # lifecycle scripts (ssh2's optional native build is not needed).
+      - name: Install gondolin CLI (workspace lockfile)
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter agentic-pi
 
       - name: Build image
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          gondolin build \
-            --config packages/agentic-pi/images/agentic-pi-dev/build-config.json \
-            --arch "${{ matrix.arch }}" \
-            --output "./out-${{ matrix.arch }}"
+          pnpm --filter agentic-pi exec gondolin build \
+            --config "$GITHUB_WORKSPACE/packages/agentic-pi/images/agentic-pi-dev/build-config.json" \
+            --arch "$ARCH" \
+            --output "$GITHUB_WORKSPACE/out-$ARCH"
 
       # Tar the output dir so the per-arch artifact is a single file.
       # `-C` to avoid leading `./out-<arch>/` segments in the archive.
@@ -112,6 +124,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write  # creating/updating a GitHub Release needs write
 
     steps:
       # Held to the `image-v*` release-tag shape and checked out as a tag
