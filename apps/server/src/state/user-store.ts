@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { nullsToUndefined, tablesOf, type StateClient, type StateTables } from "./client.js";
-import { isUniqueViolation } from "./dialect.js";
+import { changes, isUniqueViolation } from "./dialect.js";
 
 /**
  * Who acted on / triggered a workflow, coarsely. Persisted in the
@@ -103,6 +103,10 @@ export class UserStore {
   }): Promise<User> {
     const { users } = this.t;
     const now = new Date().toISOString();
+    // GitHub frees a renamed account's old login for anyone to register: a row
+    // of another account still holding this login is stale, and must stop
+    // answering to it (it would lend this person its name and avatar).
+    await this.detachLogin(input.login, input.githubId);
     const existing = await this.findByGithubId(input.githubId);
     if (existing) {
       await this.client
@@ -218,6 +222,28 @@ export class UserStore {
       .where(eq(users.githubId, githubId))
       .limit(1);
     return row ? deserialize(row) : null;
+  }
+
+  /**
+   * Clear `login` (case-insensitively) from every row of another GitHub id
+   * than `githubId`: GitHub has told us the login now belongs to that
+   * account (a sign-in, or a signed webhook's `sender`). The stale row keeps
+   * its id, name and history; it no longer resolves by the login. Returns
+   * whether a row was changed.
+   */
+  async detachLogin(login: string, githubId: number): Promise<boolean> {
+    if (!login || !Number.isSafeInteger(githubId)) return false;
+    const { users } = this.t;
+    const result = await this.client
+      .update(users)
+      .set({ login: null, updatedAt: new Date().toISOString() })
+      .where(
+        and(
+          sql`lower(${users.login}) = ${login.toLowerCase()}`,
+          or(isNull(users.githubId), ne(users.githubId, githubId)),
+        ),
+      );
+    return changes(result) > 0;
   }
 
   /** Look up by the GitHub login — the soft join key used across the schema. */

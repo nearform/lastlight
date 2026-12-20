@@ -699,7 +699,7 @@ the Slack OAuth callback upserts a Slack-only row on `slack_user_id` (no
 `login`, no `github_id`). A Slack identity is **never linked to a GitHub row by
 email** — a Slack profile email is not proof of owning the address (workspace
 admins can set it) — and a GitHub row that an older version linked is detached
-on the user's next Slack login. The verified GitHub `login` rides a GitHub
+on the user's next Slack login. GitHub frees a renamed account's old login, so a login is the soft join key only while no other GitHub id holds it: a GitHub sign-in, and every signed webhook's `sender` (login + numeric id, the connector's `onSender` hook), clear that login (case-insensitively) from any row of another `github_id` (`UserStore.detachLogin`); the stale row keeps its id, name and history and no longer lends them to the login. The verified GitHub `login` rides a GitHub
 session's HMAC token so actor-hardcoded routes attribute an action to a real
 person; a Slack session carries no `login`, and the Slack connector attributes
 a Slack-initiated run or approval to the Slack username. **Actor semantics:** a run's

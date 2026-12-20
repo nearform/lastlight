@@ -1313,6 +1313,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       webhookSecret: config.webhookSecret,
       botLogin: config.botLogin,
       app,
+      // A signed delivery names who holds a login now: a dashboard user row of
+      // another GitHub id stops answering to it (its name and avatar are not
+      // shown for this sender's runs and activity).
+      onSender: (login, githubId) => {
+        db.users.detachLogin(login, githubId).catch((err: unknown) => {
+          logger("github").warn("Could not detach a stale login from a user row", { err });
+        });
+      },
       // `envelope.reply` for a GitHub event: the router's and dispatcher's own
       // short replies (the maintainer gate, a hold, approval confirmations),
       // posted as a comment on the issue or PR (#534). A failed post is logged,

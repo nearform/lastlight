@@ -913,6 +913,29 @@ describe("GitHubWebhookConnector — installation repo sync", () => {
     }
   });
 
+  it("reports each delivery's sender login and numeric id to the onSender hook, even on a filtered delivery", async () => {
+    const seen: Array<[string, number]> = [];
+    const conn = new GitHubWebhookConnector({
+      port: 0,
+      webhookSecret: SECRET,
+      botLogin: BOT_LOGIN,
+      onSender: (login, id) => { seen.push([login, id]); },
+    });
+    await postInstallationEvent(conn, "repository", {
+      action: "edited",
+      installation: { id: 1 },
+      repository: { id: 11, full_name: "acme/one", name: "one", owner: { login: "acme" } },
+      sender: { login: "someone", id: 77, type: "User" },
+    });
+    await postInstallationEvent(conn, "repository", {
+      action: "edited",
+      installation: { id: 1 },
+      repository: { id: 11, full_name: "acme/one", name: "one", owner: { login: "acme" } },
+      sender: { login: "noid" },
+    });
+    expect(seen).toEqual([["someone", 77]]);
+  });
+
   it("renames and drops a repo on repository renamed / deleted events", async () => {
     setInstallationRepos("1", [{ name: "acme/one", id: 11 }, { name: "acme/two", id: 12 }]);
     await postInstallationEvent(connector(), "repository", {

@@ -77,6 +77,25 @@ export function runUsersSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(refreshed.avatarUrl).toBe("https://ada.png");
       });
 
+      it("a login another GitHub id signs in with leaves the old row: it no longer resolves by that login", async () => {
+        await db.users.getOrCreateUserByGithub({ githubId: 1, login: "handle", name: "Old Owner", avatarUrl: "https://a/old.png" });
+        // The old owner renamed on GitHub; a different account now holds the login.
+        const fresh = await db.users.getOrCreateUserByGithub({ githubId: 2, login: "handle", name: "New Owner" });
+        expect(fresh.githubId).toBe(2);
+        expect((await db.users.findByLogin("handle"))?.githubId).toBe(2);
+        const old = await db.users.findByGithubId(1);
+        expect(old?.name).toBe("Old Owner");
+        expect(old?.login).toBeUndefined();
+      });
+
+      it("detachLogin clears the login from a row of another GitHub id only", async () => {
+        await db.users.getOrCreateUserByGithub({ githubId: 1, login: "handle" });
+        expect(await db.users.detachLogin("handle", 1)).toBe(false);
+        expect((await db.users.findByLogin("handle"))?.githubId).toBe(1);
+        expect(await db.users.detachLogin("Handle", 9)).toBe(true);
+        expect(await db.users.findByLogin("handle")).toBeNull();
+      });
+
       it("is findable by login and email", async () => {
         await db.users.getOrCreateUserByGithub({ githubId: 42, login: "octocat", email: "octo@example.com" });
         expect((await db.users.findByLogin("octocat"))?.githubId).toBe(42);

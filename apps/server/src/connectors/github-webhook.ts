@@ -131,6 +131,13 @@ export interface GitHubWebhookConfig {
    */
   onBoardChanged?: (repo: string) => void;
   /**
+   * Every signed delivery's `sender` (login + numeric id), before any
+   * filtering: GitHub vouches that the login belongs to that id now, so a
+   * stale `users` row of another id holding the login can be detached
+   * (`UserStore.detachLogin`). A side effect; failures never cost the delivery.
+   */
+  onSender?: (login: string, githubId: number) => void;
+  /**
    * A formal review the bot's own account submitted (`pull_request_review`
    * `submitted`, reviewer = `botLogin`), from any repo the App is installed
    * on. The harness-wide review guard (`handlers/own-review-check.ts`)
@@ -315,6 +322,16 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         payload.installation?.id,
         payload.installation?.account?.type,
       );
+
+      const senderLogin = payload.sender?.login;
+      const senderId = payload.sender?.id;
+      if (typeof senderLogin === "string" && senderLogin && Number.isSafeInteger(senderId)) {
+        try {
+          this.config.onSender?.(senderLogin, senderId);
+        } catch (err: unknown) {
+          log.debug("Sender hook failed", { err });
+        }
+      }
 
       // Keep the discovered installation-repo list live. These events carry no
       // `payload.repository` (they're app-wide) and `installation`/`deleted`
