@@ -14,7 +14,9 @@ import {
   dependencyPr,
   issueIsQuestion,
   issueIsWork,
+  issueRunLimited,
   notDependencyPr,
+  resetRunRateLimiterForTests,
   reporterRetriage,
   requestedFromBot,
   retryDependency,
@@ -109,6 +111,7 @@ function table(guard: Guard, rows: Row[]): void {
 
 beforeEach(() => {
   modelCalls.length = 0;
+  resetRunRateLimiterForTests();
 });
 
 describe("defineGuard", () => {
@@ -149,11 +152,79 @@ describe("event facts", () => {
   });
 });
 
-describe("issueIsQuestion", () =>
+describe("issueIsQuestion", () => {
   table(issueIsQuestion, [
     ["a question runs", { question: true }, { run: true }],
     ["work skips", { question: false }, { run: false, reason: "the issue is work, not a question" }],
-  ]));
+  ]);
+
+  /** The verdict's `run`, absent for a reply verdict. */
+  const ran = (v: GuardVerdict) => ("run" in v ? v.run : undefined);
+
+  /** A run store answering `byRepo` for the repo and `byAuthor` for one author's runs. */
+  const runs = (byRepo: number, byAuthor: number) => {
+    const asked: unknown[][] = [];
+    return {
+      asked,
+      deps: {
+        db: { runs: { countRunsForRepoSince: async (...a: unknown[]) => (asked.push(a), a[3] === undefined ? byRepo : byAuthor) } },
+      } as unknown as GuardDeps,
+    };
+  };
+  const question = (deps: GuardDeps): Probe => ({ question: true, workflow: "answer", event: { type: "issue.opened", sender: "stranger" }, deps });
+
+  it("caps question runs per author and per repo over the last hour, with the defaults 3 and 20", async () => {
+    for (const [byRepo, byAuthor, run] of [
+      [0, 0, true],
+      [19, 2, true],
+      [20, 0, false],
+      [5, 3, false],
+    ] as const) {
+      resetRunRateLimiterForTests();
+      const r = runs(byRepo, byAuthor);
+      const verdict = await issueIsQuestion.evaluate(input(question(r.deps)));
+      expect(ran(verdict), `${byRepo}/${byAuthor}`).toBe(run);
+      if (!run) expect((verdict as { reason: string }).reason).toMatch(/^rate limited: /);
+    }
+    resetRunRateLimiterForTests();
+    const r = runs(0, 0);
+    await issueIsQuestion.evaluate(input(question(r.deps)));
+    const hourAgo = Date.parse(r.asked[0]![2] as string);
+    expect(Math.abs(Date.now() - 3_600_000 - hourAgo)).toBeLessThan(60_000);
+    expect(r.asked.map((a) => [a[0], a[1], a[3]])).toEqual([
+      ["answer", REPO, undefined],
+      ["answer", REPO, undefined],
+      ["answer", REPO, "stranger"],
+      ["answer", REPO, "stranger"],
+    ]);
+  });
+
+  it("a burst of questions read against one count admits only up to the cap", async () => {
+    // Every count reads 0: none of the burst's runs has a row yet.
+    const r = runs(0, 0);
+    const verdicts = await Promise.all(Array.from({ length: 10 }, () => issueIsQuestion.evaluate(input(question(r.deps)))));
+    expect(verdicts.filter((v) => ran(v)).length).toBe(3);
+  });
+
+  it("a failed count still limits a burst on the runs this process admitted", async () => {
+    const deps = { db: { runs: { countRunsForRepoSince: async () => { throw new Error("db down"); } } } } as unknown as GuardDeps;
+    const verdicts = await Promise.all(Array.from({ length: 6 }, () => issueIsQuestion.evaluate(input(question(deps)))));
+    expect(verdicts.filter((v) => ran(v)).length).toBe(3);
+  });
+
+  it("reads the limits from answerLimits; 0 turns one off", async () => {
+    setRuntimeConfig({ managedRepos: [REPO], answerLimits: { perAuthorPerHour: 0, perRepoPerHour: 1 } } as unknown as LastLightConfig);
+    expect(ran(await issueIsQuestion.evaluate(input(question(runs(0, 99).deps))))).toBe(true);
+    expect(ran(await issueIsQuestion.evaluate(input(question(runs(1, 0).deps))))).toBe(false);
+  });
+
+  it("reads the counts before the intent call, so an engaged limit costs no model call", async () => {
+    const r = runs(99, 99);
+    expect(ran(await issueIsQuestion.evaluate(input({ ...question(r.deps), question: false })))).toBe(false);
+    expect(r.asked.length).toBeGreaterThan(0);
+    expect(modelCalls).toEqual([]);
+  });
+});
 
 describe("issueIsWork", () => {
   table(issueIsWork, [
@@ -164,6 +235,16 @@ describe("issueIsWork", () => {
   it("asks no model when no workflow takes questions", async () => {
     await issueIsWork.evaluate(input({ question: true }));
     expect(modelCalls).toEqual([]);
+  });
+  it("caps triage runs anyone can start, per author and per repo (triageLimits), in one burst", async () => {
+    const deps = { db: { runs: { countRunsForRepoSince: async () => 0 } } } as unknown as GuardDeps;
+    const work: Probe = { workflow: "issue-triage", event: { type: "issue.opened", sender: "stranger" }, deps };
+    const verdicts = await Promise.all(Array.from({ length: 8 }, () => issueIsWork.evaluate(input(work))));
+    expect(verdicts.filter((v) => "run" in v && v.run).length).toBe(5);
+    // Reopens count against the same cap.
+    expect(await issueRunLimited.evaluate(input({ ...work, event: { type: "issue.reopened", sender: "stranger" } }))).toMatchObject({ run: false });
+    setRuntimeConfig({ managedRepos: [REPO], triageLimits: { perAuthorPerHour: 0, perRepoPerHour: 0 } } as unknown as LastLightConfig);
+    expect(await issueRunLimited.evaluate(input(work))).toEqual({ run: true });
   });
 });
 
@@ -267,10 +348,82 @@ describe("reporterRetriage", () => {
   });
 });
 
+describe("an engaged run limit skips before any model call", () => {
+  const full = (n: number) =>
+    ({ runs: { countRunsForRepoSince: async () => n, hasRunForTrigger: async () => false } }) as unknown as GuardDeps["db"];
+  const opened = { type: "issue.opened" as const, sender: "stranger" };
+
+  it("issueIsQuestion: answerLimits reached, no intent call", async () => {
+    const v = await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened, deps: { db: full(20) } }));
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: /) });
+    expect(modelCalls).toEqual([]);
+  });
+
+  it("issueIsWork: triageLimits reached, no intent call", async () => {
+    const v = await issueIsWork.evaluate(
+      input({ question: false, workflow: "issue-triage", event: opened, matchers: ["issueIsQuestion"], deps: { db: full(30) } }),
+    );
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: /) });
+    expect(modelCalls).toEqual([]);
+  });
+
+  it("reporterRetriage: the author's triageLimits reached, no adds-info call", async () => {
+    const event = { issueNumber: 7, issueAuthor: "reporter", authorAssociation: "NONE", sender: "reporter", body: "more" };
+    const v = await reporterRetriage.evaluate(input({ addsInfo: true, workflow: "issue-triage", event, deps: { db: full(30) } }));
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: /) });
+    expect(modelCalls).toEqual([]);
+  });
+
+  it("under the limit the classifier still decides, and the run is reserved after it", async () => {
+    const db = full(0);
+    const v = await issueIsQuestion.evaluate(input({ question: false, workflow: "answer", event: opened, deps: { db } }));
+    expect(v).toEqual({ run: false, reason: "the issue is work, not a question" });
+    expect(modelCalls).toEqual(["issueIntent"]);
+    // A question that was not admitted reserved nothing: three questions still run.
+    for (let i = 0; i < 3; i++) {
+      expect(await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened, deps: { db } }))).toEqual({ run: true });
+    }
+    expect(await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened, deps: { db } }))).toMatchObject({ run: false });
+  });
+});
+
+describe("a refused classification still spends the author's classifier budget", () => {
+  const db = { runs: { countRunsForRepoSince: async () => 0, hasRunForTrigger: async () => false } } as unknown as GuardDeps["db"];
+
+  it("reporterRetriage: comments the model reads as no new information stop reaching the model", async () => {
+    const event = { type: "comment.created" as const, issueNumber: 7, issueAuthor: "reporter", authorAssociation: "NONE", sender: "reporter", body: "thanks" };
+    // triageLimits.perAuthorPerHour is 5: twice that many classifier calls, then none.
+    for (let i = 0; i < 10; i++) {
+      expect(await reporterRetriage.evaluate(input({ addsInfo: false, workflow: "issue-triage", event, deps: { db } }))).toMatchObject({ run: false });
+    }
+    expect(modelCalls).toHaveLength(10);
+    const v = await reporterRetriage.evaluate(input({ addsInfo: true, workflow: "issue-triage", event, deps: { db } }));
+    expect(v).toMatchObject({ run: false, reason: expect.stringMatching(/^rate limited: .*classifier/) });
+    expect(modelCalls).toHaveLength(10);
+  });
+
+  it("issueIsQuestion: issues the model reads as work stop reaching the model, per author and per repo", async () => {
+    const opened = (sender: string) => ({ type: "issue.opened" as const, sender });
+    // answerLimits.perAuthorPerHour is 3: six classifier calls for one author.
+    for (let i = 0; i < 6; i++) await issueIsQuestion.evaluate(input({ question: false, workflow: "answer", event: opened("spammer"), deps: { db } }));
+    expect(modelCalls).toHaveLength(6);
+    expect(await issueIsQuestion.evaluate(input({ question: true, workflow: "answer", event: opened("spammer"), deps: { db } }))).toMatchObject({
+      run: false,
+      reason: expect.stringMatching(/^rate limited: /),
+    });
+    expect(modelCalls).toHaveLength(6);
+    // Another author is still classified.
+    await issueIsQuestion.evaluate(input({ question: false, workflow: "answer", event: opened("someone"), deps: { db } }));
+    expect(modelCalls).toHaveLength(7);
+  });
+});
+
 describe("securityScanSummary", () =>
   table(securityScanSummary, [
-    ["the summary issue", { event: { labels: ["security-scan"] } }, { run: true }],
-    ["a broken-out sub-issue", { event: { labels: ["security", "high"] } }, { run: false, reason: "not a security-scan summary issue" }],
+    ["the summary issue the bot opened", { event: { labels: ["security-scan"], issueAuthor: "last-light[bot]" } }, { run: true }],
+    ["a security-scan issue someone else opened", { event: { labels: ["security-scan"], issueAuthor: "stranger" } }, { run: false, reason: "not a security-scan summary issue" }],
+    ["a security-scan issue with no author", { event: { labels: ["security-scan"] } }, { run: false, reason: "not a security-scan summary issue" }],
+    ["a broken-out sub-issue", { event: { labels: ["security", "high"], issueAuthor: "last-light[bot]" } }, { run: false, reason: "not a security-scan summary issue" }],
     ["no labels", {}, { run: false, reason: "not a security-scan summary issue" }],
   ]));
 

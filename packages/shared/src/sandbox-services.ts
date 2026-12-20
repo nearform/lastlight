@@ -78,10 +78,14 @@ function toPort(raw: string | undefined): number | undefined {
  * satisfied by an attacker-chosen registry.
  */
 export class ImageAllowlist {
-  private constructor(private readonly patterns: readonly string[]) {}
+  private constructor(private readonly patterns: readonly ImageRef[]) {}
 
   static of(patterns: readonly string[] | null | undefined): ImageAllowlist {
-    return new ImageAllowlist(patterns ? patterns.map(normaliseImage) : []);
+    // A pattern that does not parse admits nothing, so it is dropped here.
+    const parsed = (patterns ?? [])
+      .map((p) => parseImageRef(p, { allowTagWildcard: true }))
+      .filter((p): p is ImageRef => p !== undefined);
+    return new ImageAllowlist(parsed);
   }
 
   get isEmpty(): boolean {
@@ -89,22 +93,78 @@ export class ImageAllowlist {
   }
 
   permits(image: string): boolean {
-    const candidate = normaliseImage(image);
+    const candidate = parseImageRef(image, { allowTagWildcard: false });
+    if (!candidate) return false;
     return this.patterns.some((p) => matchesImage(candidate, p));
   }
 }
 
-/** `postgres:16` → `docker.io/library/postgres:16`; registry-qualified refs pass through. */
-function normaliseImage(ref: string): string {
+/**
+ * An image reference split the way the container runtime splits it.
+ * `repository` is fully qualified: `docker.io/library/postgres`.
+ */
+export interface ImageRef {
+  readonly repository: string;
+  /** `*` only on an allowlist pattern (a trailing `:*`). */
+  readonly tag?: string;
+  readonly digest?: string;
+}
+
+// Docker's reference grammar (distribution/reference): a domain is dot-separated
+// labels with an optional port; a path component is lowercase alphanumerics joined
+// by `.`, `_`, `__` or runs of `-`.
+const DOMAIN_RE =
+  /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?))*(?::[0-9]+)?$/;
+const PATH_COMPONENT_RE = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
+const TAG_RE = /^[\w][\w.-]{0,127}$/;
+const DIGEST_RE = /^[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}$/;
+
+/**
+ * Parse an image reference as docker/containerd do, or `undefined` when it is not
+ * one. The first `/` component is a registry host only when it contains a `.` or a
+ * `:` (a port) or is exactly `localhost`; otherwise the registry is docker.io, and a
+ * single-component docker.io name gains `library/`. The digest follows `@`; the tag
+ * follows the last `:` of the last path component (a `:` earlier is a port).
+ */
+export function parseImageRef(
+  ref: string,
+  opts: { allowTagWildcard: boolean } = { allowTagWildcard: false },
+): ImageRef | undefined {
   const trimmed = ref.trim();
-  const path = trimmed.split(":")[0] ?? "";
-  const firstSegment = path.split("/")[0] ?? "";
-  // The first segment is a registry only when it looks like a host: it contains a dot, a
-  // colon (port), or is exactly "localhost". Otherwise docker implies docker.io.
-  const hasRegistry =
-    firstSegment.includes(".") || firstSegment.includes(":") || firstSegment === "localhost";
-  if (hasRegistry) return trimmed;
-  return path.split("/").length === 1 ? `docker.io/library/${trimmed}` : `docker.io/${trimmed}`;
+  if (trimmed === "" || trimmed.length > 512) return undefined;
+
+  let rest = trimmed;
+  let digest: string | undefined;
+  const at = rest.indexOf("@");
+  if (at !== -1) {
+    digest = rest.slice(at + 1);
+    rest = rest.slice(0, at);
+    if (!DIGEST_RE.test(digest)) return undefined;
+  }
+
+  let tag: string | undefined;
+  const lastSlash = rest.lastIndexOf("/");
+  const colon = rest.indexOf(":", lastSlash + 1);
+  if (colon !== -1) {
+    tag = rest.slice(colon + 1);
+    rest = rest.slice(0, colon);
+    const wildcard = opts.allowTagWildcard && tag === "*" && digest === undefined;
+    if (!wildcard && !TAG_RE.test(tag)) return undefined;
+  }
+
+  const parts = rest.split("/");
+  let domain = "docker.io";
+  const first = parts[0] ?? "";
+  if (parts.length > 1 && (first.includes(".") || first.includes(":") || first === "localhost")) {
+    if (!DOMAIN_RE.test(first)) return undefined;
+    domain = first.toLowerCase();
+    parts.shift();
+  }
+  if (domain === "index.docker.io") domain = "docker.io";
+  if (parts.length === 0 || !parts.every((c) => PATH_COMPONENT_RE.test(c))) return undefined;
+  if (domain === "docker.io" && parts.length === 1) parts.unshift("library");
+
+  return { repository: `${domain}/${parts.join("/")}`, tag, digest };
 }
 
 /** One validated dependency service. Immutable; equality is by attributes. */
@@ -226,6 +286,14 @@ const RFC_1123_LABEL = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
  */
 const MAX_SERVICE_NAME = 53;
 
+/**
+ * Most port mappings one service may declare. Each remapped port starts its own
+ * forwarder container on the host (docker) or in the pod (kubernetes), so an
+ * unbounded list is an unbounded number of containers per phase. Real services
+ * expose one or two ports; a spec over the cap is rejected whole.
+ */
+export const MAX_SERVICE_PORTS = 8;
+
 /** True iff `name` is safe as a container-name component on BOTH backends. */
 export function isValidServiceName(name: string): boolean {
   return name.length > 0 && name.length <= MAX_SERVICE_NAME && RFC_1123_LABEL.test(name);
@@ -248,6 +316,7 @@ export function parseServiceSpec(name: string, raw: unknown): ServiceSpec | unde
 
   const rawPorts = r.ports === undefined ? [] : r.ports;
   if (!Array.isArray(rawPorts)) return undefined;
+  if (rawPorts.length > MAX_SERVICE_PORTS) return undefined;
   const ports: PortMapping[] = [];
   for (const p of rawPorts) {
     if (typeof p !== "string" && typeof p !== "number") return undefined;
@@ -299,15 +368,14 @@ function portsClaimedBy(spec: ServiceSpec): number[] {
   return [...ports];
 }
 
-/** Exact match, or a trailing `:*` tag wildcard. No other globbing. */
-function matchesImage(image: string, pattern: string): boolean {
-  if (pattern.endsWith(":*")) {
-    const prefix = pattern.slice(0, -2);
-    return image === prefix || image.startsWith(`${prefix}:`);
-  }
-  // A pattern with no tag admits any tag of exactly that repository.
-  if (!pattern.includes(":") || pattern.lastIndexOf(":") < pattern.lastIndexOf("/")) {
-    return image === pattern || image.startsWith(`${pattern}:`);
-  }
-  return image === pattern;
+/**
+ * Same repository always. A pattern with no tag and no digest, or a `:*` tag, admits
+ * any tag or digest of it; a pinned tag admits exactly that tag with no digest (the
+ * runtime pulls by a digest and ignores the tag); a pinned digest admits that digest.
+ */
+function matchesImage(image: ImageRef, pattern: ImageRef): boolean {
+  if (image.repository !== pattern.repository) return false;
+  if (pattern.digest !== undefined) return image.digest === pattern.digest;
+  if (pattern.tag === undefined || pattern.tag === "*") return true;
+  return image.digest === undefined && image.tag === pattern.tag;
 }

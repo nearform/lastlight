@@ -38,7 +38,18 @@
     "The keys are `${platform}-${arch}` as `src/toolchain.ts` derives them from",
     "`process.platform`/`process.arch`; a tool whose install is genuinely",
     "platform-independent (semgrep via pipx, uv via its own install.sh) repeats",
-    "the same string, so every entry answers the question for every host."
+    "the same string, so every entry answers the question for every host.",
+    "",
+    "IMAGE DOWNLOADS ARE PINNED BY DIGEST. Every file an image build downloads is",
+    "fetched by `apps/server/deploy/fetch-pinned.sh`, which reads its URL from",
+    "`sources.<platform>` and refuses it unless its SHA-256 equals",
+    "`sha256.<platform>`. `binaries.*` carries the analysis tools; `image.*` the",
+    "rest of what the images download (fnm, the Docker apt key, the Docker CLI",
+    "package version). TO BUMP ONE: change `version`, replace every",
+    "`sha256.<platform>` with the digest of the new release asset (from the",
+    "project's checksum file, cross-checked by `sha256sum` of the downloaded asset;",
+    "never copied from anywhere else), rebuild the images. A stale digest fails the",
+    "build, it never installs. darwin rows carry no digest: no image fetches them."
   ],
   "version": 2,
   "binaries": {
@@ -53,7 +64,11 @@
         "darwin-arm64": "https://github.com/opengrep/opengrep/releases/download/v${version}/opengrep_osx_arm64",
         "darwin-x64": "https://github.com/opengrep/opengrep/releases/download/v${version}/opengrep_osx_x86"
       },
-      "note": "The engine slot for the review path — NOT Semgrep, whose registry rules moved to a licence that plausibly excludes a review product (locked decision 7). Not installable from npm: the `opengrep` npm name is a 145-byte empty stub held by Aikido."
+      "note": "The engine slot for the review path — NOT Semgrep, whose registry rules moved to a licence that plausibly excludes a review product (locked decision 7). Not installable from npm: the `opengrep` npm name is a 145-byte empty stub held by Aikido.",
+      "sha256": {
+        "linux-x64": "58053da76672bbeb5b0a5441021c58338707052e10f81d777140ca879bd491ce",
+        "linux-arm64": "96ee2caddd5f17821ae6952774a91c8781778bfa9af1ace83645444c0edc6c97"
+      }
     },
     "gitleaks": {
       "version": "8.21.2",
@@ -66,7 +81,11 @@
         "darwin-arm64": "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_darwin_arm64.tar.gz",
         "darwin-x64": "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_darwin_x64.tar.gz"
       },
-      "note": "Already pinned at exactly this version in sandbox-base.Dockerfile — recorded here so WP2's change is a refactor, not a bump. The `gitleaks` npm name is an unrelated third-party package. The Dockerfile now selects the linux asset by TARGETARCH, which is also what unbreaks an arm64 image build."
+      "note": "Already pinned at exactly this version in sandbox-base.Dockerfile — recorded here so WP2's change is a refactor, not a bump. The `gitleaks` npm name is an unrelated third-party package. The Dockerfile now selects the linux asset by TARGETARCH, which is also what unbreaks an arm64 image build.",
+      "sha256": {
+        "linux-x64": "5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba",
+        "linux-arm64": "654c935542c89f565aabe7bf7c6c500830f116c114f0aeb509d2460c1ac2e6da"
+      }
     },
     "ast-grep": {
       "version": "0.45.1",
@@ -100,12 +119,46 @@
       "usedBy": [],
       "probe": ["--version"],
       "sources": {
-        "linux-x64": "https://astral.sh/uv/${version}/install.sh",
-        "linux-arm64": "https://astral.sh/uv/${version}/install.sh",
+        "linux-x64": "https://github.com/astral-sh/uv/releases/download/${version}/uv-x86_64-unknown-linux-gnu.tar.gz",
+        "linux-arm64": "https://github.com/astral-sh/uv/releases/download/${version}/uv-aarch64-unknown-linux-gnu.tar.gz",
         "darwin-arm64": "https://astral.sh/uv/${version}/install.sh",
         "darwin-x64": "https://astral.sh/uv/${version}/install.sh"
       },
-      "note": "FLOATS today. Runs `type: script` (runtime: python) phases; pinned here for the same reason as semgrep."
+      "note": "Runs `type: script` (runtime: python) phases. The images fetch the linux release tarball by digest; the darwin rows keep the versioned installer for a host install.",
+      "sha256": {
+        "linux-x64": "68a509da24b06b4223a1c0175fb5eb5bc79342b76cbeff0cfe51ac3f5b17b6b2",
+        "linux-arm64": "9bf43b4d1a07665bf64d4c4e710930b382321a785e0eb10aac07f46471f86a31"
+      }
+    }
+  },
+  "image": {
+    "fnm": {
+      "version": "1.39.0",
+      "sources": {
+        "linux-x64": "https://github.com/Schniz/fnm/releases/download/v${version}/fnm-linux.zip",
+        "linux-arm64": "https://github.com/Schniz/fnm/releases/download/v${version}/fnm-arm64.zip"
+      },
+      "sha256": {
+        "linux-x64": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",
+        "linux-arm64": "4eaff58b2c5bf30d0934027572dd0b5bbb60d2a1af309230b53662d4b1d45599"
+      },
+      "note": "On-demand Node switching in the sandbox images (sandbox-base.Dockerfile)."
+    },
+    "docker-apt-key": {
+      "sources": {
+        "linux-x64": "https://download.docker.com/linux/debian/gpg",
+        "linux-arm64": "https://download.docker.com/linux/debian/gpg"
+      },
+      "sha256": {
+        "linux-x64": "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570",
+        "linux-arm64": "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
+      },
+      "fingerprint": "9DC858229FC7DD38854AE2D88D81803C0EBFCD88",
+      "note": "Docker's Debian repository signing key (the fingerprint above, checked when pinned). The agent image installs docker-ce-cli from that signed repository; apt verifies the package against this key."
+    },
+    "docker-cli": {
+      "version": "29.10.2",
+      "note": "docker-ce-cli from download.docker.com/linux/debian, installed as 5:<version>-1~debian.<VERSION_ID>~<codename>."
     }
   }
 }

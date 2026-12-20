@@ -33,7 +33,7 @@ const layers = [
 	},
 	{
 		title: 'Network egress is default-deny',
-		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Cloud metadata endpoints are blocked even for steps that opt into open egress.',
+		body: 'A sandbox can reach GitHub, your model provider and the package registries, and nothing else. Off-list names do not resolve. Private, link-local and cloud metadata addresses stay blocked even for steps that opt into open egress.',
 		config: 'providers: · sandbox.egress.allowHosts · unrestrictedEgress',
 	},
 	{
@@ -43,8 +43,8 @@ const layers = [
 	},
 	{
 		title: 'Model keys stay out of the container',
-		body: 'A container\'s environment holds no provider key. Each agent turn gets only its own model\'s key, never the shell or test processes. Turn on the model gateway and the sandbox holds only a placeholder.',
-		config: 'providers.<name>.sandboxGateway',
+		body: 'On Docker the model gateway holds every provider key by default: a sandbox holds only a token for its own phase, scoped to the providers that phase uses and revoked when it ends.',
+		config: 'sandbox.modelGateway (default true)',
 	},
 	{
 		title: 'Known secrets are masked everywhere',
@@ -94,7 +94,7 @@ const checklist = [
 	{
 		group: 'Model keys',
 		items: [
-			'Set sandboxGateway: true on every provider that supports it.',
+			'Leave the model gateway on (the Docker default), and check the boot log for providers it does not carry.',
 			'Use a dedicated key per deployment, with a spend limit set at the provider.',
 			'Route through your own LLM gateway with providers: if you need retention or audit controls. The egress allowlist follows the URL.',
 		],
@@ -102,10 +102,10 @@ const checklist = [
 	{
 		group: 'Dashboard and chat',
 		items: [
-			'Set ADMIN_PASSWORD, or configure Slack or GitHub OAuth login. With no login method set, the dashboard and API refuse every request.',
+			'Set ADMIN_PASSWORD (at least 16 characters; the server refuses placeholders and shorter values), or configure Slack or GitHub OAuth login. With no login method set, the dashboard and API refuse every request.',
 			'Leave ADMIN_SECRET unset to have a key generated and kept in the data volume, or set it to at least 16 random characters.',
 			'Set DOMAIN to the real public hostname. Left empty, Caddy falls back to localhost with a self-signed certificate.',
-			'With Slack login, set SLACK_ALLOWED_WORKSPACE to your team.',
+			'With Slack login, set SLACK_ALLOWED_WORKSPACE to your team. Slack login stays off until it is set; * allows any workspace.',
 			'Set SLACK_ALLOWED_USERS. Slack messages do not go through the GitHub maintainer gate, and an empty list allows everyone in the workspace.',
 		],
 	},
@@ -130,7 +130,7 @@ const checklist = [
 	<section class="security-advisory">
 		<div class="advisory-card">
 			<h3>Treat it as untrusted software on its own host</h3>
-			<p>Last Light is early-stage and may have undetected security issues. The agent container controls the host's Docker daemon so it can start sandboxes, so anyone who compromises the harness controls that host. Give it a machine of its own, away from your other infrastructure. See the <a href="#checklist">deployment checklist</a> below.</p>
+			<p>Last Light is early-stage and may have undetected security issues. The agent container controls the host's Docker daemon so it can start sandboxes, so anyone who compromises the harness controls that host. Give it a machine of its own, away from your other infrastructure. See the <a href="#checklist">deployment checklist</a> below. We audit the code every quarter and publish the results on the <a href="/security/audits">security audits</a> page.</p>
 		</div>
 	</section>
 
@@ -167,7 +167,7 @@ const checklist = [
 
 				<!-- Sandbox network zone -->
 				<rect x="20" y="170" width="640" height="280" rx="12" class="d-zone" />
-				<text x="40" y="442" class="d-zone-label">sandbox-egress network · internal: true · no route out</text>
+				<text x="40" y="442" class="d-zone-label">sandbox-strict · sandbox-open networks · internal: true · no route out</text>
 
 				<!-- spawn arrow -->
 				<path d="M640,104 L640,138 L155,138 L155,226" class="d-line" marker-end="url(#arrow)" />
@@ -176,8 +176,8 @@ const checklist = [
 				<rect x="45" y="230" width="220" height="190" rx="8" class="d-box safe" />
 				<text x="155" y="262" class="d-title" text-anchor="middle">Sandbox</text>
 				<text x="155" y="290" class="d-sub" text-anchor="middle">agent + shell + tests</text>
-				<text x="155" y="310" class="d-sub" text-anchor="middle">non-root user</text>
-				<text x="155" y="330" class="d-sub" text-anchor="middle">memory cap · timeout</text>
+				<text x="155" y="310" class="d-sub" text-anchor="middle">non-root · no capabilities</text>
+				<text x="155" y="330" class="d-sub" text-anchor="middle">memory + process caps · timeout</text>
 				<text x="155" y="350" class="d-sub" text-anchor="middle">no proxy settings</text>
 				<text x="155" y="370" class="d-sub" text-anchor="middle">no model key in env</text>
 
@@ -214,7 +214,7 @@ const checklist = [
 				<path d="M635,398 L716,400" class="d-line" marker-end="url(#arrow)" />
 			</svg>
 		</figure>
-		<p class="section-note">The other backends make the same promises by other means. <strong>gondolin</strong> runs the agent in a QEMU micro-VM whose HTTP interceptor rejects off-list hosts, and makes the model call outside the VM, so the key never enters it. <strong>kubernetes</strong> runs a Pod per phase and enforces egress with a <code>CiliumNetworkPolicy</code>. Without Cilium, nothing enforces egress, so treat that combination as unfiltered.</p>
+		<p class="section-note">The other backends make some of the same promises by other means. <strong>gondolin</strong> runs the agent's shell and file tools in a QEMU micro-VM whose HTTP interceptor rejects off-list hosts, and makes the model call outside the VM, so the key never enters it. But file search, the GitHub tools, host git and command phases run on the harness host, so gondolin (and <code>none</code>) is for local development and evals only, not a security boundary for untrusted repositories; the harness warns at boot when it sees one in a production environment. <strong>kubernetes</strong> runs a Pod per phase and enforces egress with a <code>CiliumNetworkPolicy</code>. Without Cilium, nothing enforces egress, so treat that combination as unfiltered.</p>
 	</section>
 
 	<!-- Layers -->
@@ -263,7 +263,7 @@ const checklist = [
 				<span class="step-num">4</span>
 				<div>
 					<strong>There is no other way out</strong>
-					<p>The sandbox network is <code>internal</code>. A raw IP has no route, and the harness and dashboard are unreachable.</p>
+					<p>The sandbox network is <code>internal</code>. A raw IP has no route, and the harness and dashboard are unreachable. Strict and open steps run on separate networks, each with its own firewall, so a strict sandbox cannot reach the open firewall even by its address.</p>
 				</div>
 			</div>
 		</div>
@@ -291,7 +291,7 @@ const checklist = [
 			</div>
 			<div class="mode-card">
 				<h4>Open, per step</h4>
-				<p>An agent step that passes <code>unrestrictedEgress: true</code> can reach any public host. That is for research that has to read third-party docs. In the built-in workflows, only the research steps of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> step that publishes to the repo stays strict.</p>
+				<p>An agent step that passes <code>unrestrictedEgress: true</code> runs on a separate network whose firewall tunnels to any public host, and to nothing else. That is for research that has to read third-party docs. In the built-in workflows, only the research steps of <code>explore</code> and the <code>answer</code> workflow use it. The <code>explore</code> step that publishes to the repo stays strict.</p>
 				<CodeBlock lang="ts" code={`await ctx.agent("research", {
   prompt: "prompts/research.md",
   unrestrictedEgress: true,
@@ -302,11 +302,16 @@ const checklist = [
 		<div class="callout-grid">
 			<div class="callout">
 				<h4>SSRF floor</h4>
-				<p>Even in open mode, the cloud metadata names <code>169.254.169.254</code> and <code>metadata.google.internal</code> never resolve. No workflow setting can remove this floor.</p>
+				<p>Even in open mode, the cloud metadata names <code>169.254.169.254</code> and <code>metadata.google.internal</code> never resolve, and the open firewall resolves each hostname itself and refuses any private, loopback, link-local, carrier-grade NAT (<code>100.64.0.0/10</code>) or other reserved address, including a public name that points at one. It connects only to the address it checked. No workflow setting can remove this floor.</p>
+				<p>Privacy note: the open firewall resolves those hostnames over DNS-over-HTTPS, by default through Cloudflare (<code>https://cloudflare-dns.com/dns-query</code>). So in open mode every hostname an agent connects to is also sent to that resolver. To keep them in-house, point <code>sandbox.egress.openResolverUrl</code> (or <code>LASTLIGHT_EGRESS_DOH_URL</code>) at a DNS-over-HTTPS resolver you control. The server checks the URL at startup and refuses anything that is not https, that carries credentials, or that points at a private address.</p>
 			</div>
 			<div class="callout warn">
 				<h4>What it doesn't do</h4>
-				<p>The firewall reads the SNI but does not terminate TLS. In open mode, a public hostname that resolves to a private address would be tunnelled to it. Strict mode resolves only the names on the allowlist, so there it reaches a private address only through a host you added to <code>sandbox.egress.allowHosts</code>, such as an internal mirror. This is one more reason to keep the host off your internal network.</p>
+				<p>The firewall reads the SNI but does not terminate TLS, so it cannot see what a tunnel carries; in open mode that tunnel can go to any public address on port 443. Strict mode resolves only the names on the allowlist, so there it reaches a private address only through a host you added to <code>sandbox.egress.allowHosts</code>, such as an internal mirror. This is one more reason to keep the host off your internal network.</p>
+			</div>
+			<div class="callout warn">
+				<h4>Accepted risk: a shared network</h4>
+				<p>Concurrent docker sandboxes share a network; dependency service containers (off by default) are reachable from other sandboxes on the same host. A run's services are started in its own sandbox's network namespace, which keeps names and ports from colliding but does not hide them from a neighbouring sandbox. Services hold test data and stay off until you list images in <code>repoConfig.allowedImages</code>.</p>
 			</div>
 		</div>
 	</section>
@@ -314,46 +319,40 @@ const checklist = [
 	<!-- Credential gateway -->
 	<section id="model-gateway">
 		<h2>The credential gateway</h2>
-		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. The model gateway, available on the Docker backend, moves that credential out of the sandbox.</p>
+		<p class="section-desc">The agent has to call a model, so something in the sandbox has to authenticate. On the Docker backend the model gateway moves that credential out of the sandbox, and it is on by default for every provider whose key is set. It also holds the web-search keys (Tavily, Brave, Exa) of the open-egress steps that search the web.</p>
 		<div class="compare-grid">
 			<div class="compare-card">
-				<h4>Without the gateway</h4>
+				<h4>Opted out (<code>sandbox.modelGateway: false</code>)</h4>
 				<ul class="config-list">
 					<li>The container's environment holds no provider key.</li>
 					<li>Each agent turn gets its own model's key, passed to that one process by name, never on a command line.</li>
 					<li>Shell commands, tests and script phases get no key at all.</li>
 					<li>The agent process still holds the key while its turn runs.</li>
+					<li>A web-search step's keys sit in the container's environment, where every process can read them.</li>
 				</ul>
 			</div>
 			<div class="compare-card recommended">
-				<span class="badge">Recommended</span>
-				<h4>With <code>sandboxGateway: true</code></h4>
+				<span class="badge">Default</span>
+				<h4>With the gateway</h4>
 				<ul class="config-list">
-					<li>The sandbox holds the placeholder <code>lastlight-model-gateway</code> and calls the gateway on the internal network.</li>
+					<li>The sandbox holds a token for its own phase and calls the gateway on the internal network.</li>
+					<li>The token works only for the providers that phase uses, and stops working when the phase ends. Another sandbox on the same network gets a 403.</li>
 					<li>The gateway drops whatever credential arrived, adds the real key, and forwards over verified TLS.</li>
-					<li>It forwards only model-call paths. Everything else gets a 404.</li>
+					<li>It forwards only model-call and search-API paths. Everything else gets a 404.</li>
+					<li>Web-search keys get the same treatment, for open-egress steps only: a strict sandbox has no route to the search APIs, some of which fetch any URL.</li>
 					<li>Its key file is mode 0600, and the sandbox sees an empty, root-only directory where that file lives.</li>
 					<li>The provider's host leaves the strict allowlist.</li>
 				</ul>
 			</div>
 		</div>
-		<p class="step-detail">Turn it on per provider in your overlay's <code>config.yaml</code>, keep the key in <code>instance/secrets/.env</code> as usual, and start the sidecar with the <code>model-gateway</code> compose profile:</p>
+		<p class="step-detail">Nothing to turn on: keep each key in <code>instance/secrets/.env</code> as usual and the sidecar, which runs by default, carries it. Your own https provider is carried too. To opt out, for every provider or one:</p>
 		<CodeBlock lang="yaml" code={`# instance/config.yaml
+sandbox:
+  modelGateway: false        # every provider: keys reach the agent process (warned at boot)
 providers:
-  anthropic:
-    sandboxGateway: true
   openai:
-    sandboxGateway: true
-  # your own gateway or provider works too
-  acme:
-    baseUrl: https://llm.corp.example/v1
-    api: openai-completions
-    envKey: ACME_API_KEY
-    sandboxGateway: true
-
-# the host environment for docker compose
-COMPOSE_PROFILES=model-gateway`} />
-		<p class="section-note">The gateway speaks the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses dialects. If every model of a gated provider needs some other dialect, the boot fails rather than leaking the key. nginx reads the key once at start, so after rotating it run <code>lastlight server start agent</code>, then <code>docker compose restart model-gateway</code>. See <a href="/spec/09-sandbox#model-gateway--keys-stay-out-of-the-sandbox">the sandbox spec</a> for the full contract.</p>
+    sandboxGateway: false    # just this one`} />
+		<p class="section-note">The gateway speaks the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses dialects. A provider whose every model needs some other dialect (Google, Mistral) stays outside it, and the boot log says so. nginx reads the key once at start, so after rotating it run <code>lastlight server start agent</code>, then <code>docker compose restart model-gateway</code>. See <a href="/spec/09-sandbox#model-gateway--keys-stay-out-of-the-sandbox">the sandbox spec</a> for the full contract.</p>
 	</section>
 
 	<!-- Tokens -->
@@ -366,9 +365,9 @@ COMPOSE_PROFILES=model-gateway`} />
 					<tr><th>Profile</th><th>Contents</th><th>Issues</th><th>Pull requests</th><th>Used by</th></tr>
 				</thead>
 				<tbody>
-					<tr><td><code>read</code></td><td>read</td><td>read</td><td>read</td><td>Triage, health reports, anything that only reads</td></tr>
-					<tr><td><code>issues-write</code></td><td>read</td><td>write</td><td>write</td><td>Comments and labels. Cannot open PRs or submit reviews</td></tr>
-					<tr><td><code>review-write</code></td><td>read</td><td>write</td><td>write</td><td>PR review. Also gets the tools to open PRs and submit reviews</td></tr>
+					<tr><td><code>read</code></td><td>read</td><td>read</td><td>read</td><td>Triage, comment replies, explore, demo, answer, health reports: every turn that reads text anyone can write</td></tr>
+					<tr><td><code>issues-write</code></td><td>read</td><td>write</td><td>write</td><td>Comments and labels. No tool to open PRs or submit reviews; a review submitted with the token by API is dismissed by the harness</td></tr>
+					<tr><td><code>review-write</code></td><td>read</td><td>write</td><td>write</td><td>PR review (the harness posts the review; the review agent's own steps run <code>read</code>). Gets the tool to open PRs; no profile can submit a review</td></tr>
 					<tr><td><code>repo-write</code></td><td class="hot-cell">write</td><td>write</td><td>write</td><td>Build, PR fix, security fix. The only profile that can publish a commit</td></tr>
 				</tbody>
 			</table>

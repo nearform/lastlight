@@ -37,6 +37,7 @@ import { CronScheduler, type WorkflowRunner } from "./cron/scheduler.js";
 import { getJobs } from "./cron/jobs.js";
 import { makeCronRunner, type CronDiscoverer } from "./cron/runner.js";
 import { sweepSandboxes } from "./cron/sandbox-sweep.js";
+import { pruneCacheVolumes } from "./sandbox/cache-volume-prune.js";
 import { sweepK8sSandboxes } from "./sandbox/k8s/sweep.js";
 import {
   discoverGreenDependencyPrs,
@@ -50,21 +51,22 @@ import { discoverIssuesReadyForAgent } from "./cron/issue-discovery.js";
 import { mountAdmin } from "./admin/index.js";
 import { mcpCallbackHandler } from "./admin/mcp-routes.js";
 import { McpAuthStore } from "./engine/mcp-auth-store.js";
+import { setArtifactRepoIdResolver } from "./engine/executors/shared.js";
 import { MCP_CALLBACK_PATH, McpOAuthService } from "./engine/mcp-oauth.js";
 import { getMcpTokenProvider, setMcpTokenProvider } from "./engine/mcp-token-provider.js";
 import { cleanupOrphanedSandboxes } from "./sandbox/index.js";
+import { sandboxBackendPreflight, type SandboxHostProbes } from "./sandbox/backend-preflight.js";
 import { mountSkillBundle } from "./sandbox/k8s/skill-bundle-route.js";
 import { skillBundleRegistry } from "./sandbox/k8s/skill-bundle.js";
-import { mountAgentContext } from "./sandbox/k8s/agent-context-route.js";
-import { agentContextRegistry } from "./sandbox/k8s/agent-context-registry.js";
 import { mountArtifactUpload } from "./sandbox/k8s/artifact-upload-route.js";
 import { artifactStore } from "./sandbox/artifact-store.js";
 import { writeEgressFirewallConfigs, writeOtelCollectorConfig } from "./sandbox/egress-firewall-config.js";
 import { gatewayHostsStillAllowed, operatorAllowHosts } from "./sandbox/egress-allowlist.js";
-import { writeModelGatewayConfig } from "./sandbox/model-gateway.js";
+import { clearGatewayTokens, gatewayEndpoints, writeModelGatewayConfig } from "./sandbox/model-gateway.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry/index.js";
-import { authMiddleware, authDisabledFromEnv, resolveAuthMode, actorFromContext } from "./admin/auth.js";
-import { resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
+import { authMiddleware, authDisabledFromEnv, tokenKeys, actorFromContext } from "./admin/auth.js";
+import { artifactUrlKey } from "./admin/artifact-url.js";
+import { adminPasswordProblem, openSessionEpoch, resolveAdminSecret, SecretConfigError, webhookSecretProblem } from "./admin/admin-secret.js";
 import { ADMIN_API_MAX_BODY_BYTES } from "./admin/routes.js";
 import { bodyLimit } from "hono/body-limit";
 import { recordActivity } from "./activity.js";
@@ -76,9 +78,11 @@ import {
   isManagedAccount,
   unmanagedReposInContext,
   refreshRepoApproval,
+  refreshRepoIdPins,
   overriddenYamlApprovalKeys,
   setInstallationDiscoveryError,
 } from "./managed-repos.js";
+import { learnRepoIdPins } from "./managed-repo-approvals.js";
 import { resolveRepoRunConfig, repoConfigRunRecord } from "./workflows/repo-run-config.js";
 import { resolveSandboxProfile } from "lastlight-shared/sandbox-profiles";
 import { frozenPiConfigFor } from "./engine/executors/pi-turn.js";
@@ -134,7 +138,10 @@ import { createStorageGuard } from "./state/storage-guard.js";
 import { indexTranscripts } from "./admin/transcript-index.js";
 import { SessionLog } from "./session-log.js";
 import { triggerActorTypeFor } from "./engine/trigger-actor.js";
+import { externalRunContext } from "./engine/api-run-context.js";
+import { runSettingsOf } from "./workflows/run-settings.js";
 import { JiraHealth } from "./engine/jira/health.js";
+import { checkOwnReview } from "./workflows/handlers/own-review-check.js";
 
 /**
  * Dispatch-context keys a caller may never supply to a run's vars. The
@@ -233,6 +240,12 @@ export interface StartServerOptions {
      */
     skipOrphanedSandboxCleanup?: boolean;
     /**
+     * Stand-in host probes for the boot's sandbox backend check (Docker daemon
+     * reachable, sandbox image present, running in a container). The check
+     * itself still runs and still refuses; only what it reads is replaced.
+     */
+    sandboxProbes?: SandboxHostProbes;
+    /**
      * Called once per `dispatchWorkflow` after the PR dispatch gate decided. A
      * dropped dispatch writes nothing, so this is how a test knows it ran.
      */
@@ -302,6 +315,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
   validateConfig(config);
+  // docker (the packaged backend) needs a reachable daemon and the sandbox
+  // image; without them every agent phase would fail later, one by one.
+  const sandboxCheck = sandboxBackendPreflight(config.sandbox, process.env, testing.sandboxProbes);
+  if (!sandboxCheck.ok) {
+    startupLog.fatal(sandboxCheck.error, { backend: config.sandbox });
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  } else if (sandboxCheck.warning) {
+    startupLog.warn(sandboxCheck.warning, { backend: config.sandbox });
+  }
   // The admin session-signing key and the auth mode, each resolved ONCE and
   // handed to both the admin API and `/api/*` so the two can never disagree.
   let adminSecret: string;
@@ -313,6 +335,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     startupLog.fatal("Fix your .env and restart.");
     process.exit(78); // EX_CONFIG — sysexits.h convention
   }
+  const passwordProblem = adminPasswordProblem(process.env.ADMIN_PASSWORD);
+  if (passwordProblem) {
+    startupLog.fatal(passwordProblem);
+    startupLog.fatal("Fix your .env and restart.");
+    process.exit(78); // EX_CONFIG — sysexits.h convention
+  }
   const loginMethods = {
     adminPassword: process.env.ADMIN_PASSWORD ?? "",
     slackOAuthClientId: process.env.SLACK_OAUTH_CLIENT_ID,
@@ -320,9 +348,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     githubOAuthClientId: process.env.GITHUB_OAUTH_CLIENT_ID,
     githubOAuthClientSecret: process.env.GITHUB_OAUTH_CLIENT_SECRET,
     githubAllowedOrg: process.env.GITHUB_ALLOWED_ORG,
+    slackAllowedWorkspace: process.env.SLACK_ALLOWED_WORKSPACE,
   };
   const authDisabled = authDisabledFromEnv(process.env);
-  const authMode = resolveAuthMode({ ...loginMethods, authDisabled });
+  // Everything a session token is signed and checked against, including the
+  // "revoke all sessions" epoch kept beside the admin secret — one instance
+  // shared by the admin API and `/api/*`.
+  const adminTokenKeys = tokenKeys({
+    ...loginMethods,
+    authDisabled,
+    secret: adminSecret,
+    epoch: openSessionEpoch({ stateDir: config.stateDir, log: startupLog }),
+  });
+  const authMode = adminTokenKeys.mode;
   if (authMode === "disabled") {
     startupLog.warn(
       "LASTLIGHT_AUTH_DISABLED=true and no login method is configured — the admin API and /api/* are OPEN to anyone who can reach this server. Local development only.",
@@ -405,13 +443,19 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   }
 
   // Model gateway (docker backend): the nginx config that holds the keys of
-  // `sandboxGateway` providers, mode 0600. Removed again when no provider uses
-  // it. Throws on a missing key or one nginx can't carry — fail the boot
-  // rather than start runs that can't authenticate.
+  // `sandboxGateway` providers, mode 0600 (a key-free stub when none is
+  // gated; removed on other backends). Throws on a missing key or one nginx
+  // can't carry — fail the boot rather than start runs that can't
+  // authenticate. No phase of an earlier process is still running, so every
+  // gateway grant it left behind is deleted.
   const modelGatewayPath = await writeModelGatewayConfig(config.stateDir, process.env, config.sandbox, (msg, fields) =>
     configLog.warn(msg, fields),
   );
-  configLog.info("Model gateway config", { path: modelGatewayPath ?? "none (no sandboxGateway provider)" });
+  clearGatewayTokens(config.stateDir);
+  configLog.info("Model gateway config", {
+    path: modelGatewayPath ?? "none (not the docker backend)",
+    providers: gatewayEndpoints().map((e) => e.prefix),
+  });
 
   // Generate the in-network OTEL collector config (docker backend). Derived
   // from the harness's OTEL_* backend env so the collector re-exports to the
@@ -471,6 +515,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // rule: a stored row from Config → Managed repos wins over `autonomy.repos`.
   await refreshRepoApproval(db);
   await refreshAutonomyRepos(db);
+  await refreshRepoIdPins(db);
   const overriddenApprovalKeys = overriddenYamlApprovalKeys();
   if (overriddenApprovalKeys) {
     configLog.warn(
@@ -491,6 +536,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     refreshAutonomyRepos(db).catch((err: unknown) =>
       configLog.warn("Autonomy repos refresh failed; keeping the last copy", { err }),
     );
+    // Pins of approved / Builds names to their repository ids: re-read, then
+    // pin any name the grant now shows that has none yet.
+    refreshRepoIdPins(db)
+      .then(() => learnRepoIdPins(db))
+      .catch((err: unknown) => configLog.warn("Repo id pin refresh failed; keeping the last copy", { err }));
   }, 60_000).unref();
 
   // Session manager for messaging connectors (shared across Slack, Discord, etc.)
@@ -586,6 +636,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     : config.githubToken
       ? GitHubClient.withToken(config.githubToken)
       : null;
+  // Server-mode artifacts record the GitHub repository id they were written
+  // for; the unsigned public media route serves only while the name still
+  // answers with that id (admin/artifact-visibility.ts).
+  setArtifactRepoIdResolver(github ? async (owner, repo) => (await github.getRepoIdentity(owner, repo)).id : undefined);
 
   // The `last-light/review` check is a PROJECTION OF RUN STATE (09 → S2): this
   // is the one wiring that makes every terminal transition — a durable run's
@@ -659,6 +713,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         }
         setInstallationRepos(grant.installationId, grant.repos);
       }
+      await learnRepoIdPins(db).catch((err: unknown) =>
+        githubLog.warn("Could not pin repository ids for managed repo names", { err }),
+      );
       githubLog.info("Discovered App installations", {
         installations: grants.length,
         accounts: grants.map((g) => `${g.account}=${g.installationId}(${g.repos.length})`).join(","),
@@ -890,6 +947,16 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const fixShaped = durableDef.policy.prFixShaped === true;
       const priorAttempts = Array.isArray(prProjection.priorAttempts) ? prProjection.priorAttempts.length : undefined;
       const flakyDeferrals = typeof prProjection.flakyDeferrals === "number" ? prProjection.flakyDeferrals : undefined;
+      const runApproval = effectiveRunApproval(repoConfig?.approval ?? config.approval, context, repoConfig?.autonomyGates);
+      // The ceilings this run is held to, on its row: admission compares them
+      // with the repo's current settings before it admits (or resumes) the run
+      // and cancels it if they tightened (`run-settings.ts`).
+      const runSettings = runSettingsOf({
+        approval: runApproval,
+        fix: runFix,
+        dependencies: repoConfig?.dependencies ?? config.dependencies,
+        review: repoConfig?.review ?? config.review,
+      });
       const configLayer = configOptionLayer(workflowName, {
         models:
           escalateFixModel(workflowName, repoConfig?.models ?? config.models, priorAttempts, runFix, fixShaped) ??
@@ -897,7 +964,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         fix: runFix,
         flakyPromoted: isFlakyPromoted(flakyDeferrals, runFix),
         variants: repoConfig?.variants ?? config.variants,
-        approval: effectiveRunApproval(repoConfig?.approval ?? config.approval, context, repoConfig?.autonomyGates),
+        approval: runApproval,
         gate: runGate,
         autonomous: context._autonomous === true,
         autonomyMerge,
@@ -935,7 +1002,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       const taskId =
         typeof context.taskId === "string"
           ? context.taskId
-          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, repo, target, runId: id });
+          : durableTaskId({ policy: durableDef.policy, workflow: workflowName, owner, repo, target, runId: id });
       const issueTitle =
         typeof context.title === "string" ? context.title : typeof context.issueTitle === "string" ? context.issueTitle : "";
       // The issue side of the checkout (`engine/issue-dispatch.ts`): the run's
@@ -1131,6 +1198,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             // form the YAML row records (`repoConfigRunRecord`): its tree sha
             // is what every execution restores the run's assets from.
             ...(repoConfig ? { repoConfig: repoConfigRunRecord(repoConfig) } : {}),
+            runSettings,
             // The sandbox profile the run uses, and why (issue #179).
             ...(sandboxProfile ? { sandboxProfile } : {}),
             ...(sandboxProfileWarning ? { sandboxProfileWarning } : {}),
@@ -1233,7 +1301,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   if (mcpOAuth.hasOAuthServers()) setMcpTokenProvider(mcpOAuth.tokenProvider);
   app.get(MCP_CALLBACK_PATH, mcpCallbackHandler(db, mcpOAuth));
   mountSkillBundle(app, skillBundleRegistry);
-  mountAgentContext(app, agentContextRegistry);
   mountArtifactUpload(app, artifactStore);
 
   // GitHub webhook connector (optional — requires both webhook secret and GitHub
@@ -1246,6 +1313,14 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       webhookSecret: config.webhookSecret,
       botLogin: config.botLogin,
       app,
+      // A signed delivery names who holds a login now: a dashboard user row of
+      // another GitHub id stops answering to it (its name and avatar are not
+      // shown for this sender's runs and activity).
+      onSender: (login, githubId) => {
+        db.users.detachLogin(login, githubId).catch((err: unknown) => {
+          logger("github").warn("Could not detach a stale login from a user row", { err });
+        });
+      },
       // `envelope.reply` for a GitHub event: the router's and dispatcher's own
       // short replies (the maintainer gate, a hold, approval confirmations),
       // posted as a comment on the issue or PR (#534). A failed post is logged,
@@ -1297,6 +1372,15 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       // human labelling an issue on github.com moved nothing for up to the full
       // TTL. Synchronous by contract, like the hooks around it.
       onBoardChanged: (repo) => invalidateBoard(repo),
+      // The harness-wide review guard: a review by the bot's account that the
+      // harness did not post (`review-record.ts`) is dismissed, whichever
+      // phase's token submitted it.
+      onOwnReview: (review) => {
+        if (!github) return;
+        void checkOwnReview({ github, store: db }, review).catch((err: unknown) =>
+          logger("review-guard").error("The own-review check failed", { repo: `${review.owner}/${review.repo}`, prNumber: review.prNumber, err }),
+        );
+      },
       // Team/org membership changed — forget the affected slice of the
       // dashboard visibility cache (issue #169). Deleting rows is the whole
       // response: the cache is filled on demand per logged-in user, so the next
@@ -1335,10 +1419,10 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // Webhook mode mounts /webhooks/slack on the shared HTTP server.
         honoApp: app,
         allowedUsers: config.slack.allowedUsers,
+        // Events and clicks are admitted only from this workspace (or the
+        // bot's own), so a Slack Connect user of another org is not "everyone".
+        allowedWorkspace: process.env.SLACK_ALLOWED_WORKSPACE,
         deliveryChannel: config.slack.deliveryChannel,
-        // Match a Slack user's email to a `users` row so a Slack-initiated
-        // run/approval attributes to their GitHub login (issue #205).
-        users: db.users,
         ...(testing.slackApiUrl ? { slackApiUrl: testing.slackApiUrl } : {}),
         botIdentifier: "", // Will be resolved from Slack API on connect
         // Every chat reply the bot posts becomes a reaction target (issue
@@ -1433,7 +1517,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
             github,
             configClient: github,
             routing: config.slack
-              ? { repoChannels: config.slack.repoChannels, deliveryChannel: config.slack.deliveryChannel }
+              ? {
+                  repoChannels: config.slack.repoChannels,
+                  deliveryChannel: config.slack.deliveryChannel,
+                  allowedRepoChannels: config.slack.allowedRepoChannels,
+                }
               : undefined,
             config: config.digest,
             escalationLabel: REQUIRES_HUMAN_LABEL,
@@ -1561,6 +1649,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         // (#255). The bridge's own notices use the resume rules: none.
         transport: { github, slackConnector, db, sessionManager, jiraClient, feedbackEnabled: config.feedback.enabled },
         publicUrl: config.publicUrl,
+        artifactUrlKey: artifactUrlKey(adminSecret),
       });
   // A registered workflow with no committed graph still runs; the dashboard
   // shows an empty state for it. Say so once at boot rather than crash. An
@@ -1639,6 +1728,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       buildAssets: config.buildAssets,
       adminPassword: loginMethods.adminPassword,
       adminSecret,
+      tokenKeys: adminTokenKeys,
+      slackBotToken: config.slack?.botToken,
       authDisabled,
       publicConfig: config.publicConfig,
       builtInRoot: config.builtInRoot,
@@ -1679,7 +1770,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // whether it checks a token (on), refuses (no login method), or is open
   // (the explicit LASTLIGHT_AUTH_DISABLED opt-out).
   const apiLog = logger("api");
-  app.use("/api/*", authMiddleware(authMode, adminSecret));
+  app.use("/api/*", authMiddleware(adminTokenKeys));
   app.use("/api/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
   apiLog.info("API endpoints gated", { authMode });
 
@@ -1690,7 +1781,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // for the four agent skills (issue-triage, pr-review, repo-health,
     // issue-comment) which are now backed by single-phase YAML workflows.
     const workflowName = (body.workflow ?? body.skill) as string | undefined;
-    const context = (body.context ?? {}) as Record<string, unknown>;
+    // Only the keys an external caller may set (`API_RUN_CONTEXT_KEYS`): the
+    // harness's own markers (`_prState`, `_autonomyGates`, `taskId`, …) never
+    // come from here.
+    const { context, dropped } = externalRunContext(body.context ?? {});
+    if (dropped.length > 0) apiLog.warn("Ignored /api/run context keys", { workflowName, keys: dropped });
 
     if (!workflowName) {
       return c.json({ error: "Missing 'workflow' (or 'skill') field" }, 400);
@@ -1708,11 +1803,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // dispatch below is fire-and-forget, so without this the caller gets
     // `{accepted: true}` and an execution id for a run that dies moments later
     // in the harness log — indistinguishable, from the CLI, from success.
-    // Mirrors `dispatchWorkflow`'s own condition exactly, Slack exemption
-    // included: a `slack:`-prefixed triggerId legitimately carries no repo.
-    const hasSlackTrigger =
-      typeof context.triggerId === "string" && context.triggerId.startsWith("slack:");
-    if (typeof context.repo !== "string" && !hasSlackTrigger) {
+    // A `triggerId` is not an external key, so the Slack exemption
+    // `dispatchWorkflow` has never applies here: a repo is required.
+    if (typeof context.repo !== "string") {
       return c.json(
         { error: `Missing 'repo' in context for workflow '${workflowName}'` },
         400,
@@ -1736,7 +1829,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       apiLog.error("Workflow failed", { workflowName, err });
     });
 
-    return c.json({ accepted: true, executionId, workflow: workflowName }, 202);
+    return c.json({ accepted: true, executionId, workflow: workflowName, ...(dropped.length > 0 ? { ignoredContextKeys: dropped } : {}) }, 202);
   });
 
   // API endpoint for build cycle triggers (issue URL)
@@ -1978,6 +2071,9 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
           retentionHours: sweepCfg.retentionHours,
           maxDirs: sweepCfg.maxDirs,
         });
+        // The docker backend's per-owner package and per-repo toolchain cache
+        // volumes: removed once unused for 30 days.
+        if (config.sandbox === "docker") pruneCacheVolumes({ stateDir: config.stateDir });
       },
     });
   }
@@ -2074,6 +2170,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     // may have installed its own since).
     if (getInstalledBlobStore() === blobStore) installBlobStore(undefined);
     if (getMcpTokenProvider() === mcpOAuth.tokenProvider) setMcpTokenProvider(undefined);
+    setArtifactRepoIdResolver(undefined);
     if (!telemetryShutdownStarted) {
       telemetryShutdownStarted = true;
       await shutdownTelemetry();

@@ -10,6 +10,14 @@ export interface RepoRef {
   repo: string;
 }
 
+/**
+ * GitHub stamps the subject's `updated_at` on every event, so two real events
+ * never carry the same bytes. The ingress drops a repeat of a signed body, so
+ * the fixtures stamp one too: each payload built here is distinct.
+ */
+let clock = Date.parse("2026-01-01T00:00:00Z");
+const updatedAt = () => new Date((clock += 1000)).toISOString();
+
 const user = (login: string, type: "User" | "Bot" = "User") => ({ login, type, id: login.length });
 
 const repository = ({ owner, repo }: RepoRef) => ({
@@ -37,6 +45,7 @@ const issue = (r: RepoRef, i: IssueFields) => ({
   user: user(i.author ?? "reporter"),
   author_association: "OWNER",
   html_url: `https://github.com/${r.owner}/${r.repo}/issues/${i.number}`,
+  updated_at: updatedAt(),
 });
 
 /** `issues` — `opened`. */
@@ -102,6 +111,7 @@ export function pullRequest(
       base: { ref: p.baseRef ?? "main", sha: p.baseSha, repo: repository(r) },
       html_url: `https://github.com/${r.owner}/${r.repo}/pull/${p.number}`,
       labels: [],
+      updated_at: updatedAt(),
     },
     repository: repository(r),
     sender: user(author),

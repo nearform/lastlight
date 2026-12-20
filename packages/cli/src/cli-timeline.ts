@@ -7,6 +7,7 @@
  */
 import chalk from "chalk";
 import Table from "cli-table3";
+import { stripControl } from "./terminal-safe.js";
 
 // ── tool family classification (port of timeline/toolFamily.ts) ──────────────
 export type ToolFamily = "shell" | "fs" | "git" | "web" | "plan" | "mcp" | "other";
@@ -38,7 +39,8 @@ const FAMILY_STYLE: Record<ToolFamily, { glyph: string; color: (s: string) => st
   other: { glyph: "•", color: chalk.gray },
 };
 
-export function formatToolName(name: string): string {
+export function formatToolName(rawName: string): string {
+  const name = stripControl(rawName);
   const l = name.toLowerCase();
   // Drop the github_ / mcp_github_ prefix — the git glyph already signals it,
   // and the bare action keeps the label inside the fixed gutter.
@@ -60,7 +62,15 @@ function shortPath(p: string): string {
   return parts.length > 3 ? "…/" + parts.slice(-2).join("/") : p;
 }
 
+/**
+ * A one-line summary of a tool call's arguments, control characters removed
+ * (the arguments are the model's, and may quote anything it read).
+ */
 export function renderArgs(name: string, input: any): string {
+  return stripControl(renderArgsText(name, input));
+}
+
+function renderArgsText(name: string, input: any): string {
   const i = input ?? {};
   switch (name.toLowerCase()) {
     case "terminal": case "bash": return trunc(str(i.command), 140);
@@ -190,6 +200,10 @@ export function formatBytes(n: number): string {
 
 /** The full human text of a result (nested text if present, else pretty JSON) — used by --full. */
 function resultFullText(raw: unknown): string {
+  return stripControl(resultFullTextRaw(raw));
+}
+
+function resultFullTextRaw(raw: unknown): string {
   if (raw == null) return "";
   if (typeof raw === "string") {
     const parsed = tryParseJson(raw);
@@ -199,7 +213,12 @@ function resultFullText(raw: unknown): string {
 }
 
 // ── rendering ────────────────────────────────────────────────────────────────
+/** A message's text, control characters removed (it may quote anything the agent read). */
 function plainText(content: unknown): string {
+  return stripControl(plainTextRaw(content));
+}
+
+function plainTextRaw(content: unknown): string {
   if (content == null) return "";
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -248,7 +267,10 @@ function pushToolPair(rows: Row[], name: string, args: unknown, result: any): vo
   if (s.kind === "array") meta.push(`${s.length} items`);
   meta.push(formatBytes(s.bytes));
   const metaStr = chalk.dim(`(${meta.join(", ")})`);
-  const value = err ? chalk.red(s.preview) : s.preview;
+  // The preview is cut from the result itself (JSON inside a string included,
+  // so escaped controls are real ones by now): clean it before styling.
+  const preview = stripControl(s.preview);
+  const value = err ? chalk.red(preview) : preview;
   rows.push({ label: marker, content: `${value} ${metaStr}`, labelRight: true });
 }
 
@@ -331,11 +353,11 @@ export function renderRaw(messages: any[]): string[] {
       if (text.trim()) { lines.push(chalk.cyan("── assistant ──")); lines.push(text, ""); }
       for (const call of (Array.isArray(m.tool_calls) ? m.tool_calls : [])) {
         const fn = (call && call.function) || call || {};
-        lines.push(chalk.blue(`── tool: ${fn.name ?? call?.name ?? "tool"} ──`));
-        lines.push(JSON.stringify(fn.arguments ?? call?.arguments ?? call?.input ?? {}, null, 2), "");
+        lines.push(chalk.blue(`── tool: ${stripControl(String(fn.name ?? call?.name ?? "tool"))} ──`));
+        lines.push(stripControl(JSON.stringify(fn.arguments ?? call?.arguments ?? call?.input ?? {}, null, 2)), "");
       }
     } else if (role === "tool") {
-      lines.push(chalk.magenta(`── result${m.tool_call_id ? ` (${m.tool_call_id})` : ""} ──`));
+      lines.push(chalk.magenta(`── result${m.tool_call_id ? ` (${stripControl(String(m.tool_call_id))})` : ""} ──`));
       lines.push(resultFullText(m.content), "");
     } else if (role === "user" || role === "system") {
       const text = plainText(m.content);

@@ -2,7 +2,11 @@
 # Sandbox container entrypoint — runs as root after volumes are mounted.
 # Used only when LASTLIGHT_SANDBOX=docker (the gondolin sandbox runs in
 # process and doesn't go through this script). Fixes permissions, writes the
-# AGENTS.md fallback, then drops to the agent user via gosu.
+# readiness marker, then drops to the agent user via gosu.
+#
+# $WORKSPACE is writable by the agent and is reused across phases and runs, so
+# anything an earlier phase left there (a symlink, a FIFO, a directory) is
+# untrusted. This script, running as root, never writes a file inside it.
 set -euo pipefail
 
 AGENT_HOME="/home/agent"
@@ -22,9 +26,11 @@ chown agent:agent "$AGENT_HOME"
 mkdir -p "$AGENT_HOME/.config"
 chown agent:agent "$AGENT_HOME/.config"
 
-# ── Shared package-manager cache (issue #107) ──
-# /cache is a Docker named volume shared across every sandbox so npm / pnpm /
-# yarn reuse already-downloaded tarballs. A freshly-created volume is root-owned,
+# ── Package-manager cache (issue #107) ──
+# /cache is the target owner's own Docker named volume (one per GitHub owner;
+# see pkgCacheVolume in src/sandbox/docker.ts), shared by that owner's repos so
+# npm / pnpm / yarn / uv reuse already-downloaded tarballs. Mounted only for a
+# phase with one trusted repo (never a fork PR). A freshly-created volume is root-owned,
 # and a cache seeded by an older image (when `agent` had a different UID) leaves
 # children owned by the wrong UID — which blocks npm/pnpm/yarn writes (e.g.
 # /cache/npm/_logs). Self-heal: if the subdir OR any immediate child isn't
@@ -54,15 +60,13 @@ if [ -d /repo-cache ]; then
 fi
 
 # No secrets reach this container by file: the harness's data volume is not
-# mounted (only this task's workspace and the shared package cache are), and
+# mounted (only this task's workspace and the package caches are), and
 # the only GitHub credential is the minted, profile-scoped token in the env.
 
-# ── AGENTS.md — agentic-pi auto-loads this from cwd as the agent's
-# system context (same convention as CLAUDE.md). ──
-if [ ! -f "$WORKSPACE/AGENTS.md" ]; then
-  cat /app/agent-context/*.md > "$WORKSPACE/AGENTS.md" 2>/dev/null || true
-fi
-chown agent:agent "$WORKSPACE/AGENTS.md" 2>/dev/null || true
+# ── Agent context ──
+# Nothing to write here. The harness hands the bot's persona + hard rules to
+# agentic-pi as text, on the first line of its stdin (the frame read by
+# `--stdin-secrets`), never as a file in the workspace.
 
 # ── Git identity + auth ──
 # Nothing to configure here. The harness sets the bot identity
@@ -73,8 +77,11 @@ chown agent:agent "$WORKSPACE/AGENTS.md" 2>/dev/null || true
 # src/sandbox/git-http-auth.ts.
 
 # ── Sentinel for harness waitForReady() ──
-touch "$WORKSPACE/.ready"
-chown agent:agent "$WORKSPACE/.ready"
+# Whatever sits at .ready (a link to a root-owned file, a directory) is removed
+# without being followed, and the marker is created by the agent user, with
+# noclobber, so root never opens a path inside the workspace.
+rm -rf -- "$WORKSPACE/.ready"
+gosu agent sh -c 'set -C; : > "$1"' sh "$WORKSPACE/.ready"
 
 # ── Drop to agent user ──
 exec gosu agent "$@"

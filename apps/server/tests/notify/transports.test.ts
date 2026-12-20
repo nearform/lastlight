@@ -7,6 +7,7 @@ import { markdownToAdf } from "#src/engine/jira/adf.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import type { SlackConnector } from "#src/connectors/slack/connector.js";
 import type { ProgressModel } from "#src/notify/types.js";
+import { renderProgress } from "#src/notify/render.js";
 
 const MODEL: ProgressModel = {
   title: "build for #18",
@@ -108,10 +109,11 @@ describe("SlackTransport", () => {
     const slack = { sendMessage, updateMessage } as unknown as SlackConnector;
 
     const t = new SlackTransport({ slack, channel: "C", thread: "T" });
-    await t.publish("checklist markdown", MODEL);
+    await t.publish(renderProgress(MODEL), MODEL);
 
     const [, , text, blocks] = sendMessage.mock.calls[0]!;
-    expect(text).toBe("checklist markdown"); // text fallback preserved
+    // The fallback is the model rendered (from its Slack-safe copy).
+    expect(text).toBe(renderProgress(MODEL));
     expect(Array.isArray(blocks)).toBe(true);
     expect((blocks as unknown[]).length).toBeGreaterThan(0);
     // First block is the header derived from the model title.

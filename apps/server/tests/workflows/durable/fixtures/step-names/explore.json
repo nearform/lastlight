@@ -36,7 +36,7 @@
       "notify:notify:publish:closing-note"
     ]
   ],
-  "explore port: config and parity > explore.defaultRepo is frozen into the options and rendered into the publish prompt as {{defaultRepo}}": [
+  "explore port: config and parity > explore.defaultRepo is frozen into the options and is where the harness opens a Slack run's spec issue": [
     [
       "notify:notify:read_context:start",
       "agent:read_context",
@@ -49,7 +49,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ],
     [
       "notify:notify:read_context:start",
@@ -63,7 +65,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ],
   "explore port: run > READY on round 1: no gate, synthesize and publish, the publish output as the step's note and the ledger's terminal marker": [
@@ -79,24 +83,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
-    ]
-  ],
-  "explore port: run > a `#N` in the publish output is the run's PR: the step is re-marked with the link (the YAML terminal-phase wrap-up)": [
-    [
-      "notify:notify:read_context:start",
-      "agent:read_context",
-      "notify:notify:read_context:success",
-      "notify:notify:socratic:start",
-      "agent:socratic_iter_1",
-      "notify:notify:socratic:success",
-      "notify:notify:synthesize:start",
-      "agent:synthesize",
-      "notify:notify:synthesize:success",
-      "notify:notify:publish:start",
-      "agent:publish",
       "notify:notify:publish:success",
-      "notify:notify:publish:pr-link"
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ],
   "explore port: run > a failed read_context: a bare failed mark, every later step skipped": [
@@ -186,7 +175,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ],
   "explore port: run > a soft round whose retry answers READY continues normally": [
@@ -203,7 +194,58 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
+    ]
+  ],
+  "explore port: run > every turn runs with a read-only token, and the harness posts the spec on the run's issue": [
+    [
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "gate:approval:socratic_iter_1:request",
+      "gate:approval:socratic_iter_1:check",
+      "wait:approval:socratic_iter_1",
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "gate:approval:socratic_iter_1:request",
+      "gate:approval:socratic_iter_1:check",
+      "wait:approval:socratic_iter_1",
+      "notify:notify:socratic_iter_1:answered",
+      "agent:socratic_iter_2",
+      "notify:notify:socratic:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:publish:start",
+      "agent:publish",
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
+    ]
+  ],
+  "explore port: run > fails at publish, saying so, when the harness can't post the spec": [
+    [
+      "notify:notify:read_context:start",
+      "agent:read_context",
+      "notify:notify:read_context:success",
+      "notify:notify:socratic:start",
+      "agent:socratic_iter_1",
+      "notify:notify:socratic:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:publish:start",
+      "agent:publish",
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:not-posted"
     ]
   ],
   "explore port: run > parks on a usage limit with no failure note, resumes, and a replay re-posts nothing": [
@@ -229,6 +271,8 @@
       "notify:notify:publish:start",
       "agent:publish",
       "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted",
       "notify:notify:read_context:start",
       "agent:read_context",
       "gate:admit:read_context:usage-limit:1:park",
@@ -245,6 +289,8 @@
       "notify:notify:publish:start",
       "agent:publish",
       "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted",
       "notify:notify:read_context:start",
       "agent:read_context",
       "gate:admit:read_context:usage-limit:1:park",
@@ -260,7 +306,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ],
   "explore port: run > records only step names its committed graph has a node for (decision 10)": [
@@ -276,7 +324,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ],
     [
       "notify:notify:read_context:start",
@@ -303,7 +353,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ],
     [
       "notify:notify:read_context:start",
@@ -318,7 +370,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ],
     [
       "notify:notify:read_context:start",
@@ -398,7 +452,8 @@
       "notify:notify:publish:start",
       "agent:publish",
       "notify:notify:publish:success",
-      "notify:notify:publish:pr-link"
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ],
   "explore port: run > runs out of rounds: gates after the last round too, marks socratic failed, then synthesizes from all eight answers": [
@@ -657,7 +712,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ],
   "explore port: run > two rounds with a reply between, across a restart: the reply reaches round 2 and synthesize as the YAML's Q&A JSON": [
@@ -694,7 +751,9 @@
       "notify:notify:synthesize:success",
       "notify:notify:publish:start",
       "agent:publish",
-      "notify:notify:publish:success"
+      "notify:notify:publish:success",
+      "step:publish:post-spec",
+      "notify:notify:publish:posted"
     ]
   ]
 }

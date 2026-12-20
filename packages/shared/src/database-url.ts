@@ -61,7 +61,7 @@ const USERINFO_RE = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#]*@)(.*)$/s;
 /**
  * A DB URL safe to log or echo from the dashboard's `/config` view.
  *
- * Masks the userinfo and any `password=` query parameter, keeping the host,
+ * Masks the userinfo and any `password=` / `pgpassword=` / `sslpassword=` query parameter, keeping the host,
  * port and database name — those are not secrets, and they are the whole reason
  * the provenance view exists. `file:` URLs and `:memory:` pass through
  * untouched; there is nothing in them to leak.
@@ -89,7 +89,7 @@ export function redactDbUrl(url: string): string {
 }
 
 function maskPasswordParam(input: string): string {
-  return input.replace(/([?&](?:password|pgpassword)=)[^&]*/gi, "$1***");
+  return input.replace(/([?&](?:password|pgpassword|sslpassword)=)[^&]*/gi, "$1***");
 }
 
 /** The host of a DB URL, or undefined if it has none / does not parse. */

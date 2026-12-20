@@ -4,7 +4,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { __prePopulateWorkspaceForTest as prePopulateWorkspace } from "#src/sandbox/index.js";
+import { __prePopulateWorkspaceForTest as prePopulateWorkspaceRaw } from "#src/sandbox/index.js";
+
+/** The workspace's harness-only state dir sits beside it, never inside it. */
+const harnessOf = (workDir: string): string => `${workDir}.harness`;
+const prePopulateWorkspace = (workDir: string, pre: Parameters<typeof prePopulateWorkspaceRaw>[1]): void =>
+  prePopulateWorkspaceRaw(workDir, pre, harnessOf(workDir));
 
 /**
  * The `#1016` shape, end-to-end against a real origin: a run provisions, the

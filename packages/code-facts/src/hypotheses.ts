@@ -236,7 +236,7 @@ export function hypothesisId(family: string, ordinal: number): string {
 
 /** Read a JSONL file into rows — see `jsonl.ts` for what counts as a row. */
 function readJsonlRows(path: string): JsonlParse {
-  if (!existsSync(path)) return { rows: [], recovered: 0, malformed: 0, spans: [] };
+  if (!existsSync(path)) return { rows: [], recovered: 0, malformed: 0, spans: [], scanned: 0 };
   return parseJsonl(readFileSync(path, "utf8"));
 }
 

@@ -14,10 +14,10 @@ import { PR_NOTES_FILE_NAME } from "#src/engine/pr-notes.js";
  * (`verify-gate.test.ts`), and it resolves the same way — inside the CHECKOUT's
  * own `.git/` on every backend — for one hard reason and one soft one:
  *
- *   - **hard**: gondolin is the packaged default (`sandbox.backend: gondolin`)
- *     and mounts only cwd, so a workspace-root sibling reached via `../` is
+ *   - **hard**: gondolin (the local-dev backend)
+ *     mounts only cwd, so a workspace-root sibling reached via `../` is
  *     unreachable in the guest. A `../` journal would silently never be written
- *     on the default backend, which for a MEMORY feature is indistinguishable
+ *     on that backend, which for a MEMORY feature is indistinguishable
  *     from "the agent had nothing to say". `.git/` is inside cwd.
  *   - **soft**: one uniform path is what lets the prompt state a literal
  *     filename while the harvest resolves the same path off the run row without
@@ -43,7 +43,7 @@ describe("the PR journal resolves under the checkout, not the workspace root", (
     };
   }
 
-  // gondolin is the packaged default; `none` is the CI/dev path. Both are
+  // gondolin is the local-dev backend; `none` is the CI/dev path. Both are
   // InProcessSandbox and both must agree.
   it.each(["gondolin", "none"] as const)("%s: the journal is beside the agent's cwd", async (mode) => {
     const sb = sandboxFor(mode, opts());

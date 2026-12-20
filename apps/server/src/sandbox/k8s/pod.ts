@@ -2,24 +2,42 @@ import type { V1Container, V1Pod } from "@kubernetes/client-node";
 import { EGRESS_POLICY_LABEL, type EgressMode } from "./egress-policy.js";
 import { SKILLS_MOUNT_DIR } from "./skill-bundle.js";
 import type { RunId } from "./run-id.js";
-
-export const PROMPT_MOUNT_DIR = "/lastlight";
-export const PROMPT_FILE = `${PROMPT_MOUNT_DIR}/prompt`;
+import type { KubernetesResources } from "../../config/config.js";
 
 /**
- * Resource *requests* (no limits) stamped on every sandbox container so the pod
- * declares a footprint the scheduler can bin-pack and a compute `ResourceQuota`
- * (`requests.cpu` / `requests.memory`) can meter. Requests only — deliberately
- * no limits, so a heavy clone/build isn't CPU-throttled or OOM-killed. The
- * per-namespace concurrency ceiling stays the `ResourceQuota`'s job (see the
- * Concurrency section of `spec/09-sandbox.md`), not a per-pod cap.
+ * Where the agent container finds the prompt: an in-memory emptyDir, so the
+ * run script can unlink the file before agentic-pi reads it (a Secret volume
+ * is read-only). See {@link PROMPT_INIT_CONTAINER} and `run-agent-script.ts`.
+ */
+export const PROMPT_MOUNT_DIR = "/lastlight";
+export const PROMPT_FILE = `${PROMPT_MOUNT_DIR}/prompt`;
+/** Where the prompt Secret is mounted — in the prompt-init container ONLY. */
+export const PROMPT_SECRET_MOUNT_DIR = "/lastlight-secret";
+/** The init container that copies the prompt Secret into the emptyDir. */
+export const PROMPT_INIT_CONTAINER = "prompt-init";
+
+/**
+ * Resource requests AND limits stamped on every sandbox container. Requests
+ * let the scheduler bin-pack and a compute `ResourceQuota` meter the pod.
+ * Limits bound what one run can take from a shared node: memory (default 8Gi,
+ * the docker backend's `--memory 8g`), ephemeral storage (default 10Gi: the
+ * container layer, logs and emptyDir volumes, so a run can't fill the node's
+ * disk), and CPU only when configured (docker sets no CPU cap either). All are
+ * `sandbox.kubernetes.resources` / `LASTLIGHT_K8S_*_LIMIT`
+ * (`resolveKubernetesConfig`). The per-namespace concurrency ceiling stays the
+ * `ResourceQuota`'s job (see the Concurrency section of `spec/09-sandbox.md`).
  *
  * The `agent` container carries the real workload; init containers (clone /
- * skills) are short and light. Under quota accounting a pod's effective request
- * per resource is `max(largest init container, sum of app containers)`, so the
- * smaller init requests never inflate the pod's metered cost above the agent's.
+ * skills / prompt) are short and light, so they keep small requests but share
+ * the agent's limits (a large clone must not be OOM-killed under a smaller
+ * cap). Under quota accounting a pod's effective request per resource is
+ * `max(largest init container, sum of app containers)`, so the smaller init
+ * requests never inflate the pod's metered cost above the agent's.
  */
-export const SANDBOX_AGENT_REQUESTS = { cpu: "250m", memory: "512Mi" } as const;
+export const DEFAULT_SANDBOX_RESOURCES: KubernetesResources = {
+  requests: { cpu: "250m", memory: "512Mi", ephemeralStorage: "1Gi" },
+  limits: { memory: "8Gi", ephemeralStorage: "10Gi" },
+};
 export const SANDBOX_INIT_REQUESTS = { cpu: "100m", memory: "128Mi" } as const;
 
 /** Label stamping a sandbox Pod/PVC with the run that owns it — the selector
@@ -47,8 +65,14 @@ export interface PodSpecInput {
   cwd: string;
   activeDeadlineSeconds: number;
   runAsUser: number;
-  /** Name of the per-run prompt Secret; when set, mounts its `prompt` key as a file at
-   *  `PROMPT_FILE` so the entrypoint can pipe it into stdin (Task 6). */
+  /**
+   * Name of the per-run prompt Secret. When set, a `prompt-init` container
+   * copies its `prompt` key into an in-memory emptyDir at `PROMPT_FILE`, which
+   * the agent's run script unlinks before agentic-pi reads it from stdin. The
+   * agent container never mounts the Secret itself: the prompt opens with the
+   * stdin secrets frame (pi MCP / OAuth secrets), and the model's shell runs
+   * as the same user in that container.
+   */
   promptSecret?: string;
   /** PVC-backed (per-(repo,PR), pre-cloned by an initContainer) or emptyDir
    *  (ephemeral, no pre-clone) workspace. */
@@ -81,9 +105,39 @@ export interface PodSpecInput {
    *  label (F7 — stamp/select symmetry, enforced by `RunId` rather than by
    *  convention). */
   runId?: RunId;
+  /** Requests and limits; {@link DEFAULT_SANDBOX_RESOURCES} when omitted. */
+  resources?: KubernetesResources;
+}
+
+/** A quantity map in the API's key spelling (`ephemeral-storage`), skipping unset keys. */
+function k8sQuantities(q: { cpu?: string; memory: string; ephemeralStorage: string }): Record<string, string> {
+  return {
+    ...(q.cpu !== undefined ? { cpu: q.cpu } : {}),
+    memory: q.memory,
+    "ephemeral-storage": q.ephemeralStorage,
+  };
+}
+
+/**
+ * Requests for a container that gets the sandbox limits but keeps its own
+ * small requests (init containers, service sidecars). A resource with a limit
+ * and no request would have its request DEFAULTED to the limit by the API
+ * server, so a 10Gi ephemeral-storage limit would reserve 10Gi per sidecar;
+ * each such resource gets an explicit zero request instead.
+ */
+function ownRequests(
+  requests: Record<string, unknown> | undefined,
+  limits: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(requests ?? {})) out[k] = String(v);
+  for (const k of Object.keys(limits)) if (!(k in out)) out[k] = "0";
+  return out;
 }
 
 export function buildPodManifest(i: PodSpecInput): V1Pod {
+  const resources = i.resources ?? DEFAULT_SANDBOX_RESOURCES;
+  const limits = k8sQuantities(resources.limits);
   return {
     apiVersion: "v1",
     kind: "Pod",
@@ -101,6 +155,10 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
       restartPolicy: "Never",
       activeDeadlineSeconds: i.activeDeadlineSeconds,
       automountServiceAccountToken: false, // an agent needs no k8s API access
+      // Absolute-first lookups: the strict DNS policy answers only allowlisted
+      // names, so a name must not be asked with each search domain appended
+      // first (`egress-policy.ts` dnsEgressRule).
+      dnsConfig: { options: [{ name: "ndots", value: "1" }] },
       securityContext: {
         runAsNonRoot: true,
         runAsUser: i.runAsUser,
@@ -124,27 +182,35 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
         ...(i.promptSecret
           ? [
               {
-                name: "prompt",
+                name: "prompt-secret",
                 secret: {
                   secretName: i.promptSecret,
                   items: [{ key: "prompt", path: "prompt" }],
                 },
               },
+              { name: "prompt", emptyDir: { medium: "Memory" } },
             ]
           : []),
         ...(i.skillsMount ? [{ name: "skills", emptyDir: {} }] : []),
       ],
-      ...(i.initContainers?.length || i.services?.length
+      ...(i.initContainers?.length || i.services?.length || i.promptSecret
         ? {
             initContainers: [
               ...(i.initContainers ?? []).map((c) => ({
                 ...c,
                 envFrom: [{ secretRef: { name: i.envFromSecret } }],
-                resources: { requests: { ...SANDBOX_INIT_REQUESTS } },
+                resources: { requests: ownRequests(SANDBOX_INIT_REQUESTS, limits), limits },
               })),
+              // No creds Secret: it only copies the prompt file.
+              ...(i.promptSecret ? [promptInitContainer(i.image, limits)] : []),
               // Appended after the map above so a service never receives the run's
-              // credentials Secret, and keeps its own resource requests.
-              ...(i.services ?? []),
+              // credentials Secret, and keeps its own resource requests. It
+              // gets the sandbox limits: it runs a repo-chosen image the agent
+              // can drive.
+              ...(i.services ?? []).map((c) => ({
+                ...c,
+                resources: { requests: ownRequests(c.resources?.requests, limits), limits },
+              })),
             ],
           }
         : {}),
@@ -154,12 +220,12 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
           image: i.image,
           command: i.command,
           workingDir: i.cwd,
-          resources: { requests: { ...SANDBOX_AGENT_REQUESTS } },
+          resources: { requests: k8sQuantities(resources.requests), limits },
           // env now arrives from the per-run creds Secret — never inline (kubectl-visible).
           envFrom: [{ secretRef: { name: i.envFromSecret } }],
           volumeMounts: [
             { name: "workspace", mountPath: WORKSPACE_DIR },
-            ...(i.promptSecret ? [{ name: "prompt", mountPath: PROMPT_MOUNT_DIR, readOnly: true }] : []),
+            ...(i.promptSecret ? [{ name: "prompt", mountPath: PROMPT_MOUNT_DIR }] : []),
             ...(i.skillsMount ? [{ name: "skills", mountPath: SKILLS_MOUNT_DIR }] : []),
           ],
           securityContext: {
@@ -168,6 +234,27 @@ export function buildPodManifest(i: PodSpecInput): V1Pod {
           },
         },
       ],
+    },
+  };
+}
+
+/**
+ * Copies the prompt Secret into the in-memory `prompt` emptyDir, mode 0600, so
+ * the agent container gets a file it can delete and never sees the Secret.
+ */
+function promptInitContainer(image: string, limits: Record<string, string>): V1Container {
+  return {
+    name: PROMPT_INIT_CONTAINER,
+    image,
+    command: ["sh", "-c", `cp ${PROMPT_SECRET_MOUNT_DIR}/prompt ${PROMPT_FILE} && chmod 600 ${PROMPT_FILE}`],
+    resources: { requests: ownRequests(SANDBOX_INIT_REQUESTS, limits), limits },
+    volumeMounts: [
+      { name: "prompt-secret", mountPath: PROMPT_SECRET_MOUNT_DIR, readOnly: true },
+      { name: "prompt", mountPath: PROMPT_MOUNT_DIR },
+    ],
+    securityContext: {
+      allowPrivilegeEscalation: false,
+      capabilities: { drop: ["ALL"] },
     },
   };
 }

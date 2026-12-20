@@ -104,25 +104,30 @@
   ],
   "security-review port > fails on a failed turn, with its error": [
     [
+      "step:anchor",
       "agent:scan"
     ]
   ],
   "security-review port > leaves model and variant to the executor when the options are empty": [
     [
+      "step:anchor",
       "agent:scan"
     ]
   ],
   "security-review port > parks on a usage limit, resumes, and replays without re-running the turn": [
     [
+      "step:anchor",
       "agent:scan",
       "gate:admit:scan:usage-limit:1:park",
       "gate:admit:scan:usage-limit:1:check",
       "wait:admit:scan:usage-limit:1",
+      "step:anchor",
       "agent:scan",
       "gate:admit:scan:usage-limit:1:park",
       "gate:admit:scan:usage-limit:1:check",
       "wait:admit:scan:usage-limit:1",
       "agent:scan:resume:1",
+      "step:anchor",
       "agent:scan",
       "gate:admit:scan:usage-limit:1:park",
       "gate:admit:scan:usage-limit:1:check",
@@ -132,13 +137,16 @@
   ],
   "security-review port > records only step names its committed graph has a node for (decision 10)": [
     [
+      "step:anchor",
       "agent:scan"
     ],
     [
+      "step:anchor",
       "agent:scan",
       "gate:admit:scan:usage-limit:1:park",
       "gate:admit:scan:usage-limit:1:check",
       "wait:admit:scan:usage-limit:1",
+      "step:anchor",
       "agent:scan",
       "gate:admit:scan:usage-limit:1:park",
       "gate:admit:scan:usage-limit:1:check",
@@ -148,11 +156,23 @@
   ],
   "security-review port > runs one turn on its skill with its token and succeeds with it": [
     [
+      "step:anchor",
       "agent:scan"
     ]
   ],
   "security-review port: the bot's handle > gives the agent this deployment's handle, which its skill writes into commands": [
     [
+      "step:anchor",
+      "agent:scan"
+    ]
+  ],
+  "security-review port: the prior-scan anchor > hands the turn the anchor the harness read, and nothing when the read failed": [
+    [
+      "step:anchor",
+      "agent:scan"
+    ],
+    [
+      "step:anchor",
       "agent:scan"
     ]
   ]

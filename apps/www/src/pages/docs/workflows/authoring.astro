@@ -263,6 +263,17 @@ export const definition = defineWorkflow({
 		has one. Exit 0 is success and stdout is the step's <code>output</code>.
 	</p>
 
+	<p>
+		<code>ctx.bash(name, "&lt;command&gt;")</code> also takes a command string, a
+		template over the run vars. Each <code>&#123;&#123;key&#125;&#125;</code> value is
+		inserted as ONE shell word, quoted where it needs it, because run vars
+		carry text anyone can write (issue titles, comments, branch names). Write
+		the placeholder bare, <code>git log &#123;&#123;branch&#125;&#125;</code>, never inside
+		quotes of your own: <code>"&#123;&#123;branch&#125;&#125;"</code> would keep the added
+		quotes as part of the value. For anything beyond a one-liner, prefer a
+		script file with <code>env</code>.
+	</p>
+
 	<CodeBlock lang="bash" code={`#!/bin/sh
 # workflows/scripts/issue-hotspots/hotspots.sh
 # Inputs: $TERMS, a file of search terms, one per line (unset when there are none);
@@ -313,6 +324,15 @@ done < "$TERMS" | sort | uniq -c | sort -rn | head -n "\${MAX_FILES:-20}"`} />
 			<tr><td>PR facts (<code>prNumber</code>, <code>headSha</code>, <code>checksState</code>, <code>prLabels</code>, …)</td><td>On a pull request run, the PR as it was when the run was let through.</td></tr>
 		</tbody>
 	</table>
+
+	<p>
+		In an agent prompt, every var that is not on Last Light's trusted list is
+		wrapped in untrusted-content markers, so the agent reads it as data. A
+		trusted var (a number, a sha, a repo name, a branch name in strict ref form)
+		goes in as it is only when its value has the expected format. A var of
+		your own is wrapped until it is added to that list:
+		<a href="/spec/07-phases-and-prompts#untrusted-values-in-agent-prompts">Untrusted values in agent prompts</a>.
+	</p>
 
 	<p>
 		The full list is in the spec: <a href="/spec/07-phases-and-prompts#variable-context">Variable context</a>.

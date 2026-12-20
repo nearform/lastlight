@@ -3,6 +3,7 @@ import {
   buildServiceRunArgs,
   serviceContainerName,
   serviceLabelArgs,
+  SERVICE_CAP_ADD,
   SERVICE_LABEL_SELECTOR,
 } from "#src/sandbox/service-containers-docker.js";
 import { ImageAllowlist, PortMapping, ServiceSet } from "lastlight-shared/sandbox-services";
@@ -88,6 +89,18 @@ describe("buildServiceRunArgs", () => {
     const [svc] = buildServiceRunArgs(setOf({ ...pg, command: ["postgres", "-p", "5433"] }), opts);
     const imageIdx = svc!.args.indexOf("postgres:16-alpine");
     expect(svc!.args.slice(imageIdx + 1)).toEqual(["postgres", "-p", "5433"]);
+  });
+
+  // A service shares the sandbox network: with Docker's default capabilities
+  // (NET_RAW among them) its root process could spoof other containers there.
+  it("drops every capability but the few a database entrypoint needs", () => {
+    const [svc] = buildServiceRunArgs(setOf(pg), opts);
+    const args = svc!.args.slice(0, svc!.args.indexOf("postgres:16-alpine"));
+    expect(args).toEqual(expect.arrayContaining(["--cap-drop", "ALL"]));
+    const added = args.flatMap((a, i) => (args[i - 1] === "--cap-add" ? [a] : []));
+    expect(added).toEqual([...SERVICE_CAP_ADD]);
+    expect(added).not.toContain("NET_RAW");
+    expect(added).not.toContain("NET_ADMIN");
   });
 
   it("is empty for an empty set", () => {

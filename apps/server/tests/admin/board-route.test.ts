@@ -14,7 +14,7 @@ import type { StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 import type { GitHubClient, BoardItem, BoardRepoItems } from "#src/engine/github/github.js";
 import { makeTestDb } from "../helpers/state-db.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { resetBoardCacheForTests } from "#src/admin/board-cache.js";
 import {
   setRuntimeConfig,
@@ -436,7 +436,7 @@ describe("GET /board auth", () => {
     const denied = await board(app, `?repos=${REPOS[0]}`);
     expect(denied.res.status).toBe(401);
 
-    const token = createToken(SECRET);
+    const token = testToken(SECRET, "password", undefined, { adminPassword: "hunter2" });
     const allowed = await board(app, `?repos=${REPOS[0]}`, {
       headers: { Authorization: `Bearer ${token}` },
     });

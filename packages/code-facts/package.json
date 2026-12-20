@@ -52,6 +52,7 @@
     "@ast-grep/lang-python": "0.0.6",
     "@ast-grep/napi": "^0.51.3",
     "typescript": "7.0.2",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

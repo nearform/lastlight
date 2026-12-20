@@ -28,7 +28,7 @@ fi
 # ── 1. KVM check — gondolin silently hangs without it ──────────────────────
 if [ ! -e /dev/kvm ]; then
   echo "ERROR: /dev/kvm not present on this host." >&2
-  echo "  gondolin (lastlight's default sandbox) requires KVM. The host must" >&2
+  echo "  gondolin (this native deploy's sandbox) requires KVM. The host must" >&2
   echo "  be bare-metal Linux or a VM with nested virtualization enabled." >&2
   echo "  See agentic-pi/SPIKE-gondolin.md for the full constraint." >&2
   exit 1

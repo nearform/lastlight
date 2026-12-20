@@ -15,6 +15,11 @@ smallest file that exercises the behaviour and executing it are all **allowed
 and expected** — that is a *probe*, and it is how a question about how code
 actually behaves gets settled instead of guessed.
 
+**Not on a fork PR.** When the head comes from a fork (or its origin is
+unknown) the harness blocks installs: installing a stranger's dependencies runs
+their lifecycle scripts. Reason statically there, and report a behaviour claim
+you could not settle as unverified.
+
 Two limits on a probe, and they are what keep it from becoming a second CI:
 
 - **It must produce evidence you can quote.** Keep the command and its output,
@@ -234,8 +239,8 @@ A clean PR approved with no findings is a good review — **when it is clean.**
 An empty `APPROVE` is you claiming you did the cross-file pass above and found
 nothing, so only write one when that is true.
 
-**Do not call `github_create_pull_request_review` (or any review-submitting
-tool).** Write your findings to `.lastlight/pr-review/findings.json` instead. A
+**Do not submit a review yourself** (no tool for it is registered, and the
+harness dismisses any review it did not post). Write your findings to `.lastlight/pr-review/findings.json` instead. A
 deterministic follow-up step reads that file and posts one formal review with
 your findings as inline comments anchored to the diff. The full contract with
 worked examples is in [references/findings-schema.md](references/findings-schema.md);

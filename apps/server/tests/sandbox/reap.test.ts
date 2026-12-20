@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -22,7 +23,10 @@ import { reapSandboxWorkspace, sandboxRoot } from "#src/sandbox/reap.js";
 
 const tmps: string[] = [];
 afterEach(() => {
-  for (const d of tmps.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of tmps.splice(0)) {
+    execFileSync("chmod", ["-R", "u+rwx", d]);
+    rmSync(d, { recursive: true, force: true });
+  }
 });
 
 function makeState(): { stateDir: string; sandboxDir: string } {
@@ -48,6 +52,18 @@ describe("reapSandboxWorkspace", () => {
     const { stateDir, sandboxDir } = makeState();
     const dir = seedWorkspace(sandboxDir, "acme-1-triage-abcd1234");
     const res = reapSandboxWorkspace({ taskId: "acme-1-triage-abcd1234", stateDir, isLive: never });
+    expect(res.removed).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("removes a workspace the agent left with directories it cannot write or search", () => {
+    const { stateDir, sandboxDir } = makeState();
+    const dir = seedWorkspace(sandboxDir, "acme-9-pr-fix");
+    mkdirSync(join(dir, "repo", "build", "inner"), { recursive: true });
+    writeFileSync(join(dir, "repo", "build", "inner", "blob"), "x".repeat(4096));
+    execFileSync("chmod", ["000", join(dir, "repo", "build", "inner")]);
+    execFileSync("chmod", ["500", join(dir, "repo", "build")]);
+    const res = reapSandboxWorkspace({ taskId: "acme-9-pr-fix", stateDir, isLive: never });
     expect(res.removed).toBe(true);
     expect(existsSync(dir)).toBe(false);
   });

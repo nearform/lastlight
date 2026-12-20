@@ -960,6 +960,16 @@ export function runWorkflowRunsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(await db.runs.countRunsForRepoSince("build", "acme/api", since)).toBe(4);
       });
 
+      it("counts only one actor's runs when given one (the answer rate limit)", async () => {
+        await makeRun({ workflowName: "answer", owner: "acme", repo: "api", startedAt: TODAY, triggeredBy: "alice" });
+        await makeRun({ workflowName: "answer", owner: "acme", repo: "api", startedAt: TODAY, triggeredBy: "alice" });
+        await makeRun({ workflowName: "answer", owner: "acme", repo: "api", startedAt: TODAY, triggeredBy: "bob" });
+        const since = new Date(Date.now() - 12 * 3_600_000).toISOString();
+        expect(await db.runs.countRunsForRepoSince("answer", "acme/api", since, "alice")).toBe(2);
+        expect(await db.runs.countRunsForRepoSince("answer", "acme/api", since, "carol")).toBe(0);
+        expect(await db.runs.countRunsForRepoSince("answer", "acme/api", since)).toBe(3);
+      });
+
       it("excludes other repos, other workflows and anything before the boundary", async () => {
         await makeRun({ workflowName: "build", owner: "acme", repo: "api", startedAt: TODAY });
         await makeRun({ workflowName: "build", owner: "acme", repo: "www", startedAt: TODAY });

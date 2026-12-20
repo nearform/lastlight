@@ -13,11 +13,13 @@ locals {
     "sudo -u ${var.service_user} -H /home/${var.service_user}/ci-deploy.sh {{ mode }}",
   )
 
-  # GitHub's default subject, or the immutable-id one when both ids are given.
+  # The immutable-id subject by default (survives a rename, can't be claimed by whoever takes over
+  # a freed name); the name-based subject only when deploy.github.subject = "name". The variable's
+  # validation guarantees both ids are set for the default.
   github_repo_subject = !local.deploy_enabled ? null : (
-    var.deploy.github.owner_id != null && var.deploy.github.repo_id != null
-    ? "repo:${var.deploy.github.owner}@${var.deploy.github.owner_id}/${var.deploy.github.repo}@${var.deploy.github.repo_id}"
-    : "repo:${var.deploy.github.owner}/${var.deploy.github.repo}"
+    var.deploy.github.subject == "name"
+    ? "repo:${var.deploy.github.owner}/${var.deploy.github.repo}"
+    : "repo:${var.deploy.github.owner}@${var.deploy.github.owner_id}/${var.deploy.github.repo}@${var.deploy.github.repo_id}"
   )
 
   # GitHub environment names are case-insensitive, IAM conditions are not. Accept both spellings.

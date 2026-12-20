@@ -134,6 +134,29 @@ describe("JiraWebhookConnector", () => {
     expect(client.getIssue).toHaveBeenCalledTimes(1);
   });
 
+  it("takes a replayed body for a repeat whatever identifier header it carries", async () => {
+    await post(mention(), { "x-atlassian-webhook-identifier": "d-first" });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect((await post(mention(), { "x-atlassian-webhook-identifier": "d-other" })).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toHaveLength(1);
+    // A different event in the signed body (a later edit) is new.
+    const edited = { ...mention(), timestamp: 1_796_000_000_001 };
+    await post(edited, { "x-atlassian-webhook-identifier": "d-other" });
+    await vi.waitFor(() => expect(events).toHaveLength(2));
+  });
+
+  it("answers 413 to a body over the cap, before checking its signature", async () => {
+    const body = JSON.stringify({ pad: "x".repeat(1024 * 1024 + 1) });
+    const res = await app.request("/webhooks/jira", {
+      method: "POST",
+      headers: { "x-hub-signature": sign(body) },
+      body,
+    });
+    expect(res.status).toBe(413);
+    expect(health.snapshot().signatureRejected.count).toBe(0);
+  });
+
   it("reply() posts an ADF comment and never throws", async () => {
     await post(mention());
     await vi.waitFor(() => expect(events).toHaveLength(1));

@@ -4,7 +4,7 @@
 # the `agent` service builds from this Dockerfile (see docker-compose.yml and
 # CLAUDE.md's Deployment section). The aspirational native/systemd model in
 # deploy/native/ is inactive. The same image is also used for local prod-like
-# smoke testing and the LASTLIGHT_SANDBOX=docker fallback path.
+# smoke testing; its sandbox backend is docker (the packaged default).
 #
 # Monorepo layout (Phase 2): the BUILD CONTEXT is the repo root; the server
 # package lives at apps/server/. A multi-stage pnpm workspace build compiles
@@ -73,7 +73,7 @@ RUN pnpm --filter lastlight-core deploy --prod /app
 
 # ── lastlight CLI build stage ────────────────────────────────────────────────
 # WHY THE AGENT IMAGE CARRIES THE CLI: on the in-process sandbox backends
-# (gondolin — the shipped default — and none), a workflow `type: bash` phase is
+# (gondolin and none, local development only), a workflow `type: bash` phase is
 # NOT executed in the sandbox image at all. `InProcessSandbox.runCommand`
 # (src/sandbox/sandbox.ts) spawns it on the host worktree via
 # `spawnSync("sh", ["-c", …])` — i.e. inside THIS container. pr-review.yaml's
@@ -125,34 +125,63 @@ RUN pnpm --filter lastlight-code-facts build \
 # ── Runtime stage ────────────────────────────────────────────────────────────
 FROM node:22-slim
 
+# Every file this stage downloads is pinned to a version AND a SHA-256 in
+# packages/code-facts/toolchain.json and fetched through deploy/fetch-pinned.sh,
+# which refuses a download whose digest differs from its pin. No installer
+# script is piped to a shell. To bump one, see the `$comment` in toolchain.json.
+# `TARGETARCH` is set by BuildKit and picks the linux row.
+ARG TARGETARCH
+ARG PINS=/usr/local/share/lastlight-pins
+COPY packages/code-facts/toolchain.json apps/server/deploy/fetch-pinned.sh $PINS/
+
 # System deps: git, ripgrep, docker CLI (for the docker-sandbox fallback
 # only), gosu. No compiler toolchain here either — nothing is compiled in this
 # stage at all (the runtime tree arrives prebuilt from the build stage below),
 # so the python3/make/g++ that used to sit here was ~200 MB of dead weight.
+#
+# The docker CLI is `docker-ce-cli` alone, at the pinned version, from Docker's
+# signed apt repository: its key is a pinned download (sha256 in toolchain.json,
+# fingerprint 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88) that apt then
+# checks every package against. The `docker` group the get.docker.com script
+# used to create (with the engine this image never runs) is created here; the
+# entrypoint maps the socket's real GID at start.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git ripgrep curl jq ca-certificates gosu \
-    && curl -fsSL https://get.docker.com | sh \
-    && rm -rf /var/lib/apt/lists/*
+ && case "${TARGETARCH:-amd64}" in \
+      arm64) P=linux-arm64 ;; \
+      amd64) P=linux-x64 ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+ && install -d -m 0755 /etc/apt/keyrings \
+ && sh $PINS/fetch-pinned.sh $PINS/toolchain.json image docker-apt-key "$P" /etc/apt/keyrings/docker.asc \
+ && chmod a+r /etc/apt/keyrings/docker.asc \
+ && . /etc/os-release \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" \
+      > /etc/apt/sources.list.d/docker.list \
+ && DOCKER_CLI_VERSION="$(jq -er '.image["docker-cli"].version' $PINS/toolchain.json)" \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      "docker-ce-cli=5:${DOCKER_CLI_VERSION}-1~debian.${VERSION_ID}~${VERSION_CODENAME}" \
+ && groupadd --system docker \
+ && docker --version \
+ && rm -rf /var/lib/apt/lists/*
 
 # Analysis scanners for the review evidence pipeline's `patterns` family —
 # without them in THIS image, gondolin/none `type: bash` phases (which run here,
 # see the lastlight-cli-build stage note) report the family silently `missing`.
-# Version defaults MUST match `packages/code-facts/toolchain.json` (the pinned
-# manifest the facts envelope stamps). Fetched per-ARCH — both tools publish
-# linux arm64 assets at these exact versions, so an arm64 dev-host build works;
-# CI publishes amd64.
-ARG TARGETARCH
-ARG GITLEAKS_VERSION=8.21.2
-ARG OPENGREP_VERSION=1.27.1
+# Versions and digests come from `packages/code-facts/toolchain.json` (the
+# pinned manifest the facts envelope stamps), never a second copy here. Fetched
+# per-ARCH — both tools publish linux arm64 assets at these exact versions, so
+# an arm64 dev-host build works; CI publishes amd64.
 RUN case "${TARGETARCH:-amd64}" in \
-      arm64) GITLEAKS_ARCH=arm64; OPENGREP_ARCH=aarch64 ;; \
-      amd64|"") GITLEAKS_ARCH=x64; OPENGREP_ARCH=x86 ;; \
+      arm64) P=linux-arm64 ;; \
+      amd64) P=linux-x64 ;; \
       *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac \
- && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GITLEAKS_ARCH}.tar.gz" \
-    | tar -xz -C /usr/local/bin gitleaks \
- && curl -sSfL -o /usr/local/bin/opengrep \
-    "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_${OPENGREP_ARCH}" \
+ && sh $PINS/fetch-pinned.sh $PINS/toolchain.json binaries gitleaks "$P" /tmp/gitleaks.tgz \
+ && tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks \
+ && rm /tmp/gitleaks.tgz \
+ && sh $PINS/fetch-pinned.sh $PINS/toolchain.json binaries opengrep "$P" /usr/local/bin/opengrep \
  && chmod +x /usr/local/bin/opengrep \
  && gitleaks version && opengrep --version
 
@@ -199,7 +228,7 @@ RUN chmod +x /app/dist/workflows/overlay/check-cli.js \
 COPY --from=build /repo/apps/server/dashboard/dist /app/dashboard/dist
 # NOTE: `/app` must never hold an `AGENTS.md` or `CLAUDE.md`. `$STATE_DIR` is
 # `/app/data`, so every sandbox workspace lives UNDER this directory — and on the
-# in-process backends (gondolin, the shipped default, and none) pi's resource
+# in-process backends (gondolin and none, local development only) pi's resource
 # loader walks up from the agent's cwd to `/` collecting context files and
 # inlines each into the system prompt. A `/app/CLAUDE.md` (this package's
 # ~100 KB dev guide, which nothing at runtime reads) was therefore prepended to

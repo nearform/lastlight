@@ -47,14 +47,30 @@ describe("renderStrictEgressPolicy", () => {
     expect(CILIUM_CNP_PLURAL).toBe("ciliumnetworkpolicies");
   });
 
-  it("allows DNS to kube-dns with a wildcard dns-proxy rule (so toFQDNs can resolve)", () => {
+  it("lets the DNS proxy resolve only the allowlisted names — never an arbitrary one", () => {
     const dns = pol.spec.egress.find(
       (r: any) =>
         r.toEndpoints?.[0]?.matchLabels?.["k8s:io.kubernetes.pod.namespace"] === "kube-system",
     ) as any;
     expect(dns.toEndpoints[0].matchLabels["k8s-app"]).toBe("kube-dns");
     expect(dns.toPorts[0].ports).toContainEqual({ port: "53", protocol: "ANY" });
-    expect(dns.toPorts[0].rules.dns).toEqual([{ matchPattern: "*" }]);
+    // A wildcard here would let a lookup of <data>.attacker.example leave the
+    // cluster through kube-dns's upstream resolver.
+    expect(dns.toPorts[0].rules.dns).not.toContainEqual({ matchPattern: "*" });
+    expect(dns.toPorts[0].rules.dns).toEqual(fqdnRulesFor(["github.com", "openai.com"]));
+  });
+
+  it("adds the harness's own service name to the names DNS answers", () => {
+    const withHarness = renderStrictEgressPolicy({
+      namespace: "ns",
+      hosts: ["github.com"],
+      harness: { namespace: "lastlight", labels: { app: "lastlight" }, port: 8644, host: "lastlight.lastlight.svc.cluster.local" },
+    });
+    const dns = withHarness.spec.egress.find((r: any) => r.toPorts?.[0]?.rules?.dns) as any;
+    expect(dns.toPorts[0].rules.dns).toEqual([
+      ...fqdnRulesFor(["github.com"]),
+      { matchName: "lastlight.lastlight.svc.cluster.local" },
+    ]);
   });
 
   it("allows the allowlist FQDNs on 443/TCP and nothing else (default-deny elsewhere)", () => {
@@ -86,6 +102,12 @@ describe("renderOpenEgressPolicy", () => {
         "192.168.0.0/16",
         "169.254.0.0/16",
         "127.0.0.0/8",
+        // carrier-grade NAT and the other reserved ranges (reserved-ranges.ts)
+        "100.64.0.0/10",
+        "0.0.0.0/8",
+        "192.0.0.0/24",
+        "198.18.0.0/15",
+        "240.0.0.0/4",
       ]),
     );
     const v6 = cidr.toCIDRSet.find((c: any) => c.cidr === "::/0");

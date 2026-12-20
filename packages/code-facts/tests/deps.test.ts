@@ -8,7 +8,7 @@
  * recognise. Both are pinned here.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
@@ -664,6 +664,135 @@ describe("deps — --stage, against a fake npm", () => {
     }).document as unknown as DepsDocument;
     expect(document.changes.every((c) => c.stagedAt === null)).toBe(true);
     expect(existsSync(join(stageDir, "eslint-plugin-require-extensions"))).toBe(false);
+  });
+});
+
+describe("deps — --stage keeps every dependency name inside the stage directory", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  it("refuses a manifest key that is not an npm package name, and stages nothing outside", () => {
+    const fixture = makeFixture(
+      "deps-escape",
+      { message: "base", files: { "package.json": JSON.stringify({ name: "x", version: "1.0.0", dependencies: {} }) } },
+      {
+        message: "head",
+        files: {
+          "package.json": JSON.stringify({
+            name: "x",
+            version: "1.0.0",
+            dependencies: { "../../escaped": "1.0.0", "@x/../../../up": "1.0.0", "fine-pkg": "1.0.0" },
+          }),
+        },
+      },
+    );
+    const tool = makeFakeTool("npm", NPM_PACK_OK);
+    const root = mkdtempSync(join(tmpdir(), "ll-facts-stage-root-"));
+    const stageDir = join(root, "a", "b");
+    mkdirSync(stageDir, { recursive: true });
+    try {
+      process.env.PATH = `${tool.dir}${delimiter}${originalPath ?? ""}`;
+      const document = runExtractor({
+        extractor: "deps",
+        repo: fixture.dir,
+        base: fixture.base,
+        head: fixture.head,
+        stage: true,
+        stageDir,
+      }).document as unknown as DepsDocument;
+      expect(existsSync(join(root, "escaped"))).toBe(false);
+      expect(readdirSync(root)).toEqual(["a"]);
+      for (const bad of ["../../escaped", "@x/../../../up"]) {
+        expect(document.changes.find((c) => c.name === bad)?.stagedAt ?? null).toBeNull();
+      }
+      expect(document.degraded.filter((d) => /not a valid npm package name/.test(d.reason))).toHaveLength(2);
+      // The control: a valid name still stages, inside the stage directory.
+      expect(document.changes.find((c) => c.name === "fine-pkg")?.stagedAt).toBe(join(stageDir, "fine-pkg"));
+    } finally {
+      fixture.cleanup();
+      rmSync(tool.dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("deps — --stage never follows a link in the checkout", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  for (const linked of [".lastlight", ".lastlight/pr-review", ".lastlight/pr-review/deps", ".lastlight/pr-review/deps/eslint-plugin-require-extensions"]) {
+    it(`refuses a symlinked ${linked} in the default stage directory and writes nothing through it`, () => {
+      const fixture = makeDepsFixture();
+      const tool = makeFakeTool("npm", NPM_PACK_OK);
+      const outside = mkdtempSync(join(tmpdir(), "ll-facts-outside-"));
+      try {
+        const parent = join(fixture.dir, linked, "..");
+        mkdirSync(parent, { recursive: true });
+        symlinkSync(outside, join(fixture.dir, linked));
+        process.env.PATH = `${tool.dir}${delimiter}${originalPath ?? ""}`;
+        const document = runExtractor({
+          extractor: "deps",
+          repo: fixture.dir,
+          base: fixture.base,
+          head: fixture.head,
+          stage: true,
+        }).document as unknown as DepsDocument;
+        expect(readdirSync(outside)).toEqual([]);
+        expect(document.changes.every((c) => (c.stagedAt ?? null) === null)).toBe(true);
+        expect(document.degraded.some((d) => /symlink|not a plain directory/.test(d.reason))).toBe(true);
+      } finally {
+        fixture.cleanup();
+        rmSync(tool.dir, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe("deps — --stage runs npm pack with no repository config and no scripts", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  it("passes --ignore-scripts and runs from an empty scratch directory, never the checkout", () => {
+    const fixture = makeDepsFixture();
+    const record = mkdtempSync(join(tmpdir(), "ll-facts-npm-record-"));
+    const log = join(record, "calls.log");
+    // Records where npm ran and what it was asked, then packs like NPM_PACK_OK.
+    const script = `#!/bin/sh\nprintf 'cwd=%s\\n' "$(pwd -P)" >> '${log}'\nfor a in "$@"; do printf 'arg=%s\\n' "$a" >> '${log}'; done\n${NPM_PACK_OK.replace("#!/bin/sh\n", "")}`;
+    const tool = makeFakeTool("npm", script);
+    const stageDir = mkdtempSync(join(tmpdir(), "ll-facts-stage-"));
+    try {
+      process.env.PATH = `${tool.dir}${delimiter}${originalPath ?? ""}`;
+      const document = runExtractor({
+        extractor: "deps",
+        repo: fixture.dir,
+        base: fixture.base,
+        head: fixture.head,
+        stage: true,
+        stageDir,
+      }).document as unknown as DepsDocument;
+      expect(document.changes.find((c) => c.name === "eslint-plugin-require-extensions")?.stagedAt).toBeTruthy();
+      const lines = readFileSync(log, "utf8").trim().split("\n");
+      const args = lines.filter((l) => l.startsWith("arg=")).map((l) => l.slice(4));
+      expect(args).toContain("--ignore-scripts");
+      // Every option comes before the end-of-options marker.
+      expect(args.indexOf("--ignore-scripts")).toBeLessThan(args.indexOf("--"));
+      const cwd = lines.find((l) => l.startsWith("cwd="))!.slice(4);
+      // npm reads a project .npmrc from its working directory: it must not be the checkout.
+      expect(cwd.startsWith(realpathSync(fixture.dir))).toBe(false);
+      expect(cwd.split("/").pop()).toMatch(/^lastlight-facts-pack-/);
+    } finally {
+      fixture.cleanup();
+      rmSync(tool.dir, { recursive: true, force: true });
+      rmSync(record, { recursive: true, force: true });
+      rmSync(stageDir, { recursive: true, force: true });
+    }
   });
 });
 

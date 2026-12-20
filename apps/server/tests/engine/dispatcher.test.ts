@@ -101,6 +101,8 @@ function mockDb(over: Record<string, any> = {}) {
       getPendingByTrigger: m.getPendingByTrigger,
       getPendingForWorkflow: m.getPendingForWorkflow,
     },
+    // the review record `resolvePrState` reads (none posted)
+    activity: { list: vi.fn().mockResolvedValue({ activity: [] }) },
   };
 }
 

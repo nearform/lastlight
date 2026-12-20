@@ -12,6 +12,7 @@ import type { StateDb } from "#src/state/db.js";
 import { applyDerivedState, prTriggerId, type PrState } from "#src/engine/pr-state.js";
 import { enqueueQueuedWaiter, pendingOnPr, preparePrDispatch, type PrDispatchRequest } from "#src/engine/pr-dispatch.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
+import { resetRunRateLimiterForTests } from "#src/workflows/triggers/run-limits.js";
 
 const WORKFLOW = "dependabot-pr-merge";
 
@@ -39,6 +40,7 @@ function liveState(over: Partial<PrState> = {}): PrState {
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
@@ -310,5 +312,55 @@ describe("enqueueQueuedWaiter: the same-kind dedupe is atomic per PR (#435 Phase
     expect(r).toEqual({ enqueued: true });
     expect((await db.runs.getRun("run-old"))!.status).toBe("cancelled");
     expect((await db.runs.listQueued()).map((x) => x.id)).toEqual(["run-new"]);
+  });
+});
+
+describe("preparePrDispatch: review runs on fork PRs are rate-limited per author and per repo", () => {
+  afterEach(() => resetRunRateLimiterForTests());
+
+  const reviewRequest = (prNumber: number, state: PrState, over: Record<string, unknown> = {}) =>
+    request({
+      workflowName: "pr-review",
+      context: { repo: "acme/widget", prNumber, _prState: state, ...over },
+      policy: { prScoped: true, prFixShaped: false, prepopulatePrHeadRef: true },
+    });
+  const forkPr = (prNumber: number, author: string) =>
+    liveState({ prNumber, isFork: true, authorLogin: author, headAuthor: author, headRepoFullName: `${author}/widget`, labels: [] });
+
+  it("stops one fork author's reviews at perAuthorPerHour, across that author's PRs", async () => {
+    resetRunRateLimiterForTests();
+    const d = { ...(await deps(null)), reviewLimits: { perAuthorPerHour: 2, perRepoPerHour: 0 } };
+    const decisions = [];
+    for (const n of [11, 12, 13, 14]) decisions.push((await preparePrDispatch(reviewRequest(n, forkPr(n, "outsider")), d)).decision);
+    expect(decisions).toEqual(["run", "run", "skip", "skip"]);
+    // Another author on the same repo is not held by the first one's limit.
+    expect((await preparePrDispatch(reviewRequest(15, forkPr(15, "someone-else")), d)).decision).toBe("run");
+  });
+
+  it("stops fork reviews on one repo at perRepoPerHour, whoever opens them", async () => {
+    resetRunRateLimiterForTests();
+    const d = { ...(await deps(null)), reviewLimits: { perAuthorPerHour: 0, perRepoPerHour: 3 } };
+    const decisions = [];
+    for (const n of [21, 22, 23, 24]) decisions.push((await preparePrDispatch(reviewRequest(n, forkPr(n, `author-${n}`)), d)).decision);
+    expect(decisions).toEqual(["run", "run", "run", "skip"]);
+  });
+
+  it("leaves same-repo PRs and explicit requests unlimited", async () => {
+    resetRunRateLimiterForTests();
+    const d = { ...(await deps(null)), reviewLimits: { perAuthorPerHour: 1, perRepoPerHour: 1 } };
+    const own = (n: number) => liveState({ prNumber: n, isFork: false, authorLogin: "member", labels: [] });
+    for (const n of [31, 32, 33]) expect((await preparePrDispatch(reviewRequest(n, own(n)), d)).decision).toBe("run");
+    for (const n of [41, 42, 43]) {
+      expect((await preparePrDispatch(reviewRequest(n, forkPr(n, "outsider"), { _explicitRequest: true }), d)).decision).toBe("run");
+    }
+  });
+
+  it("does not apply to other PR-scoped workflows", async () => {
+    resetRunRateLimiterForTests();
+    const d = { ...(await deps(null)), reviewLimits: { perAuthorPerHour: 1, perRepoPerHour: 1 } };
+    for (const n of [51, 52]) {
+      const r = await preparePrDispatch(request({ context: { repo: "acme/widget", prNumber: n, _prState: forkPr(n, "outsider") } }), d);
+      expect(r.decision).toBe("run");
+    }
   });
 });

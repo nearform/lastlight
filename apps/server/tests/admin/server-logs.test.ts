@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import type { StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 
@@ -36,7 +36,7 @@ const db = { executions: {}, runs: {}, approvals: {} } as unknown as StateDb;
 const config: AdminConfig = { stateDir: "/tmp", sessionsDir: "/tmp/s", adminPassword: "pw", adminSecret: SECRET };
 const app = createAdminRoutes(db, empty, empty, config);
 const authed = (path: string) =>
-  app.fetch(new Request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${createToken(SECRET)}` } }));
+  app.fetch(new Request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${testToken(SECRET, "password", undefined, { adminPassword: "pw" })}` } }));
 
 describe("server log endpoints", () => {
   it("401s without a token", async () => {

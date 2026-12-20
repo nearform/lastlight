@@ -263,7 +263,7 @@ A probe against the repo's own source is the normal case, not the fallback. An a
 
 | do NOT | why |
 |---|---|
-| **Do NOT post a review** — no `github_create_pull_request_review`, no comments | you are not a posting phase |
+| **Do NOT post a review** — no review, no comments | you are not a posting phase |
 | **Do NOT write `.lastlight/pr-review/findings.json`** | a later phase owns it |
 | **Do NOT edit any `hypotheses/*.jsonl` file** | append-only, owned by the passes that wrote them; your verdicts go in their own file |
 | **Do NOT commit anything** | probe files are scratch |

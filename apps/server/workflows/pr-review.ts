@@ -69,12 +69,18 @@
  * `last-light/review` check is opened and bound to the row when it is
  * created, and concluded from the row's terminal transition.
  *
+ * **Only the harness posts.** Every agent and bash step runs with `read`
+ * GitHub access: no step needs to write to GitHub, and no profile registers a
+ * review-submitting tool. `post-review` posts with the harness's own client.
+ * As a second line, `review-guard:baseline` records the bot's reviews when the
+ * run starts and `post-review:guard` dismisses any formal review the bot
+ * submitted since (one the harness did not post) and fails the run without
+ * posting.
+ *
  * No park point (a usage limit parks inside `ctx.agent`), so a step rename
  * never needs a version bump (decision 21).
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
 import type { Json, WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
 import {
@@ -89,9 +95,12 @@ import {
   parseBranchManifest,
   parseTriageMarker,
   phaseNote,
+  readAgentText,
   PR_HARVEST_HOOK,
   resolveDynamicBranches,
   REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_GUARD_BASELINE_EFFECT,
+  REVIEW_GUARD_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
@@ -106,6 +115,9 @@ import {
   variantFor,
   type DurableConfigView,
   type FanoutPlanArgs,
+  type ReviewGuardArgs,
+  type ReviewGuardBaseline,
+  type ReviewGuardResult,
   type ReviewLedgerArgs,
   type ReviewPlan,
   type ReviewPlanArgs,
@@ -229,9 +241,28 @@ export const REVIEW_COMMAND_POLICY = {
     "This phase does not run the build, the linter or the test suite: CI already answered those, in the Context section. Cite it, or report the claim as unverified. Nothing outside the checkout counts: never search the machine for a missing dependency — stop, and leave the claim unprobed.",
 } as const;
 
-/** The `review` turn's policy: the YAML `install: { from: reviewInstallPolicy, default: allow }`. */
-export function reviewCommandPolicy(analysisEnabled: boolean) {
-  return { ...REVIEW_COMMAND_POLICY, install: analysisEnabled ? ("block" as const) : REVIEW_COMMAND_POLICY.install };
+/**
+ * The `review` turn's policy: the YAML `install: { from: reviewInstallPolicy,
+ * default: allow }`, and `block` for a head that is not the base repository's
+ * own branch ({@link sameRepoHead}): installing a fork's dependencies runs its
+ * lifecycle scripts, which is running the PR author's code.
+ */
+export function reviewCommandPolicy(analysisEnabled: boolean, sameRepo: boolean) {
+  return { ...REVIEW_COMMAND_POLICY, install: analysisEnabled || !sameRepo ? ("block" as const) : REVIEW_COMMAND_POLICY.install };
+}
+
+/**
+ * Is the PR head a branch of the base repository itself, which only someone
+ * with write access can push? From the dispatch snapshot (`prState.isFork`,
+ * false only when the head repo is known to be the base repo). A fork, a head
+ * fetched by `refs/pull/<n>/head`, or no snapshot at all is not: those PRs may
+ * install nothing and run nothing of the head's.
+ */
+export function sameRepoHead(vars: Record<string, Json>): boolean {
+  if (typeof vars.headFetchRef === "string" && vars.headFetchRef) return false;
+  const state = vars.prState;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return false;
+  return (state as Record<string, Json>).isFork === false;
 }
 
 /** The YAML run's `scratch.reviewTriage` seed with the pipeline off (`reviewTriageSeed`). */
@@ -263,6 +294,9 @@ async function skipAnalysisPhases(ctx: WorkflowContext<unknown>): Promise<void> 
 }
 
 export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewOptions = ctx.options): Promise<WorkflowOutcome> {
+  // The bot's reviews before any step runs: anything of the bot's after this
+  // that post-review did not post is dismissed (`reviewGuard`).
+  const baseline = await ctx.effect<ReviewGuardBaseline & Json>("review-guard:baseline", REVIEW_GUARD_BASELINE_EFFECT, null);
   // ── triage: how much review this push is owed (a re-review only; never
   // with the pipeline on, the YAML's `analysisEnabled == true` skip) ──────
   let depth = opts.analysisEnabled ? PIPELINE_REVIEW : FULL_REVIEW;
@@ -273,7 +307,7 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
       model: opts.triageModel || undefined,
       variant: opts.triageVariant || undefined,
       ...(opts.triage.timeoutSeconds > 0 ? { timeoutSeconds: opts.triage.timeoutSeconds } : {}),
-      access: "review-write",
+      access: "read",
       turnHook: PR_HARVEST_HOOK,
       deferPhaseRecord: true,
       parse: (output) => parseTriageMarker(output),
@@ -299,30 +333,48 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
     await phaseNote(ctx, "review", "skipped");
     const reconcile = await ctx.bash("reconcile", analysisScript("reconcile", ctx.vars), {
       timeoutSeconds: opts.analysis.reconcileTimeoutSeconds || undefined,
-      access: "review-write",
+      access: "read",
     });
     if (!reconcile.success) failures.push(phaseFailed("reconcile", reconcile));
-    return postReview(ctx, opts, [...failures, ...(triageError ? [triageError] : [])]);
+    return postReview(ctx, opts, baseline, [...failures, ...(triageError ? [triageError] : [])]);
   }
   const review = await ctx.agent("review", {
     prompt: "prompts/review.md",
     skills: ["pr-review", "code-review"],
     model: opts.reviewModel || undefined,
     variant: opts.reviewVariant || undefined,
-    access: "review-write",
-    commandPolicy: reviewCommandPolicy(opts.analysisEnabled),
+    access: "read",
+    commandPolicy: reviewCommandPolicy(opts.analysisEnabled, sameRepoHead(ctx.vars)),
     vars: { scratch: { reviewTriage: depth as unknown as Json } },
     turnHook: PR_HARVEST_HOOK,
     deferPhaseRecord: true,
   });
   if (!review.success) {
+    const rogue = await reviewGuard(ctx, baseline, "review");
     await phaseNote(ctx, "reconcile", "skipped");
     await phaseNote(ctx, "post-review", "skipped");
-    return turnFailed("review", review);
+    return rogue ?? turnFailed("review", review);
   }
   await phaseNote(ctx, "review", "success", {}, undefined, "phase");
   await phaseNote(ctx, "reconcile", "skipped");
-  return postReview(ctx, opts, triageError ? [triageError] : []);
+  return postReview(ctx, opts, baseline, triageError ? [triageError] : []);
+}
+
+/**
+ * The review guard: a formal review of the bot's that post-review did not
+ * post (none has posted yet) is dismissed and fails the run, which then posts
+ * nothing. Null when there is none.
+ */
+async function reviewGuard(ctx: WorkflowContext<PrReviewOptions>, baseline: ReviewGuardBaseline, after: string): Promise<WorkflowOutcome | null> {
+  const args: ReviewGuardArgs = { baseline, after };
+  const guard = await ctx.effect<ReviewGuardResult & Json>("post-review:guard", REVIEW_GUARD_EFFECT, args as unknown as Json);
+  if (guard.rogue.length === 0) return null;
+  return {
+    success: false,
+    summary:
+      `post-review: ${guard.rogue.length} formal review(s) on this pull request were not posted by the review harness ` +
+      `(dismissed ${guard.dismissed.length}); not posting a review`,
+  };
 }
 
 /**
@@ -330,7 +382,17 @@ export async function run(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewO
  * earlier phases that failed without stopping the run (the YAML `all_done`
  * chain): the review posts, then the run fails with the first.
  */
-async function postReview(ctx: WorkflowContext<PrReviewOptions>, opts: PrReviewOptions, failures: string[]): Promise<WorkflowOutcome> {
+async function postReview(
+  ctx: WorkflowContext<PrReviewOptions>,
+  opts: PrReviewOptions,
+  baseline: ReviewGuardBaseline,
+  failures: string[],
+): Promise<WorkflowOutcome> {
+  const rogue = await reviewGuard(ctx, baseline, "review");
+  if (rogue) {
+    await phaseNote(ctx, "post-review", "failure", {}, undefined, "phase");
+    return rogue;
+  }
   const planArgs: ReviewPlanArgs = {
     policy: { analysisEnabled: opts.analysisEnabled, trigger: opts.trigger, generatedPaths: [...opts.generatedPaths] },
     summaryModel: opts.summaryModel,
@@ -381,11 +443,11 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   // dispatch projects: they stay detached.
   await phaseNote(ctx, "prepare", "skipped");
 
-  const facts = await ctx.bash("facts", analysisScript("facts", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
+  const facts = await ctx.bash("facts", analysisScript("facts", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "read" });
   if (!facts.success) failures.push(phaseFailed("facts", facts));
-  const seed = await ctx.bash("seed", analysisScript("seed", ctx.vars), { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
+  const seed = await ctx.bash("seed", analysisScript("seed", ctx.vars), { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "read" });
   if (!seed.success) failures.push(phaseFailed("seed", seed));
-  const units = await ctx.bash("units", analysisScript("units", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "review-write" });
+  const units = await ctx.bash("units", analysisScript("units", ctx.vars), { timeoutSeconds: a.factsTimeoutSeconds || undefined, access: "read" });
   if (!units.success) failures.push(phaseFailed("units", units));
 
   // ── survey-units: one recorded step, in the harness, over the reply cache ─
@@ -407,16 +469,16 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   );
   if (!survey.success) failures.push(`survey-units failed: ${survey.output.split("\n")[0] ?? ""}`);
 
-  const ingest = await ctx.bash("units-ingest", analysisScript("units-ingest", ctx.vars), { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "review-write" });
+  const ingest = await ctx.bash("units-ingest", analysisScript("units-ingest", ctx.vars), { timeoutSeconds: a.seedTimeoutSeconds || undefined, access: "read" });
   if (!ingest.success) failures.push(phaseFailed("units-ingest", ingest));
   const sitePlan = await ctx.bash("site-plan", analysisScript("site-plan", ctx.vars, opts.sitePairModel), {
     timeoutSeconds: a.seedTimeoutSeconds || undefined,
-    access: "review-write",
+    access: "read",
   });
   if (!sitePlan.success) failures.push(phaseFailed("site-plan", sitePlan));
 
   // ── site-review: the fan-out, in one session ─────────────────────────────
-  const fanout = await ctx.sandboxSession("site-review", { model: opts.siteModel || undefined, variant: opts.siteVariant || undefined, access: "review-write" }, (s) =>
+  const fanout = await ctx.sandboxSession("site-review", { model: opts.siteModel || undefined, variant: opts.siteVariant || undefined, access: "read" }, (s) =>
     siteReview(ctx, s, opts),
   );
   if (fanout.error) {
@@ -427,7 +489,7 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
   }
 
   // ── merge → select → site-finalize ───────────────────────────────────────
-  const merge = await ctx.bash("merge", analysisScript("merge", ctx.vars), { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
+  const merge = await ctx.bash("merge", analysisScript("merge", ctx.vars), { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "read" });
   if (!merge.success) failures.push(phaseFailed("merge", merge));
   if (merge.output.startsWith(SITE_MERGE_EMPTY)) {
     await phaseNote(ctx, "select", "skipped");
@@ -441,17 +503,17 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
         prompt: "prompts/review-select.md",
         model: opts.selectModel || undefined,
         variant: opts.selectVariant || undefined,
-        access: "review-write",
+        access: "read",
         commandPolicy: { ...SELECT_COMMAND_POLICY },
         // `{{phaseOutputs.siteMerge}}`: merge's stdout (`output_var: siteMerge`).
         vars: { phaseOutputs: { siteMerge: merge.output } },
         deferPhaseRecord: true,
       }),
-      untilBash: { command: analysisScript("select-gate", ctx.vars), timeoutSeconds: timeoutVar(ctx, "untilBashSeconds"), access: "review-write" },
+      untilBash: { command: analysisScript("select-gate", ctx.vars), timeoutSeconds: timeoutVar(ctx, "untilBashSeconds"), access: "read" },
     });
     if (select.failed) failures.push(phaseFailed("select", select.last ?? {}));
   }
-  const finalize = await ctx.bash("site-finalize", analysisScript("site-finalize", ctx.vars), { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "review-write" });
+  const finalize = await ctx.bash("site-finalize", analysisScript("site-finalize", ctx.vars), { timeoutSeconds: a.reconcileTimeoutSeconds || undefined, access: "read" });
   if (!finalize.success) failures.push(phaseFailed("site-finalize", finalize));
   await phaseNote(ctx, "probe-plan", "skipped");
   await phaseNote(ctx, "falsify", "skipped");
@@ -461,15 +523,23 @@ async function evidencePipeline(ctx: WorkflowContext<PrReviewOptions>, opts: PrR
 /** Headroom over the survey's own deadline before the step's timeout fires. */
 const SURVEY_GRACE_SECONDS = 60;
 
-/** `site-review`'s branch `command_policy` (`install-scratch: { from: probeScratchInstallPolicy, default: block }`). */
-function siteCommandPolicy(ctx: WorkflowContext<unknown>) {
+/**
+ * `site-review`'s branch `command_policy` (`install-scratch: { from:
+ * probeScratchInstallPolicy, default: block }`); `block` for a head that is
+ * not the base repository's own branch ({@link sameRepoHead}).
+ */
+export function siteCommandPolicy(ctx: Pick<WorkflowContext<unknown>, "vars">) {
   const scratch = ctx.vars.probeScratchInstallPolicy;
-  const mode = scratch === "allow" || scratch === "log" || scratch === "block" ? scratch : "block";
+  const configured = scratch === "allow" || scratch === "log" || scratch === "block" ? scratch : "block";
+  const mode = sameRepoHead(ctx.vars) ? configured : "block";
   return { install: "block", "install-scratch": mode, test: "block", host: "block", reason: SITE_POLICY_REASON } as const;
 }
 
 /** `select`'s YAML `command_policy`. */
 export const SELECT_COMMAND_POLICY = { install: "block", test: "block", host: "block", reason: SELECT_POLICY_REASON } as const;
+
+/** Most bytes of the site-review branch manifest read into the harness. */
+const SITE_MANIFEST_MAX_BYTES = 256 * 1024;
 
 /** One planned branch: a manifest item, resolved through the YAML `branch:` template. */
 interface SiteBranch {
@@ -498,7 +568,10 @@ function readSitePlan(hostAgentCwd: string | undefined, backend: string, opts: P
   }
   let resolved: ReturnType<typeof resolveDynamicBranches>;
   try {
-    const raw = readFileSync(join(hostAgentCwd, file), "utf8");
+    // The checkout is the agent's: no link followed anywhere on the path, no
+    // FIFO or device opened, and a byte cap (a missing file is the error).
+    const raw = readAgentText(hostAgentCwd, file, { maxBytes: SITE_MANIFEST_MAX_BYTES });
+    if (raw === undefined) throw new Error("no such file");
     resolved = resolveDynamicBranches(SITE_FANOUT, parseBranchManifest(raw), { models: { "review-site-pair": opts.sitePairModel } } as never);
   } catch (err: unknown) {
     return { error: `site-review: branches_from \`${file}\`: ${err instanceof Error ? err.message : String(err)}` };
@@ -556,7 +629,7 @@ async function siteReview(ctx: WorkflowContext<PrReviewOptions>, s: DurableSandb
     prompt: "prompts/review-site.md",
     model: b.model || undefined,
     variant: opts.siteVariant || undefined,
-    access: "review-write",
+    access: "read",
     commandPolicy: siteCommandPolicy(ctx),
     deferPhaseRecord: true,
     // The context file LAST (the shared prompt prefix stays cacheable), then

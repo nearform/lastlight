@@ -150,7 +150,41 @@ function convertMarkdownTables(text: string, render: (block: string[]) => string
 }
 
 /**
+ * One pass over the text that leaves Slack nothing to act on but the links
+ * this module allows: `&`, `<` and `>` become entities, so `<!channel>`,
+ * `<!here>`, `<!everyone>`, `<@U…>` and `<#C…>` show as text. Kept as they
+ * are, so the conversion is safe to run on its own output and on text a
+ * caller already escaped: an entity Slack defines (`&amp;` `&lt;` `&gt;`), an
+ * http(s) link already in Slack form whose label holds no angle bracket (the
+ * same link a markdown `[label](url)` produces), and a `>` that opens a line
+ * (a quote).
+ */
+const SLACK_ESCAPE = /&(?:amp|lt|gt);|<https?:\/\/[^\s<>|]+(?:\|[^<>\n]*)?>|[&<>]/g;
+const ENTITY: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+
+function escapeSlackText(text: string): string {
+  return text.replace(SLACK_ESCAPE, (m: string, offset: number) => {
+    if (m.length > 1) return m;
+    if (m === ">" && (offset === 0 || text[offset - 1] === "\n")) return m;
+    return ENTITY[m];
+  });
+}
+
+/** Link targets Slack may open. Anything else (`!channel`, `#C1`, `@U1`, a relative path) stays text. */
+const LINK_URL = /^(?:https?:\/\/|mailto:)\S+$/i;
+
+/** `<url|label>` for an allowed URL, else `label (url)` as plain text. */
+function slackLink(label: string, url: string): string {
+  if (!LINK_URL.test(url)) return label ? `${label} (${url})` : url;
+  return `<${url.replace(/\|/g, "%7C")}|${label}>`;
+}
+
+/**
  * Convert standard Markdown to Slack's mrkdwn format.
+ *
+ * Text is escaped for Slack first ({@link escapeSlackText}), so nothing in it
+ * can mention a channel or a user or form a link except through the link
+ * transforms below, which only accept http(s) and mailto URLs.
  *
  * Uses an extract-then-transform pattern: code blocks and inline code
  * are pulled into placeholders first so their contents are never modified,
@@ -166,7 +200,7 @@ export function markdownToSlackMrkdwn(text: string): string {
     return `\x00PH${idx}\x00`;
   }
 
-  let out = text;
+  let out = escapeSlackText(text);
 
   // 1. Extract fenced code blocks (strip language hints)
   out = out.replace(/```[a-zA-Z]*\n([\s\S]*?)```/g, (_m, code) => hold("```\n" + code + "```"));
@@ -195,10 +229,10 @@ export function markdownToSlackMrkdwn(text: string): string {
   out = out.replace(/~~(.+?)~~/g, "~$1~");
 
   // 7. Images: ![alt](url) → <url|alt> (must come before links)
-  out = out.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, "<$2|$1>");
+  out = out.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt: string, url: string) => slackLink(alt, url));
 
   // 8. Links: [text](url) → <url|text>
-  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "<$2|$1>");
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) => slackLink(label, url));
 
   // 9. Horizontal rules → em-dash line
   out = out.replace(/^(?:---+|\*\*\*+|___+)\s*$/gm, "———");

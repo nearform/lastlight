@@ -10,13 +10,22 @@
  * runs no `git` in it, follows no link, and reads only regular, singly-linked
  * files, within a size and count cap.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstat, opendir } from "node:fs/promises";
+import { join, sep } from "node:path";
 import { isBotOwnedBranch } from "agentic-pi/dist/bot-branches.js";
+import { isSafeRelPath } from "../../sandbox/agent-fs.js";
+import { logger } from "../../logging/logger.js";
+
+const log = logger("publish-notes");
 
 const NOTES_DIR = ".lastlight";
+/** Deepest directory level below the notes dir the walk enters. */
+const MAX_NOTES_DEPTH = 16;
+/** Most refused entries a walk records before it stops (the list becomes a phase error). */
+const MAX_NOTES_REFUSED = 20;
 
-export type NotesRefusal = "symlink" | "hardlink" | "not_regular" | "too_large" | "too_many";
+export type NotesRefusal = "symlink" | "hardlink" | "not_regular" | "too_large" | "too_many" | "bad_name";
 
 /** A note held a secret: nothing was published. */
 export class NotesSecretError extends Error {
@@ -38,6 +47,16 @@ export class NotesRefusedError extends Error {
 export function isNotesDir(dir: string): boolean {
   const parts = dir.split("/");
   return parts[0] === NOTES_DIR && parts.every((p) => p !== "" && p !== "." && p !== "..");
+}
+
+/**
+ * A repo path a notes commit may write: a plain relative path ({@link isSafeRelPath}:
+ * no `..`, `.`, empty segment, leading `/` or backslash) strictly below `dir`.
+ * Checked on every walked name and again on every path handed to
+ * `createCommitOnBranch`.
+ */
+export function isNotesPath(path: string, dir: string = NOTES_DIR): boolean {
+  return isNotesDir(dir) && isSafeRelPath(path) && path.startsWith(`${dir}/`);
 }
 
 export interface NotesGitHub {
@@ -78,7 +97,9 @@ function openedPath(fd: number, abs: string): string | null {
 export function openNoteUnder(abs: string, rootReal: string, maxBytes: number): Buffer | null {
   let fd: number;
   try {
-    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: a FIFO renamed over the note after the walk's lstat is
+    // opened without waiting for a writer, then refused on its fstat.
+    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return null;
   }
@@ -111,12 +132,20 @@ export function notesRootUnder(workspace: string, dirRel: string): string | null
 /**
  * The notes under `<workspace>/<dir>/` (default `.lastlight`), as repo-relative
  * paths, sorted. Every component of `dir` must be a real directory, not a link.
+ *
+ * The tree is the agent's, so the walk is bounded and async (it runs on the
+ * harness's event loop): every entry, directory or not, counts against
+ * `maxEntries` (default four per allowed file), no directory deeper than
+ * {@link MAX_NOTES_DEPTH} is entered, and at most {@link MAX_NOTES_REFUSED}
+ * refusals are kept. Past any cap the walk stops with one `too_many` refusal
+ * of the notes dir (nothing is read or published) and a `warn`.
  */
 export async function readNotesDir(
   workspace: string,
-  opts: { maxFiles?: number; maxBytes?: number; dir?: string } = {},
+  opts: { maxFiles?: number; maxBytes?: number; dir?: string; maxEntries?: number } = {},
 ): Promise<{ files: { path: string; contents: Buffer }[]; refused: { path: string; reason: NotesRefusal }[] }> {
   const maxFiles = opts.maxFiles ?? 50;
+  const maxEntries = opts.maxEntries ?? maxFiles * 4;
   const maxBytes = opts.maxBytes ?? 1_048_576;
   const dirRel = opts.dir ?? NOTES_DIR;
   if (!isNotesDir(dirRel)) throw new Error(`refusing to read notes: ${dirRel} is not a notes dir under ${NOTES_DIR}/`);
@@ -144,24 +173,56 @@ export async function readNotesDir(
     refused.push({ path: dirRel, reason: "symlink" });
     return { files, refused };
   }
-  const stack = [root];
+  // The repo path is built from the walked names, never by rewriting the host
+  // path: a name is one path segment, and one holding a backslash (which a
+  // rewrite would turn into `/`, so `..\..\x` escapes the notes dir) is refused.
+  const tooMany = (why: string) => {
+    log.warn("Refusing to read a notes dir past the walk's caps", { workspace, dir: dirRel, why, maxEntries, maxFiles, maxDepth: MAX_NOTES_DEPTH });
+    return { files: [], refused: [{ path: dirRel, reason: "too_many" as const }] };
+  };
+  const refuse = (path: string, reason: NotesRefusal): boolean => {
+    refused.push({ path, reason });
+    return refused.length >= MAX_NOTES_REFUSED;
+  };
+  let entries = 0;
+  const stack: { abs: string; rel: string; depth: number }[] = [{ abs: root, rel: dirRel, depth: 0 }];
   while (stack.length > 0) {
-    const dir = stack.pop()!;
-    for (const name of readdirSync(dir).sort()) {
-      const abs = join(dir, name);
-      const rel = relative(workspace, abs).split("\\").join("/");
-      const st = lstatSync(abs);
-      if (st.isSymbolicLink()) refused.push({ path: rel, reason: "symlink" });
-      else if (st.isDirectory()) stack.push(abs);
-      else if (!st.isFile()) refused.push({ path: rel, reason: "not_regular" });
-      else if (st.nlink > 1) refused.push({ path: rel, reason: "hardlink" });
-      else if (st.size > maxBytes) refused.push({ path: rel, reason: "too_large" });
-      else {
-        if (files.length >= maxFiles) return { files: [], refused: [{ path: dirRel, reason: "too_many" }] };
-        const contents = openNoteUnder(abs, rootReal, maxBytes);
-        if (contents) files.push({ path: rel, contents });
-        else refused.push({ path: rel, reason: "not_regular" });
+    const { abs: dir, rel: dirPath, depth } = stack.pop()!;
+    if (depth > MAX_NOTES_DEPTH) return tooMany("depth");
+    // Streamed, not listed: a directory holding millions of names is never
+    // read past the entry cap.
+    const handle = await opendir(dir);
+    try {
+      for await (const ent of handle) {
+        const name = ent.name;
+        if (++entries > maxEntries) return tooMany("entries");
+        const abs = join(dir, name);
+        const rel = `${dirPath}/${name}`;
+        let full = false;
+        if (!isNotesPath(rel, dirRel)) {
+          full = refuse(rel, "bad_name");
+        } else {
+          const st = await lstat(abs);
+          if (st.isSymbolicLink()) full = refuse(rel, "symlink");
+          else if (st.isDirectory()) stack.push({ abs, rel, depth: depth + 1 });
+          else if (!st.isFile()) full = refuse(rel, "not_regular");
+          else if (st.nlink > 1) full = refuse(rel, "hardlink");
+          else if (st.size > maxBytes) full = refuse(rel, "too_large");
+          else {
+            if (files.length >= maxFiles) return tooMany("files");
+            const contents = openNoteUnder(abs, rootReal, maxBytes);
+            if (contents) files.push({ path: rel, contents });
+            else full = refuse(rel, "not_regular");
+          }
+        }
+        if (full) {
+          log.warn("Stopped reading a notes dir: too many refused entries", { workspace, dir: dirRel, kept: MAX_NOTES_REFUSED });
+          return { files: [], refused: [...refused, { path: dirRel, reason: "too_many" }] };
+        }
       }
+    } finally {
+      // `for await` closes the dir on any exit; this covers a throw before it, and a second close is ignored.
+      await handle.close().catch(() => undefined);
     }
   }
   files.sort((a, b) => a.path.localeCompare(b.path));
@@ -195,6 +256,12 @@ export async function publishClaudeNotes(opts: {
   if (files.length === 0) return { published: false, refused: [] };
   const secret = opts.holdsSecret && files.find((f) => opts.holdsSecret!(f.contents));
   if (secret) throw new NotesSecretError(secret.path);
+
+  // The commit is built server-side from these paths, so each one is checked
+  // here too, whatever produced it.
+  const scope = opts.notesDir ?? NOTES_DIR;
+  const outOfScope = files.filter((f) => !isNotesPath(f.path, scope)).map((f) => `${f.path} (bad_name)`);
+  if (outOfScope.length > 0) throw new NotesRefusedError(outOfScope);
 
   const { gh, owner, repo, branch } = opts;
   // Never the default branch, whatever the caller passed: notes belong on the

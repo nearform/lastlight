@@ -9,8 +9,9 @@ name: Deploy www
 # a spec edit ships with the release that carries it. `workflow_dispatch` is the
 # manual escape hatch for an out-of-band docs deploy between releases.
 #
-# Requires the CLOUDFLARE_API_TOKEN repo secret (a token scoped to Workers
-# deploys on the lastlight.dev zone account) — set by a human, referenced here.
+# Requires the CLOUDFLARE_API_TOKEN secret of the `cloudflare-deploy` environment
+# (a token scoped to Workers deploys on the lastlight.dev zone account) — set by
+# a human, referenced here.
 on:
   release:
     types: [published]
@@ -25,21 +26,28 @@ permissions:
   contents: read
 
 jobs:
-  deploy:
+  # Build the site with NO deploy credential: `contents: read`, no environment,
+  # no persisted checkout token, dependencies installed with `--ignore-scripts`.
+  # The built dist/ reaches `deploy` as an artifact.
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           check-latest: true
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies (no lifecycle scripts)
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       # sync-spec (prebuild) copies apps/server/spec → the site's content dir,
       # and sync-releases pulls the GitHub Releases in as the /releases
@@ -51,8 +59,59 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASES_REQUIRED: "1"
 
+      - name: Upload the site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: www-dist
+          path: apps/www/dist
+          if-no-files-found: error
+          retention-days: 1
+          # Ship the site exactly as built, dotfiles (e.g. .well-known/) included.
+          include-hidden-files: true
+
+  # Deploy the built site. The only job holding CLOUDFLARE_API_TOKEN; it never
+  # installs the workspace: it checks out only wrangler.jsonc and the
+  # .github/deploy-tools install, downloads dist/, and runs the wrangler that
+  # install's committed lockfile pins (npm ci, lifecycle scripts off — an
+  # assets-only deploy needs neither workerd nor esbuild's install step).
+  # Keep that wrangler version in step with pnpm-lock.yaml's.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # CLOUDFLARE_API_TOKEN is an environment secret of `cloudflare-deploy`, whose
+    # deployment policy limits which refs may run this job.
+    environment: cloudflare-deploy
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            apps/www/wrangler.jsonc
+            .github/deploy-tools/package.json
+            .github/deploy-tools/package-lock.json
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          check-latest: true
+
+      # Before the site is downloaded, and without the token: only the
+      # lockfile's packages, with no install scripts.
+      - name: Install wrangler from the committed lockfile
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .github/deploy-tools
+
+      - name: Download the site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: www-dist
+          path: apps/www/dist
+
       - name: Deploy to Cloudflare
-        run: pnpm exec wrangler deploy
+        run: ../../.github/deploy-tools/node_modules/.bin/wrangler deploy
         working-directory: apps/www
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -2,6 +2,7 @@
  * The durable kernel (#435, decision 22) on the in-memory engine: what each
  * `ctx` method records, how it behaves on replay, and the failure rules.
  */
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -394,6 +395,31 @@ describe("ctx.bash and ctx.step", () => {
     );
     expect((await t.run()).outcome).toEqual({ success: false, summary: "exit 1" });
     expect(t.calls[0].text).toBe("test -f out.json");
+  });
+
+  it("a command template makes every var ONE shell word: event text is never shell syntax", async () => {
+    const hostile = {
+      branch: "x; echo injected",
+      title: "it's $(echo sub) `echo tick` \"q\" && echo and",
+      sub: "{{branch}}",
+      safe: "feature/ok-1.2",
+      empty: "",
+    };
+    const t = harness(
+      async (ctx) => {
+        await ctx.bash("check", "printf '%s\\n' {{branch}} -- {{title}} {{sub}} {{safe}} [{{empty}}]", { vars: hostile });
+        return { success: true, summary: "" };
+      },
+      { bash: { check: { success: true, output: "" } } },
+    );
+    await t.run();
+    const cmd = t.calls[0].text;
+    expect(cmd).toBe(
+      "printf '%s\\n' 'x; echo injected' -- 'it'\\''s $(echo sub) `echo tick` \"q\" && echo and' '{{branch}}' feature/ok-1.2 []",
+    );
+    // What a POSIX shell makes of it: each value arrives as one literal argument.
+    const lines = execFileSync("sh", ["-c", cmd], { encoding: "utf8" }).split("\n").slice(0, -1);
+    expect(lines).toEqual([hostile.branch, "--", hostile.title, "{{branch}}", hostile.safe, "[]"]);
   });
 
   it("a script reference runs the file's bytes UNRENDERED, its parameters as env and input files", async () => {

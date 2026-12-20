@@ -13,9 +13,9 @@ import { resetVerifyScript, VERIFY_SCRIPT_NAME } from "#src/engine/agent-executo
  * rejects any `{{`, so it cannot be templated per backend — and it runs with
  * `cwd = agentCwd`. Every backend sets `agentCwd` to the CHECKOUT when the
  * workspace was pre-cloned (`<workspace>/<repo>`), so one bare relative path
- * works everywhere. A `../` sibling would not: gondolin is the packaged default
- * and mounts only cwd, so the workspace root is unreachable in the guest and
- * the gate would silently never run on the default backend. `.git/` is inside
+ * works everywhere. A `../` sibling would not: gondolin (the local-dev backend)
+ * mounts only cwd, so the workspace root is unreachable in the guest and
+ * the gate would silently never run there. `.git/` is inside
  * cwd, so it stays reachable.
  *
  * That the gate cannot be COMMITTED is a separate property with its own test —
@@ -35,7 +35,7 @@ describe("the push gate resolves under the checkout, not the workspace root", ()
     };
   }
 
-  // gondolin is the packaged default (`sandbox.backend: gondolin`); `none` is
+  // gondolin is the local-dev backend; `none` is
   // the CI/dev path. Both are InProcessSandbox, and both must agree.
   it.each(["gondolin", "none"] as const)("%s: cwd is the checkout", async (mode) => {
     const sb = sandboxFor(mode, opts());

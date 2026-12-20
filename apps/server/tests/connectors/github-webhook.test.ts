@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { initInstallationDirectory, resetInstallationDirectoryForTests } from "#src/engine/github/installations.js";
 import { createHmac } from "crypto";
 
 // src/connectors/github-webhook.ts now logs webhook/installation events via
@@ -28,6 +29,7 @@ import {
   getManagedRepos,
   isManagedRepo,
   setInstallationRepos,
+  setStoredRepoIdPins,
   resetInstallationReposForTests,
 } from "#src/managed-repos.js";
 
@@ -834,7 +836,7 @@ async function postIssueComment(
 /** POST a signed installation-family webhook (no `payload.repository`). */
 async function postInstallationEvent(
   conn: GitHubWebhookConnector,
-  event: "installation" | "installation_repositories",
+  event: "installation" | "installation_repositories" | "installation_target" | "repository",
   payload: Record<string, unknown>,
 ): Promise<{ status: number; json: any }> {
   const body = JSON.stringify(payload);
@@ -873,6 +875,105 @@ describe("GitHubWebhookConnector — installation repo sync", () => {
     expect(getInstallationRepos().sort()).toEqual(["acme/one", "acme/two"]);
     expect(isManagedRepo("acme/one")).toBe(true);
     expect(getManagedRepos()).toContain("acme/two");
+  });
+
+  it("renames an installation's repos when its account is renamed (installation_target)", async () => {
+    setInstallationRepos("1", [{ name: "oldco/one", id: 11 }, { name: "oldco/two", id: 12 }]);
+    const { json } = await postInstallationEvent(connector(), "installation_target", {
+      action: "renamed",
+      installation: { id: 1 },
+      account: { login: "newco", type: "Organization" },
+      changes: { login: { from: "oldco" } },
+      target_type: "Organization",
+    });
+    expect(json).toMatchObject({ accepted: true, kind: "installation-sync" });
+    expect(getInstallationRepos().sort()).toEqual(["newco/one", "newco/two"]);
+    expect(isManagedRepo("oldco/one")).toBe(false);
+  });
+
+  it("learns an installation's account only from `installation.account`, never from a repository's owner", async () => {
+    const dir = initInstallationDirectory({ appId: "1", privateKeyPath: "/nonexistent.pem" });
+    try {
+      dir.note("oldco", 1, "Organization");
+      // A delivery under installation 1 about a repository now owned by another account.
+      await postInstallationEvent(connector(), "repository", {
+        action: "transferred",
+        installation: { id: 1 },
+        repository: { id: 11, full_name: "newowner/one", name: "one", owner: { login: "newowner", type: "User" } },
+      });
+      expect(dir.list().map((i) => i.account)).toEqual(["oldco"]);
+      // The installation's own account, as an installation event names it, still re-keys.
+      await postInstallationEvent(connector(), "installation", {
+        action: "new_permissions_accepted",
+        installation: { id: 1, account: { login: "renamedco", type: "Organization" } },
+      });
+      expect(dir.list().map((i) => i.account)).toEqual(["renamedco"]);
+    } finally {
+      resetInstallationDirectoryForTests();
+    }
+  });
+
+  it("reports each delivery's sender login and numeric id to the onSender hook, even on a filtered delivery", async () => {
+    const seen: Array<[string, number]> = [];
+    const conn = new GitHubWebhookConnector({
+      port: 0,
+      webhookSecret: SECRET,
+      botLogin: BOT_LOGIN,
+      onSender: (login, id) => { seen.push([login, id]); },
+    });
+    await postInstallationEvent(conn, "repository", {
+      action: "edited",
+      installation: { id: 1 },
+      repository: { id: 11, full_name: "acme/one", name: "one", owner: { login: "acme" } },
+      sender: { login: "someone", id: 77, type: "User" },
+    });
+    await postInstallationEvent(conn, "repository", {
+      action: "edited",
+      installation: { id: 1 },
+      repository: { id: 11, full_name: "acme/one", name: "one", owner: { login: "acme" } },
+      sender: { login: "noid" },
+    });
+    expect(seen).toEqual([["someone", 77]]);
+  });
+
+  it("renames and drops a repo on repository renamed / deleted events", async () => {
+    setInstallationRepos("1", [{ name: "acme/one", id: 11 }, { name: "acme/two", id: 12 }]);
+    await postInstallationEvent(connector(), "repository", {
+      action: "renamed",
+      installation: { id: 1 },
+      repository: { id: 11, full_name: "acme/uno", name: "uno", owner: { login: "acme" } },
+      changes: { repository: { name: { from: "one" } } },
+    });
+    expect(getInstallationRepos().sort()).toEqual(["acme/two", "acme/uno"]);
+    await postInstallationEvent(connector(), "repository", {
+      action: "deleted",
+      installation: { id: 1 },
+      repository: { id: 12, full_name: "acme/two", name: "two", owner: { login: "acme" } },
+    });
+    expect(getInstallationRepos()).toEqual(["acme/uno"]);
+  });
+
+  it("drops a delivery for an approved name whose repository id is not the one approved", async () => {
+    setRuntimeConfig({ managedRepos: ["acme/one"], requireRepoApproval: true } as unknown as LastLightConfig);
+    setInstallationRepos("1", [{ name: "acme/one", id: 11 }]);
+    setStoredRepoIdPins({ "acme/one": 11 });
+    const deliver = async (id: number) => {
+      const body = JSON.stringify({
+        action: "opened",
+        installation: { id: 1 },
+        repository: { id, full_name: "acme/one", owner: { login: "acme" } },
+        sender: { login: "someone", type: "User" },
+        issue: { number: 1, title: "t", body: "b", user: { login: "someone" }, labels: [] },
+      });
+      const res = await connector().honoApp.request("/webhooks/github", {
+        method: "POST",
+        headers: { "x-hub-signature-256": sign(body), "x-github-event": "issues", "x-github-delivery": `d-${id}`, "content-type": "application/json" },
+        body,
+      });
+      return (await res.json()) as { filtered?: boolean; reason?: string };
+    };
+    expect((await deliver(99)).reason).toMatch(/not managed/);
+    expect((await deliver(11)).reason ?? "").not.toMatch(/not managed/);
   });
 
   it("adds and removes repos on installation_repositories events", async () => {
@@ -1248,6 +1349,18 @@ describe("GitHubWebhookConnector — issue stage labels", () => {
     expect(emitted?.type).toBe("issue.labeled");
     expect(emitted.addedLabel).toBe("ready-for-agent");
     expect(emitted.issueNumber).toBe(9);
+    // The envelope says who sent it, so the router's bot-label-write filter
+    // and the build gate's already-built guard see the bot's own write.
+    expect(emitted.senderIsBot).toBe(true);
+  });
+
+  it("marks a bot by its login alone, and a human as not a bot", async () => {
+    const byLogin = await postIssues(connector(), { action: "labeled", sender: { login: BOT_LOGIN, type: "User" }, label: { name: "x" } });
+    expect(byLogin.emitted.senderIsBot).toBe(true);
+    const other = await postIssues(connector(), { action: "labeled", sender: { login: "renovate[bot]", type: "User" }, label: { name: "x" } });
+    expect(other.emitted.senderIsBot).toBe(true);
+    const human = await postIssues(connector(), { action: "labeled", sender: { login: "alice", type: "User" }, label: { name: "x" } });
+    expect(human.emitted.senderIsBot).toBe(false);
   });
 
   it("normalizes a HUMAN-sent issues.labeled the same way", async () => {

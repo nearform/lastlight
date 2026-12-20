@@ -69,7 +69,7 @@ import {
   type UnitObjectVia,
 } from "./unit-response.js";
 import { NOTHING_TO_SURVEY, parseUnitsDocument, SpecObligationSetSchema, type AnyUnitsDocument, type Unit } from "./units.js";
-import { requestLineTags, type SpecUnitObligation, type TaggedLine } from "./units-render.js";
+import { lineTagsDigest, requestLineTags, type SpecUnitObligation, type TaggedLine } from "./units-render.js";
 
 /**
  * `ok` every obligation answered by a valid entry · `partial` the reply parsed but
@@ -521,10 +521,20 @@ export function ingestUnits(options: IngestUnitsOptions): IngestUnitsResult {
     report.status = response.status;
     report.via = response.via;
     if (response.error) report.errors.push(response.error);
-    const tags = requestLineTags(unit.request);
     const warn = (w: string): void => {
       report.warnings.push(w);
     };
+    // Only the renderer's tags may locate an entry: a request whose tags do not
+    // hash to what units.json recorded (or that recorded none) locates nothing.
+    let tags = requestLineTags(unit.request);
+    if (unit.tagsSha256 === undefined || lineTagsDigest(tags) !== unit.tagsSha256) {
+      warn(
+        unit.tagsSha256 === undefined
+          ? "units.json records no digest of this request's line tags — no entry is given a location"
+          : "this request's line tags are not the ones the renderer emitted — no entry is given a location",
+      );
+      tags = new Map();
+    }
 
     const answeredIds = new Set<string>();
     let defectIndex = 0;

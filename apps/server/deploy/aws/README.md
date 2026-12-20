@@ -89,10 +89,10 @@ You also pass two AWS providers to the module: the default one, plus `aws.us_eas
 
 | Variable | Default | When to change it |
 |---|---|---|
-| `deploy` | `null`: no deploy role | Set `github = { owner, repo }` for the overlay repository, to create the SSM document and the OIDC role its workflow assumes. `environment` (default `production`) is the GitHub environment the role trusts. `owner_id` and `repo_id` switch to GitHub's immutable-id subject (below). `command` replaces the default `sudo -u <service_user> -H /home/<service_user>/ci-deploy.sh {{ mode }}`; `modes` (default `["fast", "full"]`) lists the allowed modes. |
+| `deploy` | `null`: no deploy role | Set `github = { owner, owner_id, repo, repo_id }` for the overlay repository, to create the SSM document and the OIDC role its workflow assumes. `environment` (default `production`) is the GitHub environment the role trusts. `owner_id` and `repo_id` are required for the default immutable-id subject; `subject = "name"` opts in to the name-based subject instead (below). `command` replaces the default `sudo -u <service_user> -H /home/<service_user>/ci-deploy.sh {{ mode }}`; `modes` (default `["fast", "full"]`) lists the allowed modes. |
 | `create_github_oidc_provider` | `false` | An AWS account has at most one GitHub Actions OIDC provider (`token.actions.githubusercontent.com`). The default looks the existing one up and fails if there is none. Set `true` in an account that has none. The safe default means a second deployment can't fight the first over a shared provider. |
 
-**Immutable subjects.** By default the role trusts `repo:<owner>/<repo>:environment:<env>`, the subject GitHub sends unless told otherwise. That subject follows the repository's name, so whoever takes over a deleted or renamed `<owner>/<repo>` could deploy. Setting `owner_id` and `repo_id` (from `gh api repos/<owner>/<repo> --jq '.owner.id, .id'`) makes the role trust `repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<env>` instead. GitHub only sends that form once the repository's OIDC subject claim uses immutable ids (*Settings → Actions → OIDC*, or the `actions/oidc/customization/sub` API). Turn that on before applying, or the deploy fails with "Not authorized to perform sts:AssumeRoleWithWebIdentity".
+**Immutable subjects.** By default the role trusts `repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<env>`, GitHub's immutable-id subject, so `owner_id` and `repo_id` are required (`gh api repos/<owner>/<repo> --jq '.owner.id, .id'`). That subject survives a rename, and whoever takes over a deleted or renamed `<owner>/<repo>` can't reproduce it. GitHub only sends that form once the repository's OIDC subject claim uses immutable ids (*Settings → Actions → OIDC*, or the `actions/oidc/customization/sub` API). Turn that on before applying, or the deploy fails with "Not authorized to perform sts:AssumeRoleWithWebIdentity". If the repository can't turn it on, set `subject = "name"` to trust `repo:<owner>/<repo>:environment:<env>`, the subject GitHub sends unless told otherwise. That subject follows the repository's name, so whoever takes over the name could deploy; prefer the immutable form.
 
 ### Monitoring and backup
 
@@ -142,13 +142,10 @@ Certificate validation takes a few minutes. The ALB reports the target unhealthy
 ### 4. Wire up the overlay repository
 
 1. Copy `overlay/.github/workflows/deploy.yml` and `overlay/docker-compose.override.yml` into the overlay repository's root. Keep the override's port in step with `port`.
-2. In its `config.yaml`, use the docker sandbox backend. Ordinary EC2 instances have no `/dev/kvm`, which the default backend (gondolin) needs:
-   ```yaml
-   sandbox:
-     backend: docker
-   ```
-3. *Settings → Environments*: create `production` (or whatever `deploy.github.environment` says). Add required reviewers if deploys should wait for an approval.
-4. *Settings → Secrets and variables → Actions → Variables*: add `AWS_DEPLOY_ROLE_ARN`, `AWS_DEPLOY_DOCUMENT`, `AWS_DEPLOY_INSTANCE` and `AWS_REGION` from `terraform output deploy` (the basic example prints them as `overlay_repo_variables`). These are not secrets: without a token from that repository's environment, the role can't be assumed.
+2. Keep the default docker sandbox backend (`sandbox.backend: docker`). gondolin is for local development only, and ordinary EC2 instances have no `/dev/kvm` for it anyway.
+3. *Settings → Actions → OIDC*: make the repository's OIDC subject claim use immutable ids (see **Immutable subjects** above), unless you set `deploy.github.subject = "name"`.
+4. *Settings → Environments*: create `production` (or whatever `deploy.github.environment` says). Add required reviewers if deploys should wait for an approval.
+5. *Settings → Secrets and variables → Actions → Variables*: add `AWS_DEPLOY_ROLE_ARN`, `AWS_DEPLOY_DOCUMENT`, `AWS_DEPLOY_INSTANCE` and `AWS_REGION` from `terraform output deploy` (the basic example prints them as `overlay_repo_variables`). These are not secrets: without a token from that repository's environment, the role can't be assumed.
 
 ### 5. First-time host setup
 

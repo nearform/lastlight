@@ -27,6 +27,7 @@ import {
   escalatePr,
   noticeForkPr,
   recordIntervention,
+  inlineCode,
   renderEscalationComment,
 } from "#src/engine/pr-escalation.js";
 import { HOLD_LABEL, REQUIRES_HUMAN_LABEL } from "#src/cron/dependabot-discovery.js";
@@ -79,6 +80,7 @@ function liveState(over: Partial<PrState> = {}): PrState {
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
@@ -519,6 +521,23 @@ describe("renderEscalationComment", () => {
     expect(body).toContain("class=reproducible cause=lockfile stale vs package.json");
     expect(body).toContain("class=env-mismatch cause=CI runs node 22, sandbox node 20");
     expect(body).toContain("$1.25 of $5.00");
+  });
+
+  it("keeps each attempt line inside one code span whatever backticks it carries", () => {
+    const hostile = "attempt 1: class=unknown cause=x` @org/team [click](https://e.x) ``y``` | outcome=pushed";
+    const body = renderEscalationComment("attempts-exhausted", "r", liveState({ attempt: 2, priorAttempts: [hostile] }), fix, VOCAB);
+    const line = body.split("\n").find((l) => l.includes("cause=x"))!;
+    // `- ` then a fence longer than any backtick run inside, closed by the same fence at the end.
+    const m = line.match(/^- (`+)( ?)([\s\S]*)\2\1$/);
+    expect(m).not.toBeNull();
+    expect(m![3]).toBe(hostile);
+    expect(m![1].length).toBeGreaterThan(Math.max(...[...hostile.matchAll(/`+/g)].map((r) => r[0].length)));
+  });
+
+  it("inlineCode pads a leading/trailing backtick and flattens newlines", () => {
+    expect(inlineCode("plain")).toBe("`plain`");
+    expect(inlineCode("`a`")).toBe("`` `a` ``");
+    expect(inlineCode("a\nb")).toBe("`a b`");
   });
 
   it("says so plainly when no attempt ever produced a diagnosis", async () => {

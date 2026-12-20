@@ -11,10 +11,8 @@
  * instead of being thrown, so the agent can recover.
  */
 
-import { execFileSync } from "node:child_process";
-import { isAbsolute, join, resolve } from "node:path";
 
-import { Type, type Static, type TSchema } from "@sinclair/typebox";
+import { Type, type Static, type TObject, type TProperties, type TSchema } from "@sinclair/typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
@@ -27,6 +25,10 @@ import {
   type SignedCommit,
 } from "./client.js";
 import { gitAuthEnv } from "./credentials.js";
+export { MERGE_TARGETS_ENV, parseMergeTargets } from "./merge-targets.js";
+import { safeGit } from "./host-git.js";
+import { openHostRepo, type HostRepo } from "./host-repo.js";
+import { resolveWithin } from "./paths.js";
 import { botKindForBranch, isBotOwnedBranch, type BotKind } from "../../bot-branches.js";
 import {
   DEFAULT_LOG_EXCERPT_BYTES,
@@ -194,24 +196,21 @@ if (kind === "renovate") {
  * checkout's own branch onto someone else's commit (measured in review).
  */
 async function syncLocalToPublished(
-  cwd: string,
+  repo: HostRepo,
   target: string,
   oid: string,
   auth: GitHubAuth,
 ): Promise<string> {
   try {
-    const current = currentBranch(cwd);
+    const current = currentBranch(repo);
     if (current !== target) {
       return `skipped: published to ${target}, checked out on ${current}`;
     }
     const token = await auth.getToken();
-    execFileSync("git", ["fetch", "origin", target], {
-      cwd,
-      stdio: "pipe",
-      timeout: 120_000,
-      env: { ...process.env, ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
-    });
-    execFileSync("git", ["reset", "--mixed", oid], { cwd, stdio: "pipe" });
+    // Fetched into the shadow repository, then moved in without running git
+    // in the checkout (`host-repo.ts`): what `git reset --mixed <oid>` did.
+    repo.git(["fetch", "origin", target], { timeout: 120_000, extraEnv: gitAuthEnv(token) });
+    repo.moveBranchTo(oid);
     return "ok";
   } catch (err) {
     return `skipped: ${firstLineOfFailure(err)}`;
@@ -222,19 +221,14 @@ async function syncLocalToPublished(
  * afterwards and report the missing object themselves, so a failure here is
  * never the error the agent reads. */
 async function fetchIntoClone(
-  cwd: string,
+  repo: HostRepo,
   auth: GitHubAuth,
   ref: string,
   flags: string[] = [],
 ): Promise<void> {
   const token = await auth.getToken();
   try {
-    execFileSync("git", ["fetch", ...flags, "origin", ref], {
-      cwd,
-      stdio: "pipe",
-      timeout: 120_000,
-      env: { ...process.env, ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
-    });
+    repo.git(["fetch", ...flags, "origin", ref], { timeout: 120_000, extraEnv: gitAuthEnv(token) });
   } catch {
     // the caller reports the object it still cannot find
   }
@@ -251,9 +245,9 @@ async function fetchIntoClone(
  * that commit added as a deletion. Fails closed — a git error reads as "not an
  * ancestor" and the caller refuses.
  */
-function descendsFrom(cwd: string, oid: string): boolean {
+function descendsFrom(repo: HostRepo, oid: string): boolean {
   try {
-    execFileSync("git", ["merge-base", "--is-ancestor", oid, "HEAD"], { cwd, stdio: "pipe" });
+    repo.git(["merge-base", "--is-ancestor", oid, "HEAD"]);
     return true;
   } catch {
     return false;
@@ -262,10 +256,10 @@ function descendsFrom(cwd: string, oid: string): boolean {
 
 /** The newest commit both HEAD and `oid` contain, or null if they share none
  * (or the local history is too shallow to tell). */
-function mergeBaseWith(cwd: string, oid: string): string | null {
+function mergeBaseWith(repo: HostRepo, oid: string): string | null {
   try {
     return (
-      execFileSync("git", ["merge-base", "HEAD", oid], { cwd, stdio: "pipe" })
+      repo.git(["merge-base", "HEAD", oid])
         .toString("utf8")
         .trim() || null
     );
@@ -279,16 +273,16 @@ function mergeBaseWith(cwd: string, oid: string): string | null {
  * is on the remote (a merge-base is an ancestor of `baseTip`), which is what
  * `createRef` needs, and both are in HEAD's history, which is what keeps the
  * change set from turning the base branch's newer files into deletions. */
-function branchPointFor(cwd: string, baseTip: string): string | null {
-  if (!hasLocalCommit(cwd, baseTip)) return null;
-  if (descendsFrom(cwd, baseTip)) return baseTip;
-  return mergeBaseWith(cwd, baseTip);
+function branchPointFor(repo: HostRepo, baseTip: string): string | null {
+  if (!hasLocalCommit(repo, baseTip)) return null;
+  if (descendsFrom(repo, baseTip)) return baseTip;
+  return mergeBaseWith(repo, baseTip);
 }
 
 interface DiffBaseRequest {
   gh: GitHubClient;
   auth: GitHubAuth;
-  cwd: string;
+  local: HostRepo;
   owner: string;
   repo: string;
   target: string;
@@ -311,20 +305,20 @@ interface DiffBase {
  * refusal check has run.
  */
 async function resolveDiffBase(req: DiffBaseRequest): Promise<DiffBase> {
-  const { gh, auth, cwd, owner, repo, target, baseBranch } = req;
+  const { gh, auth, local, owner, repo, target, baseBranch } = req;
   const existingTip = await gh.getBranchTip(owner, repo, target);
   if (existingTip !== null) {
     // The diff needs the remote tip in the local object store. A shallow clone
     // may not have it; fetching by sha is cheap and precise.
-    if (!hasLocalCommit(cwd, existingTip)) {
-      await fetchIntoClone(cwd, auth, existingTip, ["--depth=1"]);
+    if (!hasLocalCommit(local, existingTip)) {
+      await fetchIntoClone(local, auth, existingTip, ["--depth=1"]);
     }
-    if (!hasLocalCommit(cwd, existingTip)) {
+    if (!hasLocalCommit(local, existingTip)) {
       throw new Error(
         `the remote tip of ${target} (${existingTip}) is not in this clone and could not be fetched — someone else has pushed. Re-run the phase against the current branch; do NOT git push.`,
       );
     }
-    if (!descendsFrom(cwd, existingTip)) {
+    if (!descendsFrom(local, existingTip)) {
       throw new Error(
         `refusing to publish — the tip of ${target} on GitHub (${existingTip}) is not in this checkout's history. The change set is the working tree measured against that tip, so publishing now would record every file that commit added as a DELETION. Nothing was published. Find out whose commit it is before recovering — \`github_list_commits\` with sha: "${target}" shows it — because the two cases differ. If an earlier publish in this phase landed it and this checkout could not be moved onto it, run \`git fetch origin ${target} && git reset --mixed origin/${target}\`: that moves the branch pointer and leaves every file exactly as it is. If somebody else pushed it, run \`git fetch origin ${target} && git add -A && git commit -m wip && git merge origin/${target}\` — commit first or the merge aborts on your uncommitted changes, and the local commit costs nothing because a publish folds local commits in. Then re-check your work and publish again; do NOT git push.`,
       );
@@ -339,13 +333,13 @@ async function resolveDiffBase(req: DiffBaseRequest): Promise<DiffBase> {
       `base branch ${base} does not exist in ${owner}/${repo} either — cannot create ${target}`,
     );
   }
-  let from = branchPointFor(cwd, baseTip);
+  let from = branchPointFor(local, baseTip);
   if (from === null) {
     // Fetch the base by NAME rather than by sha: a `--depth=1` fetch of a sha
     // lands a parentless commit, and the merge-base above needs the history
     // that connects it to this checkout.
-    await fetchIntoClone(cwd, auth, base);
-    from = branchPointFor(cwd, baseTip);
+    await fetchIntoClone(local, auth, base);
+    from = branchPointFor(local, baseTip);
   }
   if (from === null) {
     throw new Error(
@@ -358,6 +352,33 @@ async function resolveDiffBase(req: DiffBaseRequest): Promise<DiffBase> {
 export interface GitHubToolsOptions extends GitHubClientOptions {
   /** The run's working directory — the default for tools that take a local path. Defaults to process.cwd(). */
   cwd?: string;
+  /**
+   * The pull requests `github_merge_pull_request` and `github_enable_auto_merge`
+   * may act on, as `owner/repo#number` (see {@link parseMergeTargets}). A pull
+   * request this tool set opened itself (`github_create_pull_request`) is
+   * always allowed as well. Anything else is refused, so with no list the
+   * merge tools reach only the run's own new PR.
+   */
+  mergeTargets?: readonly string[];
+}
+
+const mergeKey = (owner: string, repo: string, pull: number) => `${owner}/${repo}#${pull}`.toLowerCase();
+
+/**
+ * Every tool's parameters are a closed object: a key the schema does not
+ * declare is refused, never forwarded. The handlers below also name every
+ * field they pass on, so an undeclared key cannot reach an Octokit call (where
+ * `baseUrl`, `headers` or `url` would be read as request options).
+ */
+function StrictObject<T extends TProperties>(properties: T): TObject<T> {
+  return Type.Object(properties, { additionalProperties: false });
+}
+
+/** Keys of `params` its (closed) schema does not declare. */
+function undeclaredKeys(schema: TSchema, params: unknown): string[] {
+  if (typeof params !== "object" || params === null || Array.isArray(params)) return [];
+  const declared = new Set(Object.keys((schema as { properties?: Record<string, unknown> }).properties ?? {}));
+  return Object.keys(params).filter((k) => !declared.has(k));
 }
 
 /**
@@ -368,8 +389,18 @@ export function buildGitHubTools(
   auth: GitHubAuth,
   opts: GitHubToolsOptions = {},
 ): ToolDefinition<any>[] {
-  const { cwd: runCwd, ...clientOpts } = opts;
+  const { cwd: runCwd, mergeTargets, ...clientOpts } = opts;
   const gh = new GitHubClient(auth, clientOpts);
+  // The PRs the merge tools may act on: the harness-bound ones, plus each PR
+  // this tool set opens (recorded by github_create_pull_request below).
+  const mergeAllowed = new Set((mergeTargets ?? []).map((t) => t.toLowerCase()));
+  const assertMergeAllowed = (owner: string, repo: string, pull: number, toolName: string) => {
+    if (!mergeAllowed.has(mergeKey(owner, repo, pull))) {
+      throw new Error(
+        `refusing ${toolName} on ${owner}/${repo}#${pull} — this run may merge only the pull request it opened or was started for. Nothing was changed. Leave the PR for a human.`,
+      );
+    }
+  };
   // The run's working directory, which is NOT process.cwd() when the agent runs
   // in-process (`--sandbox none` / gondolin, as the evals and the e2e harness
   // do): there process.cwd() is the HOST's directory, and a publish defaulting
@@ -389,6 +420,15 @@ export function buildGitHubTools(
       description,
       parameters,
       async execute(_id, params) {
+        const extra = undeclaredKeys(parameters, params);
+        if (extra.length > 0) {
+          return jsonContent({
+            error: `unknown parameter(s) for ${name}: ${extra.join(", ")}. Nothing was sent; call it again with only the documented parameters.`,
+            status: null,
+            transient: false,
+            hint: null,
+          });
+        }
         return safeRun(() => handler(params), auth.canRefresh);
       },
     });
@@ -399,7 +439,7 @@ export function buildGitHubTools(
     tool(
       "github_clone_repo",
       "Clone a repository with GitHub App authentication. Sets up the credential helper automatically; commit identity comes from the ambient git config/environment. git fetch/pull and local commits just work after cloning. To put work back on a branch use `github_publish`, not `git push` — a commit built by git is unsigned, and a repository that requires signed commits blocks it permanently.",
-      Type.Object({
+      StrictObject({
         owner: Type.String({ description: "Repository owner" }),
         repo: Type.String({ description: "Repository name" }),
         branch: Type.Optional(
@@ -412,19 +452,14 @@ export function buildGitHubTools(
       async ({ owner, repo, branch, path: clonePath }) => {
         const token = await auth.getToken();
         const baseDir = process.env.LASTLIGHT_WORKSPACE || workDir;
-        const requested = clonePath || repo;
-        const dest = isAbsolute(requested) ? requested : join(baseDir, requested);
+        const dest = resolveWithin([baseDir], clonePath || repo, "to clone");
         // Auth via a github.com-scoped http.extraheader on the child's env — no
         // token in the URL, no credentials file on disk. Subsequent push/pull
         // from the agent's bash pick up the same header from the sandbox's
         // ambient GIT_CONFIG_* env (or, standalone, the operator's git config).
         const url = `https://github.com/${owner}/${repo}.git`;
         const branchArgs = branch ? ["--branch", branch] : [];
-        execFileSync("git", ["clone", ...branchArgs, url, dest], {
-          stdio: "pipe",
-          timeout: 120_000,
-          env: { ...process.env, ...gitAuthEnv(token), GIT_TERMINAL_PROMPT: "0" },
-        });
+        safeGit(["clone", ...branchArgs, url, dest], { timeout: 120_000, extraEnv: gitAuthEnv(token) });
         // Deliberately do NOT write a repo-local user.name/user.email. Commit
         // identity comes from whatever is configured in the environment — the
         // ambient GIT_AUTHOR_*/GIT_COMMITTER_* env the harness injects (so
@@ -442,7 +477,7 @@ export function buildGitHubTools(
     tool(
       "github_refresh_git_auth",
       "Refresh the GitHub App token for an existing git clone. Call this if git push/pull fails with auth errors. Re-mints the installation token used by the github.com http.extraheader.",
-      Type.Object({
+      StrictObject({
         path: Type.String({ description: "Path to the git repository" }),
       }),
       async ({ path }) => {
@@ -475,14 +510,14 @@ export function buildGitHubTools(
     tool(
       "github_get_repository",
       "Get repository metadata: name, full_name, description, private/fork/archived, default_branch, language, topics, star + open-issue counts, html_url, pushed_at.",
-      Type.Object({ owner: Type.String(), repo: Type.String() }),
+      StrictObject({ owner: Type.String(), repo: Type.String() }),
       ({ owner, repo }) => gh.getRepository(owner, repo),
     ),
 
     tool(
       "github_get_file_contents",
       "Get contents of a file or directory from a repository",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         path: Type.String(),
@@ -494,7 +529,7 @@ export function buildGitHubTools(
     tool(
       "github_create_or_update_file",
       "Create or update a single file in a repository",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         path: Type.String(),
@@ -516,7 +551,7 @@ export function buildGitHubTools(
     tool(
       "github_publish",
       "Publish your work: commit the whole working tree and push it, in one step, as a SIGNED commit. Use this INSTEAD of `git add`/`git commit`/`git push` — a commit built by git in this sandbox is unsigned, and a repository that requires signed commits blocks it permanently. GitHub builds and signs the commit for you, attributed to the bot. Local commits you already made are folded in; the published commit is the working tree as it stands now. Fails rather than publishing if a change needs a file mode it cannot express (a new executable file, a symlink, a submodule pointer, or a mode change on an existing file) — do not work around that with `git push`; for a new script, leave it non-executable and run it through its interpreter (`bash scripts/verify.sh`).",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         message: Type.String({
@@ -550,7 +585,10 @@ export function buildGitHubTools(
         ),
       }),
       async ({ owner, repo, message, branch, base_branch, path: repoPath, exclude, include }) => {
-        const cwd = repoPath ? resolve(workDir, repoPath) : workDir;
+        const workspaceRoots = process.env.LASTLIGHT_WORKSPACE
+          ? [workDir, process.env.LASTLIGHT_WORKSPACE]
+          : [workDir];
+        const cwd = repoPath ? resolveWithin(workspaceRoots, repoPath, "to publish") : workDir;
         // The tree must be a checkout of the repo we are publishing to (#504):
         // a wrong default cwd once pointed this at the HOST's own checkout,
         // and only a missing commit stopped it publishing that tree.
@@ -560,102 +598,109 @@ export function buildGitHubTools(
             `refusing to publish — the working tree at ${cwd} is a checkout of ${origin.owner}/${origin.repo}, not ${owner}/${repo}. Nothing was published. Pass \`path\` pointing at the ${owner}/${repo} checkout.`,
           );
         }
-        const target = branch || currentBranch(cwd);
-        if (isBotOwnedBranch(target)) {
-          throw botBranchRefusalError(target, botKindForBranch(target)!);
-        }
-        const { tip, createFrom } = await resolveDiffBase({
-          gh,
-          auth,
-          cwd,
-          owner,
-          repo,
-          target,
-          ...(base_branch ? { baseBranch: base_branch } : {}),
-        });
-
-        const changes = diffWorktreeAgainst(cwd, tip, {
-          ...(exclude && { exclude }),
-          ...(include && { include }),
-        });
-        if (changes.unsupported.length > 0) {
-          const listed = changes.unsupported.map((u) => `${u.path}: ${u.reason}`).join("; ");
-          throw new Error(
-            `refusing to publish — ${changes.unsupported.length} change(s) need a file mode the signed-commit API cannot set: ${listed}. Nothing was published. Do NOT fall back to git push (it would produce an unsigned commit). Most of these have a way out you can take yourself: a NEW file cannot be published executable, so make it non-executable (\`chmod 644 <file>\`) and invoke it through its interpreter instead (\`bash scripts/verify.sh\`, \`python scripts/x.py\`), updating whatever calls it, then publish again. Flag it for a human only if that is not possible — a symlink, a submodule pointer, or a mode change some other file depends on.`,
-          );
-        }
-        if (changes.additions.length === 0 && changes.deletions.length === 0) {
-          return {
-            published: false,
-            // An empty `include` makes no path eligible, so the change set is
-            // empty however much the tree differs. Callers are told to trust
-            // this string, so it must not blame the tree for a caller error.
-            reason:
-              include?.length === 0
-                ? "nothing to publish — `include` was an empty list, so no path was eligible. The working tree may well differ from the branch. Pass the pathspecs you meant to publish, or omit `include` to publish the whole tree."
-                : "nothing to publish — the working tree matches the branch. If an earlier publish in this phase failed after the request went out (a lost response, or a STALE_DATA rejection on the retry), its commit may already be on the branch and be the reason there is nothing left: check `github_list_commits` for it before reporting that nothing changed.",
-          };
-        }
-
-        // Every refusal above has already run — nothing past this point may
-        // fail for a reason unrelated to GitHub itself, so it's safe to write.
-        if (createFrom !== null) {
-          await gh.createBranchAt(owner, repo, target, createFrom);
-        }
-
-        const [headline, ...rest] = message.split("\n");
-        const body = rest.join("\n").trim();
-        let commit: SignedCommit;
+        // Host git on this checkout runs against a shadow repository and never
+        // reads the checkout's own git config (host-repo.ts).
+        const local = openHostRepo(cwd);
         try {
-          commit = await gh.publishSignedCommit({
+          const target = branch || currentBranch(local);
+          if (isBotOwnedBranch(target)) {
+            throw botBranchRefusalError(target, botKindForBranch(target)!);
+          }
+          const { tip, createFrom } = await resolveDiffBase({
+            gh,
+            auth,
+            local,
             owner,
             repo,
-            branch: target,
-            expectedHeadOid: tip,
-            headline: (headline ?? "").trim() || message.trim(),
-            ...(body ? { body } : {}),
-            additions: changes.additions,
-            deletions: changes.deletions,
+            target,
+            ...(base_branch ? { baseBranch: base_branch } : {}),
           });
-        } catch (err) {
-          // A generic GraphQL error here reads to the agent as "the branch is
-          // broken" — for STALE_DATA it is neither broken nor safe to retry
-          // automatically here: the change set above was computed as worktree
-          // vs. tip, so re-diffing against a tip that genuinely moved would
-          // render another party's additions as deletions (see
-          // docs/plans/signed-commit-publish/00-findings.md #4). Name the case
-          // so the agent re-runs the whole tool call instead of looping on a
-          // misdiagnosis.
-          if (isStaleDataError(err)) {
+
+          const changes = diffWorktreeAgainst(local, tip, {
+            ...(exclude && { exclude }),
+            ...(include && { include }),
+          });
+          if (changes.unsupported.length > 0) {
+            const listed = changes.unsupported.map((u) => `${u.path}: ${u.reason}`).join("; ");
             throw new Error(
-              `publish rejected: the branch tip moved between reading it and writing (STALE_DATA). This can happen even with nothing else pushing, from lag between GitHub's REST read path and its GraphQL write path — it is not a sign the branch is broken. Re-run this tool call; do not retry in a loop and do not fall back to git push.`,
+              `refusing to publish — ${changes.unsupported.length} change(s) need a file mode the signed-commit API cannot set: ${listed}. Nothing was published. Do NOT fall back to git push (it would produce an unsigned commit). Most of these have a way out you can take yourself: a NEW file cannot be published executable, so make it non-executable (\`chmod 644 <file>\`) and invoke it through its interpreter instead (\`bash scripts/verify.sh\`, \`python scripts/x.py\`), updating whatever calls it, then publish again. Flag it for a human only if that is not possible — a symlink, a submodule pointer, or a mode change some other file depends on.`,
             );
           }
-          throw err;
+          if (changes.additions.length === 0 && changes.deletions.length === 0) {
+            return {
+              published: false,
+              // An empty `include` makes no path eligible, so the change set is
+              // empty however much the tree differs. Callers are told to trust
+              // this string, so it must not blame the tree for a caller error.
+              reason:
+                include?.length === 0
+                  ? "nothing to publish — `include` was an empty list, so no path was eligible. The working tree may well differ from the branch. Pass the pathspecs you meant to publish, or omit `include` to publish the whole tree."
+                  : "nothing to publish — the working tree matches the branch. If an earlier publish in this phase failed after the request went out (a lost response, or a STALE_DATA rejection on the retry), its commit may already be on the branch and be the reason there is nothing left: check `github_list_commits` for it before reporting that nothing changed.",
+            };
+          }
+
+          // Every refusal above has already run — nothing past this point may
+          // fail for a reason unrelated to GitHub itself, so it's safe to write.
+          if (createFrom !== null) {
+            await gh.createBranchAt(owner, repo, target, createFrom);
+          }
+
+          const [headline, ...rest] = message.split("\n");
+          const body = rest.join("\n").trim();
+          let commit: SignedCommit;
+          try {
+            commit = await gh.publishSignedCommit({
+              owner,
+              repo,
+              branch: target,
+              expectedHeadOid: tip,
+              headline: (headline ?? "").trim() || message.trim(),
+              ...(body ? { body } : {}),
+              additions: changes.additions,
+              deletions: changes.deletions,
+            });
+          } catch (err) {
+            // A generic GraphQL error here reads to the agent as "the branch is
+            // broken" — for STALE_DATA it is neither broken nor safe to retry
+            // automatically here: the change set above was computed as worktree
+            // vs. tip, so re-diffing against a tip that genuinely moved would
+            // render another party's additions as deletions (see
+            // docs/plans/signed-commit-publish/00-findings.md #4). Name the case
+            // so the agent re-runs the whole tool call instead of looping on a
+            // misdiagnosis.
+            if (isStaleDataError(err)) {
+              throw new Error(
+                `publish rejected: the branch tip moved between reading it and writing (STALE_DATA). This can happen even with nothing else pushing, from lag between GitHub's REST read path and its GraphQL write path — it is not a sign the branch is broken. Re-run this tool call; do not retry in a loop and do not fall back to git push.`,
+              );
+            }
+            throw err;
+          }
+
+          const signature = assertSigned(commit);
+          const localSync = await syncLocalToPublished(local, target, commit.oid, auth);
+
+          return {
+            published: true,
+            commit: commit.oid,
+            url: commit.url,
+            branch: target,
+            verified: signature.wasSignedByGitHub && signature.isValid,
+            committer: commit.committer,
+            added: changes.additions.filter((a) => a.status === "A").map((a) => a.path),
+            modified: changes.additions.filter((a) => a.status === "M").map((a) => a.path),
+            deleted: changes.deletions.map((d) => d.path),
+            local_sync: localSync,
+          };
+        } finally {
+          local.close();
         }
-
-        const signature = assertSigned(commit);
-        const localSync = await syncLocalToPublished(cwd, target, commit.oid, auth);
-
-        return {
-          published: true,
-          commit: commit.oid,
-          url: commit.url,
-          branch: target,
-          verified: signature.wasSignedByGitHub && signature.isValid,
-          committer: commit.committer,
-          added: changes.additions.filter((a) => a.status === "A").map((a) => a.path),
-          modified: changes.additions.filter((a) => a.status === "M").map((a) => a.path),
-          deleted: changes.deletions.map((d) => d.path),
-          local_sync: localSync,
-        };
       },
     ),
 
     tool(
       "github_list_branches",
       "List branches in a repository — each { name, sha, protected }. Paged: returns { items, page, per_page, has_more, next_page }.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         page: Type.Optional(Type.Number()),
@@ -667,7 +712,7 @@ export function buildGitHubTools(
     tool(
       "github_create_branch",
       "Create a new branch from an existing branch",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         branch: Type.String({ description: "New branch name" }),
@@ -681,7 +726,7 @@ export function buildGitHubTools(
     tool(
       "github_list_issues",
       "SEARCH a repository's issues when you do NOT already know the number. Returns { items, page, per_page, has_more, next_page }; each item is a summary (number, title, state, author, labels, assignees, comment count, timestamps, is_pull_request) — NOT the body. Call github_get_issue for one issue's body. If you were handed an issue_number, skip this.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         state: Type.Optional(
@@ -695,13 +740,14 @@ export function buildGitHubTools(
         page: Type.Optional(Type.Number()),
         per_page: Type.Optional(Type.Number()),
       }),
-      ({ owner, repo, ...opts }) => gh.listIssues(owner, repo, opts),
+      ({ owner, repo, state, labels, sort, direction, page, per_page }) =>
+        gh.listIssues(owner, repo, { state, labels, sort, direction, page, per_page }),
     ),
 
     tool(
       "github_get_issue",
       "Get one issue by number: the list summary plus body (truncated past 4000 chars — pass full_body to lift that), closed_at and milestone.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         issue_number: Type.Number(),
@@ -719,20 +765,20 @@ export function buildGitHubTools(
     tool(
       "github_create_issue",
       "Create a new issue. Only `owner`, `repo`, and `title` are required; `body` and `labels` are optional. The agent should NOT set milestone or assignees — humans manage those.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         title: Type.String(),
         body: Type.Optional(Type.String()),
         labels: Type.Optional(Type.Array(Type.String())),
       }),
-      ({ owner, repo, title, body, ...opts }) => gh.createIssue(owner, repo, title, body, opts),
+      ({ owner, repo, title, body, labels }) => gh.createIssue(owner, repo, title, body, { labels }),
     ),
 
     tool(
       "github_update_issue",
       "Update an existing issue (title, body, state, labels, assignees)",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         issue_number: Type.Number(),
@@ -742,14 +788,14 @@ export function buildGitHubTools(
         labels: Type.Optional(Type.Array(Type.String())),
         assignees: Type.Optional(Type.Array(Type.String())),
       }),
-      ({ owner, repo, issue_number, ...updates }) =>
-        gh.updateIssue(owner, repo, issue_number, updates),
+      ({ owner, repo, issue_number, title, body, state, labels, assignees }) =>
+        gh.updateIssue(owner, repo, issue_number, { title, body, state, labels, assignees }),
     ),
 
     tool(
       "github_add_issue_comment",
       "Add a comment to an issue or pull request",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         issue_number: Type.Number(),
@@ -761,7 +807,7 @@ export function buildGitHubTools(
     tool(
       "github_list_issue_comments",
       "List comments on an issue or PR, oldest first. Returns { items, page, per_page, has_more, next_page } — 30 per page by default, each body truncated past 4000 chars. A long thread is PAGED, never silently cut: when has_more is true, re-call with the next_page value. Prefer paging over raising per_page.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         issue_number: Type.Number(),
@@ -774,14 +820,14 @@ export function buildGitHubTools(
           }),
         ),
       }),
-      ({ owner, repo, issue_number, full_bodies, ...opts }) =>
-        gh.listIssueComments(owner, repo, issue_number, { ...opts, fullBodies: full_bodies }),
+      ({ owner, repo, issue_number, full_bodies, page, per_page }) =>
+        gh.listIssueComments(owner, repo, issue_number, { page, per_page, fullBodies: full_bodies }),
     ),
 
     tool(
       "github_add_labels",
       "Add labels to an issue or PR",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         issue_number: Type.Number(),
@@ -793,7 +839,7 @@ export function buildGitHubTools(
     tool(
       "github_remove_label",
       "Remove a label from an issue or PR",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         issue_number: Type.Number(),
@@ -805,14 +851,14 @@ export function buildGitHubTools(
     tool(
       "github_list_labels",
       "List all labels in a repository — each { name, color, description }.",
-      Type.Object({ owner: Type.String(), repo: Type.String() }),
+      StrictObject({ owner: Type.String(), repo: Type.String() }),
       ({ owner, repo }) => gh.listLabels(owner, repo),
     ),
 
     tool(
       "github_create_label",
       "Create a new label in a repository",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         name: Type.String(),
@@ -826,11 +872,11 @@ export function buildGitHubTools(
     tool(
       "github_ensure_labels",
       "Idempotently ensure a set of labels exists in a repository. Lists labels once, then creates only the missing ones (bulk). Prefer this over calling github_create_label per label — it never errors on labels that already exist. Returns { created, existed }.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         labels: Type.Array(
-          Type.Object({
+          StrictObject({
             name: Type.String(),
             color: Type.Optional(
               Type.String({ description: "Hex color without #, e.g. 'ff0000'" }),
@@ -847,7 +893,7 @@ export function buildGitHubTools(
     tool(
       "github_list_pull_requests",
       "SEARCH a repository's pull requests when you do NOT already know the number. Returns { items, page, per_page, has_more, next_page }; each item is a summary (number, title, state, draft, author, head, base, labels, timestamps) — NOT the body or the diff. If you were handed a specific pull_number, skip this and call github_get_pull_request directly; listing to 'confirm' a PR you already have is wasted context.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         state: Type.Optional(
@@ -867,13 +913,14 @@ export function buildGitHubTools(
         page: Type.Optional(Type.Number()),
         per_page: Type.Optional(Type.Number()),
       }),
-      ({ owner, repo, ...opts }) => gh.listPullRequests(owner, repo, opts),
+      ({ owner, repo, state, sort, direction, head, base, page, per_page }) =>
+        gh.listPullRequests(owner, repo, { state, sort, direction, head, base, page, per_page }),
     ),
 
     tool(
       "github_get_pull_request",
       "Get one pull request by number: the list summary plus body (truncated past 4000 chars — pass full_body to lift that), mergeable/mergeable_state, merged, additions/deletions/changed_files/commits, and head/base SHAs. Use it for mergeability and metadata — for the changed files call github_list_pull_request_files, and for the diff github_get_pull_request_diff.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         pull_number: Type.Number(),
@@ -891,7 +938,7 @@ export function buildGitHubTools(
     tool(
       "github_create_pull_request",
       "Create a new pull request",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         title: Type.String(),
@@ -899,14 +946,18 @@ export function buildGitHubTools(
         head: Type.String({ description: "Branch with changes" }),
         base: Type.String({ description: "Branch to merge into" }),
       }),
-      ({ owner, repo, title, body, head, base }) =>
-        gh.createPullRequest(owner, repo, title, body, head, base),
+      async ({ owner, repo, title, body, head, base }) => {
+        const created = await gh.createPullRequest(owner, repo, title, body, head, base);
+        const number = (created as { number?: unknown }).number;
+        if (typeof number === "number") mergeAllowed.add(mergeKey(owner, repo, number));
+        return created;
+      },
     ),
 
     tool(
       "github_list_pull_request_files",
       "List files changed in a pull request. Returns { items, page, per_page, has_more, next_page }; each item is { filename, status, additions, deletions, changes }. The per-file PATCH IS OMITTED by default — a lockfile patch alone runs to tens of thousands of lines. The file list plus line counts is usually the whole signal you need; when it isn't, prefer reading the one file you care about (github_get_file_contents) or the local checkout over pulling patches for everything.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         pull_number: Type.Number(),
@@ -937,14 +988,14 @@ export function buildGitHubTools(
     tool(
       "github_get_pull_request_diff",
       "Get the diff of a pull request",
-      Type.Object({ owner: Type.String(), repo: Type.String(), pull_number: Type.Number() }),
+      StrictObject({ owner: Type.String(), repo: Type.String(), pull_number: Type.Number() }),
       ({ owner, repo, pull_number }) => gh.getPullRequestDiff(owner, repo, pull_number),
     ),
 
     tool(
       "github_list_pull_request_reviews",
       "List submitted reviews on a pull request — each { id, author, state (APPROVED/CHANGES_REQUESTED/COMMENTED), commit_id, submitted_at, body }, body truncated past 4000 chars. Paged: returns { items, page, per_page, has_more, next_page }. Use to check whether the bot has already reviewed this PR — compare each review's commit_id against the current head SHA, because a review of an earlier head does not cover the code in front of you.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         pull_number: Type.Number(),
@@ -965,7 +1016,7 @@ export function buildGitHubTools(
     tool(
       "github_list_pull_request_review_comments",
       "List line-level review comments on a pull request — each { id, author, path, line, created_at, body, in_reply_to_id }, body truncated past 4000 chars. Distinct from issue comments: these are anchored to specific diff lines. Paged: returns { items, page, per_page, has_more, next_page }.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         pull_number: Type.Number(),
@@ -984,37 +1035,9 @@ export function buildGitHubTools(
     ),
 
     tool(
-      "github_create_pull_request_review",
-      "Create a review on a pull request",
-      Type.Object({
-        owner: Type.String(),
-        repo: Type.String(),
-        pull_number: Type.Number(),
-        body: Type.String({ description: "Review summary" }),
-        event: Type.Union([
-          Type.Literal("APPROVE"),
-          Type.Literal("REQUEST_CHANGES"),
-          Type.Literal("COMMENT"),
-        ]),
-        comments: Type.Optional(
-          Type.Array(
-            Type.Object({
-              path: Type.String(),
-              position: Type.Optional(Type.Number()),
-              line: Type.Optional(Type.Number()),
-              body: Type.String(),
-            }),
-          ),
-        ),
-      }),
-      ({ owner, repo, pull_number, body, event, comments }) =>
-        gh.createPullRequestReview(owner, repo, pull_number, body, event, comments || []),
-    ),
-
-    tool(
       "github_merge_pull_request",
       "Merge a pull request",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         pull_number: Type.Number(),
@@ -1024,14 +1047,16 @@ export function buildGitHubTools(
           Type.Union([Type.Literal("merge"), Type.Literal("squash"), Type.Literal("rebase")]),
         ),
       }),
-      ({ owner, repo, pull_number, ...opts }) =>
-        gh.mergePullRequest(owner, repo, pull_number, opts),
+      async ({ owner, repo, pull_number, commit_title, commit_message, merge_method }) => {
+        assertMergeAllowed(owner, repo, pull_number, "github_merge_pull_request");
+        return gh.mergePullRequest(owner, repo, pull_number, { commit_title, commit_message, merge_method });
+      },
     ),
 
     tool(
       "github_enable_auto_merge",
       "Enable auto-merge on a pull request: GitHub merges it automatically once the required status checks pass (it will NOT merge a PR whose checks are failing or still running). Use this instead of github_merge_pull_request when you want the merge gated on green CI. Returns { ok: false, reason } if the repository does not allow auto-merge.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         pull_number: Type.Number(),
@@ -1039,8 +1064,10 @@ export function buildGitHubTools(
           Type.Union([Type.Literal("merge"), Type.Literal("squash"), Type.Literal("rebase")]),
         ),
       }),
-      ({ owner, repo, pull_number, merge_method }) =>
-        gh.enablePullRequestAutoMerge(owner, repo, pull_number, merge_method),
+      async ({ owner, repo, pull_number, merge_method }) => {
+        assertMergeAllowed(owner, repo, pull_number, "github_enable_auto_merge");
+        return gh.enablePullRequestAutoMerge(owner, repo, pull_number, merge_method);
+      },
     ),
 
     // ── Commits ───────────────────────────────────────────────────────
@@ -1048,7 +1075,7 @@ export function buildGitHubTools(
     tool(
       "github_list_commits",
       "List commits on a repository or branch — each { sha, message, author, date, html_url }, message truncated past 4000 chars. Paged: returns { items, page, per_page, has_more, next_page }.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         sha: Type.Optional(Type.String({ description: "Branch name or commit SHA" })),
@@ -1061,8 +1088,8 @@ export function buildGitHubTools(
           }),
         ),
       }),
-      ({ owner, repo, full_messages, ...opts }) =>
-        gh.listCommits(owner, repo, { ...opts, fullMessages: full_messages }),
+      ({ owner, repo, sha, path, page, per_page, full_messages }) =>
+        gh.listCommits(owner, repo, { sha, path, page, per_page, fullMessages: full_messages }),
     ),
 
     // ── Actions (CI) ──────────────────────────────────────────────────
@@ -1079,7 +1106,7 @@ export function buildGitHubTools(
     tool(
       "github_list_workflow_runs",
       "List GitHub Actions workflow runs for a repository, newest first. Filter by branch, head_sha, status, or workflow_id (a workflow file name like 'ci.yml', or its numeric id) to find how the SAME workflow behaved on an earlier commit — the comparison that separates a flaky failure from a reproducible one. Returns a trimmed projection of each run, not the full API object. Requires the App's 'Actions: read' permission; returns { ok: false, reason } when it is missing — do not retry in that case.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         workflow_id: Type.Optional(
@@ -1094,13 +1121,14 @@ export function buildGitHubTools(
         page: Type.Optional(Type.Number()),
         per_page: Type.Optional(Type.Number()),
       }),
-      ({ owner, repo, ...opts }) => gh.listWorkflowRuns(owner, repo, opts),
+      ({ owner, repo, workflow_id, branch, head_sha, event, status, page, per_page }) =>
+        gh.listWorkflowRuns(owner, repo, { workflow_id, branch, head_sha, event, status, page, per_page }),
     ),
 
     tool(
       "github_list_workflow_run_jobs",
       "List the jobs of one GitHub Actions workflow run, each with its steps and per-step conclusions. Use it to locate the exact step that failed before spending a log fetch on the whole job. Requires the App's 'Actions: read' permission; returns { ok: false, reason } when it is missing — do not retry in that case.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         run_id: Type.Number({ description: "Workflow run id (from github_list_workflow_runs)" }),
@@ -1112,13 +1140,14 @@ export function buildGitHubTools(
         page: Type.Optional(Type.Number()),
         per_page: Type.Optional(Type.Number()),
       }),
-      ({ owner, repo, run_id, ...opts }) => gh.listWorkflowRunJobs(owner, repo, run_id, opts),
+      ({ owner, repo, run_id, filter, page, per_page }) =>
+        gh.listWorkflowRunJobs(owner, repo, run_id, { filter, page, per_page }),
     ),
 
     tool(
       "github_get_job_logs",
       "Fetch one GitHub Actions job's log, EXCERPTED — timestamps stripped, anchored on the error lines with surrounding context, and hard-capped in bytes with a truncation notice. Use it when the CI failure summary in your prompt is inconclusive. The full log can be megabytes, so this never returns all of it; narrow with github_list_workflow_run_jobs first. Requires the App's 'Actions: read' permission; returns { ok: false, reason } when it is missing — do not retry in that case.",
-      Type.Object({
+      StrictObject({
         owner: Type.String(),
         repo: Type.String(),
         job_id: Type.Number({ description: "Job id (from github_list_workflow_run_jobs)" }),
@@ -1147,7 +1176,7 @@ export function buildGitHubTools(
     tool(
       "github_search_repositories",
       "Search for GitHub repositories. Returns { total_count, incomplete_results, items, page, per_page, has_more, next_page }; each item is { full_name, description, language, stargazers_count, default_branch, html_url }.",
-      Type.Object({
+      StrictObject({
         query: Type.String(),
         page: Type.Optional(Type.Number()),
         per_page: Type.Optional(Type.Number()),
@@ -1158,7 +1187,7 @@ export function buildGitHubTools(
     tool(
       "github_search_issues",
       "Search issues and pull requests across repositories. Returns { total_count, incomplete_results, items, page, per_page, has_more, next_page }; each item is a summary (number, title, state, repository, author, labels, timestamps, is_pull_request) — NOT the body. Fetch one with github_get_issue.",
-      Type.Object({
+      StrictObject({
         query: Type.String({
           description: "GitHub search query (e.g. 'repo:owner/name is:open label:bug')",
         }),
@@ -1171,7 +1200,7 @@ export function buildGitHubTools(
     tool(
       "github_search_code",
       "Search code across repositories. Returns { total_count, incomplete_results, items, page, per_page, has_more, next_page }; each item is { path, repository, html_url } — the MATCHING LINES ARE NOT RETURNED, so read the file (github_get_file_contents) or the local checkout when you need context. Counting hits (e.g. import sites) needs only total_count.",
-      Type.Object({
+      StrictObject({
         query: Type.String({ description: "GitHub code search query" }),
         page: Type.Optional(Type.Number()),
         per_page: Type.Optional(Type.Number()),

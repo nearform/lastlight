@@ -35,6 +35,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<ul>
 		<li>Runs <code>npm audit</code>, <code>semgrep</code>, and <code>gitleaks</code> plus an AI code review</li>
 		<li>Files <strong>one</strong> summary issue per run with a GitHub task list of findings</li>
+		<li>Scans only what changed since the newest summary issue Last Light itself opened; an issue anyone else opened is never read as a prior scan, whatever its labels</li>
 		<li>Groups findings Critical / High / Medium / Low</li>
 		<li>Honours <code>SECURITY.md</code> for known false-positives and accepted risk</li>
 		<li>Each run scans exactly <strong>one</strong> repo</li>

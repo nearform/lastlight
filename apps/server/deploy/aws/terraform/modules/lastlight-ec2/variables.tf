@@ -202,10 +202,13 @@ variable "deploy" {
     `command` on the instance with one parameter, `mode` (one of `modes`), and an OIDC role that may
     only run that document on this instance. null: no deploy role.
 
-    The role trusts the subject `repo:<owner>/<repo>:environment:<environment>`. Set owner_id and
-    repo_id to trust the immutable-id subject instead (`repo:<owner>@<owner_id>/<repo>@<repo_id>:...`),
-    which survives a rename; it only matches once the repository's OIDC subject claim uses immutable
-    ids (see the README).
+    By default (subject = "immutable") the role trusts GitHub's immutable-id subject,
+    `repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<environment>`, which a deleted or renamed
+    repository's new owner cannot reproduce; owner_id and repo_id are then required
+    (`gh api repos/<owner>/<repo> --jq '.owner.id, .id'`). It only matches once the repository's OIDC
+    subject claim uses immutable ids (see the README). subject = "name" opts in to the name-based
+    subject `repo:<owner>/<repo>:environment:<environment>`, for a repository that can't turn
+    immutable ids on; it follows the repository's name.
 
     command runs as root; {{ mode }} is substituted by SSM. null: the overlay template's ci-deploy.sh
     in the service user's home directory, run as that user.
@@ -217,11 +220,26 @@ variable "deploy" {
       environment = optional(string, "production")
       owner_id    = optional(string)
       repo_id     = optional(string)
+      subject     = optional(string, "immutable")
     })
     command = optional(string)
     modes   = optional(list(string), ["fast", "full"])
   })
   default = null
+
+  validation {
+    condition     = var.deploy == null ? true : contains(["immutable", "name"], var.deploy.github.subject)
+    error_message = "deploy.github.subject must be \"immutable\" (the default) or \"name\"."
+  }
+
+  validation {
+    condition = var.deploy == null ? true : (
+      var.deploy.github.subject != "immutable" ? true : (
+        var.deploy.github.owner_id != null && var.deploy.github.repo_id != null
+      )
+    )
+    error_message = "deploy.github.owner_id and repo_id are required for the default immutable-id subject (gh api repos/<owner>/<repo> --jq '.owner.id, .id'). Set deploy.github.subject = \"name\" to trust the name-based subject instead."
+  }
 }
 
 variable "create_github_oidc_provider" {

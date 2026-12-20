@@ -233,7 +233,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 		<p class="section-desc">
 			Built on <a href="https://github.com/nearform/lastlight/tree/main/packages/agentic-pi" target="_blank" rel="noopener">agentic-pi</a>,
 			it runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports: Claude, GPT, Gemini, Llama, and more (default <code>anthropic/claude-sonnet-5-5</code>) — through the vendor, or through your own LLM gateway.
-			Each workflow phase runs in its own sandbox, and five backends sit behind one interface: a gondolin micro-VM by default, or Docker, smolvm, Kubernetes, or none.
+			Each workflow phase runs in its own sandbox, and five backends sit behind one interface: a Docker container by default, or Kubernetes, smolvm, and for local development a gondolin micro-VM or none.
 			Authenticates as its own GitHub App, so every action is clearly from the bot, not you.
 		</p>
 		<div class="architecture">
@@ -318,7 +318,7 @@ OPENAI_API_KEY=sk-...
 OPENROUTER_API_KEY=sk-or-v1-...`} />
 			<p>The default model is <code>anthropic/claude-sonnet-5-5</code>. Override it, globally or per-phase, via <code>LASTLIGHT_MODEL</code> / <code>LASTLIGHT_MODELS</code>.</p>
 			<p>Running your models through a gateway — for central spend accounting, key custody, rate limiting or audit — or self-hosting them? Point any provider at your own endpoint with a <code>providers:</code> block in your overlay <code>config.yaml</code>; the setup wizard offers it as a provider choice, and the sandbox firewall follows the URL for you. See <a href="/docs/configuration#provider-endpoints">Configuration</a>.</p>
-			<p>No API key? You can pay with a subscription you already have instead. <code>lastlight oauth login</code> signs you in with Claude Pro/Max, ChatGPT Plus/Pro, or GitHub Copilot. All three work on the default gondolin sandbox, where the model call runs host-side against your credential store. The one exception is Codex on the Docker and smolvm backends: the call happens inside the guest there, and Codex has no in-guest token route.</p>
+			<p>No API key? You can pay with a subscription you already have instead. <code>lastlight oauth login</code> signs you in with Claude Pro/Max, ChatGPT Plus/Pro, or GitHub Copilot. Claude and Copilot work on every sandbox backend. Codex works only on the in-process backends (gondolin, none — local development), where the model call runs host-side against your credential store: on the Docker (default) and smolvm backends the call happens inside the guest, and Codex has no in-guest token route.</p>
 		</div>
 
 		<div class="step-block">
@@ -351,7 +351,7 @@ npm install`} />
 			<p>Fill in your GitHub App credentials in <code>.env</code>:</p>
 			<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-secret-here`} />
+WEBHOOK_SECRET=   # openssl rand -hex 32; the same value goes in the App's webhook settings`} />
 			<p>Then add your repos to <code>agent-context/rules.md</code>:</p>
 			<CodeBlock lang="markdown" code={`## Managed Repositories
 - yourname/your-repo

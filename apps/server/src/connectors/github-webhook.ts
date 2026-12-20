@@ -1,6 +1,6 @@
 import { EventEmitter } from "events";
-import { Hono } from "hono";
-import { createHmac, timingSafeEqual } from "crypto";
+import { Hono, type Context } from "hono";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import type { Connector, EventEnvelope, EventType } from "./types.js";
 import {
   isManagedRepo,
@@ -8,11 +8,29 @@ import {
   addInstallationRepos,
   removeInstallation,
   removeInstallationRepos,
+  renameInstallationAccount,
+  renameInstallationRepo,
 } from "../managed-repos.js";
 import { getInstallationDirectory } from "../engine/github/installations.js";
 import { logger } from "../logging/logger.js";
+import {
+  ByteBudget,
+  GITHUB_WEBHOOK_MAX_BODY_BYTES,
+  WEBHOOK_BODY_READ_DEADLINE_MS,
+  readWebhookBody,
+  webhookUnverifiedBodyBudgetBytes,
+  ReplayCache,
+  webhookMaxBodyBytes,
+} from "./webhook-ingress.js";
 
 const log = logger("github");
+
+/**
+ * How long a delivery is remembered, and how many keys are kept at most (each
+ * delivery records two: its id and the hash of its body).
+ */
+const DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
+const DELIVERY_CACHE_MAX = 20_000;
 
 export interface GitHubWebhookConfig {
   /**
@@ -30,6 +48,23 @@ export interface GitHubWebhookConfig {
    * `honoApp.request(...)` standalone).
    */
   app?: Hono;
+  /**
+   * Largest request body accepted, in bytes; a larger one is answered 413
+   * before it is buffered or hashed. Default: `WEBHOOK_MAX_BODY_BYTES`, else
+   * GitHub's documented 25 MB payload cap.
+   */
+  maxBodyBytes?: number;
+  /**
+   * Most bytes of unauthenticated bodies buffered at once, across every
+   * delivery whose signature is not yet checked; a delivery whose next chunk
+   * (or declared length) would pass it is answered 503. Default:
+   * `WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES`, else 64 MiB.
+   */
+  unverifiedBodyBudgetBytes?: number;
+  /** Longest a body may take to arrive before it is answered 408 (default 15 s). */
+  bodyReadDeadlineMs?: number;
+  /** Test seam: the clock the delivery-id replay cache reads. */
+  now?: () => number;
   /** GitHub App MCP client for posting replies */
   replyFn?: (owner: string, repo: string, issueNumber: number, body: string) => Promise<void>;
   /**
@@ -107,6 +142,21 @@ export interface GitHubWebhookConfig {
    * side-effect, not a handler.
    */
   onBoardChanged?: (repo: string) => void;
+  /**
+   * Every signed delivery's `sender` (login + numeric id), before any
+   * filtering: GitHub vouches that the login belongs to that id now, so a
+   * stale `users` row of another id holding the login can be detached
+   * (`UserStore.detachLogin`). A side effect; failures never cost the delivery.
+   */
+  onSender?: (login: string, githubId: number) => void;
+  /**
+   * A formal review the bot's own account submitted (`pull_request_review`
+   * `submitted`, reviewer = `botLogin`), from any repo the App is installed
+   * on. The harness-wide review guard (`handlers/own-review-check.ts`)
+   * dismisses one the harness did not post. Synchronous by contract: the
+   * hook starts its work and returns.
+   */
+  onOwnReview?: (review: { owner: string; repo: string; prNumber: number; reviewId: number; state: string; commitId: string | null }) => void;
 }
 
 /**
@@ -185,10 +235,16 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   readonly name = "github";
   private app: Hono;
   private config: GitHubWebhookConfig;
+  /**
+   * Deliveries handled in the last 24 h, keyed by `X-GitHub-Delivery` id AND by
+   * the sha256 of the signed body (in memory; a restart clears it).
+   */
+  private deliveries: ReplayCache;
 
   constructor(config: GitHubWebhookConfig) {
     super();
     this.config = config;
+    this.deliveries = new ReplayCache(DELIVERY_TTL_MS, DELIVERY_CACHE_MAX, config.now);
     // Register onto the shared app when given one; otherwise self-create (tests).
     this.app = config.app ?? new Hono();
     this.setupRoutes();
@@ -205,18 +261,76 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   private setupRoutes() {
     // GitHub webhook endpoint. (`/health` is owned by main()'s shared app so it
     // exists in chat-only mode too — see src/server.ts.)
+    const maxBody = this.config.maxBodyBytes ?? webhookMaxBodyBytes(GITHUB_WEBHOOK_MAX_BODY_BYTES);
+    // Until its signature is checked a body is anyone's: the bytes buffered
+    // across all such bodies are bounded, charged as they arrive (a slow
+    // client holds only what it has sent), and each body must arrive within a
+    // deadline, so a flood of large or slow bodies cannot hold the process's
+    // memory or crowd out GitHub's own deliveries.
+    const unverified = new ByteBudget(this.config.unverifiedBodyBudgetBytes ?? webhookUnverifiedBodyBudgetBytes());
+    const deadlineMs = this.config.bodyReadDeadlineMs ?? WEBHOOK_BODY_READ_DEADLINE_MS;
+    const readErrors = { 400: "request body not received", 408: "request body timed out", 413: "request body too large" } as const;
     this.app.post("/webhooks/github", async (c) => {
-      const body = await c.req.text();
-
-      // Verify webhook signature
-      const signature = c.req.header("x-hub-signature-256");
-      if (!signature || !this.verifySignature(body, signature)) {
-        return c.json({ error: "Invalid signature" }, 401);
+      const lease = unverified.lease();
+      let body: string;
+      try {
+        const read = await readWebhookBody(c.req.raw, { maxBytes: maxBody, deadlineMs, lease });
+        if (!read.ok) {
+          if (read.status === 503) {
+            log.warn("Refused a GitHub delivery: too many unverified body bytes in flight");
+            return c.json({ error: "busy" }, 503, { "Retry-After": "5" });
+          }
+          return c.json({ error: readErrors[read.status] }, read.status);
+        }
+        body = read.body;
+        // Verify webhook signature
+        const signature = c.req.header("x-hub-signature-256");
+        if (!signature || !this.verifySignature(body, signature)) {
+          return c.json({ error: "Invalid signature" }, 401);
+        }
+      } finally {
+        lease.release();
       }
 
       const eventType = c.req.header("x-github-event");
-      const deliveryId = c.req.header("x-github-delivery") || crypto.randomUUID();
+      const headerDeliveryId = c.req.header("x-github-delivery");
+      const deliveryId = headerDeliveryId || crypto.randomUUID();
 
+      // A delivery handled in the last 24 h is a replay or a redelivery of
+      // work already done: acknowledge it and do nothing. Two keys: the
+      // delivery id, and the hash of the body — the id is not covered by the
+      // signature, so a copy of the signed bytes under a fresh id is the same
+      // delivery. A delivery that wasn't handled (a non-2xx answer, or a
+      // throw) is forgotten under both keys, so redelivering it from GitHub
+      // still works.
+      const replayKeys = [`body:${createHash("sha256").update(body).digest("hex")}`];
+      if (headerDeliveryId) replayKeys.push(`id:${headerDeliveryId}`);
+      if (this.deliveries.checkAndMarkAny(replayKeys)) {
+        log.info("Dropped a repeated GitHub delivery", { deliveryId, eventType });
+        return c.json({ duplicate: true, id: deliveryId }, 200);
+      }
+      const forget = () => {
+        for (const key of replayKeys) this.deliveries.forget(key);
+      };
+      try {
+        const res = await this.handleVerifiedDelivery(c, body, eventType, deliveryId);
+        if (res.status >= 300) forget();
+        return res;
+      } catch (err) {
+        forget();
+        throw err;
+      }
+    });
+  }
+
+  /** Everything after the signature and replay checks. */
+  private async handleVerifiedDelivery(
+    c: Context,
+    body: string,
+    eventType: string | undefined,
+    deliveryId: string,
+  ): Promise<Response> {
+    {
       let payload: any;
       try {
         payload = JSON.parse(body);
@@ -226,16 +340,31 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
 
       const action = payload.action;
 
-      // EVERY delivery names the installation it came from. That is the
-      // cheapest and freshest owner→installation mapping there is, and the App
-      // may be installed on several accounts — so record it before anything
-      // else, including on deliveries we go on to filter out. Signature is
-      // already verified, so the payload is trusted here.
+      // A delivery that names its installation's account (`installation.account`,
+      // on the installation events) is the cheapest and freshest
+      // owner→installation mapping there is, and the App may be installed on
+      // several accounts — so record it before anything else, including on
+      // deliveries we go on to filter out. Only that field: a repository's
+      // owner is not the installation's account (a repo transferred out of an
+      // installed account still delivers under the old installation), and
+      // keying the installation by it would mint tokens for one account on
+      // another's installation. Every other owner resolves through the App's
+      // installation list. Signature is already verified.
       getInstallationDirectory()?.note(
-        payload.installation?.account?.login ?? payload.repository?.owner?.login,
+        payload.installation?.account?.login,
         payload.installation?.id,
-        payload.installation?.account?.type ?? payload.repository?.owner?.type,
+        payload.installation?.account?.type,
       );
+
+      const senderLogin = payload.sender?.login;
+      const senderId = payload.sender?.id;
+      if (typeof senderLogin === "string" && senderLogin && Number.isSafeInteger(senderId)) {
+        try {
+          this.config.onSender?.(senderLogin, senderId);
+        } catch (err: unknown) {
+          log.debug("Sender hook failed", { err });
+        }
+      }
 
       // Keep the discovered installation-repo list live. These events carry no
       // `payload.repository` (they're app-wide) and `installation`/`deleted`
@@ -243,6 +372,14 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       // first, before any action/repo filtering.
       if (eventType === "installation" || eventType === "installation_repositories") {
         this.handleInstallationEvent(eventType, action, payload);
+        return c.json({ accepted: true, kind: "installation-sync" }, 200);
+      }
+
+      // Renames move names the grant, the managed list and the owner →
+      // installation directory are keyed on; the old name is free for anyone
+      // to register. Nothing routes these to a workflow.
+      if (eventType === "installation_target" || (eventType === "repository" && (action === "renamed" || action === "deleted"))) {
+        this.handleRenameEvent(eventType, action, payload);
         return c.json({ accepted: true, kind: "installation-sync" }, 200);
       }
 
@@ -273,6 +410,21 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         }
       }
 
+      // A formal review by the bot's own account: checked against the
+      // harness's record of the reviews it posts, before the bot-sender
+      // filter drops the delivery. Nothing routes it to a workflow.
+      if (eventType === "pull_request_review" && action === "submitted") {
+        const own = ownReviewOf(payload, this.config.botLogin);
+        if (own) {
+          try {
+            this.config.onOwnReview?.(own);
+          } catch (err: unknown) {
+            log.error("The own-review check failed to start", { repo: repoFullName, err });
+          }
+          return c.json({ accepted: true, kind: "own-review-check" }, 200);
+        }
+      }
+
       // Filter out ignored actions
       if (action && IGNORED_ACTIONS.has(action)) {
         return c.json({ filtered: true, reason: `action=${action}` }, 200);
@@ -293,12 +445,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       // (`check_run.completed`, no event type at all here) — nothing the
       // agent acts on. Comment/issue paths still keep the strict filter
       // to avoid the bot replying to its own comments.
-      const senderLogin = payload.sender?.login || "";
-      const senderType = payload.sender?.type || "";
-      const isBotSender =
-        senderType === "Bot" ||
-        senderLogin === this.config.botLogin ||
-        senderLogin.endsWith("[bot]");
+      const isBotSender = isBotSenderOf(payload, this.config.botLogin);
       const isPrAttention =
         eventType === "pull_request" &&
         (action === "opened" ||
@@ -379,7 +526,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       // Filter out repos not in the managed allowlist. The GitHub App may be
       // installed on additional repos but we only operate on those we explicitly
       // manage. See src/managed-repos.ts.
-      if (!isManagedRepo(repoFullName)) {
+      if (!isManagedRepo(repoFullName, payload.repository?.id)) {
         log.info("Filtered webhook for unmanaged repo", { repoFullName });
         return c.json({ filtered: true, reason: `repo not managed: ${repoFullName}` }, 200);
       }
@@ -394,7 +541,7 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       setImmediate(() => this.emit("event", envelope));
 
       return c.json({ accepted: true, id: deliveryId }, 202);
-    });
+    }
   }
 
   /**
@@ -414,8 +561,12 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
     action: string | undefined,
     payload: any,
   ): void {
-    const names = (repos: any): string[] =>
-      Array.isArray(repos) ? repos.map((r: any) => r?.full_name).filter(Boolean) : [];
+    const names = (repos: any): Array<{ name: string; id?: number }> =>
+      Array.isArray(repos)
+        ? repos
+            .filter((r: any) => typeof r?.full_name === "string" && r.full_name)
+            .map((r: any) => (typeof r.id === "number" ? { name: r.full_name, id: r.id } : { name: r.full_name }))
+        : [];
     const installationId = payload.installation?.id;
     const account = payload.installation?.account?.login;
     if (installationId === undefined || installationId === null) {
@@ -428,11 +579,11 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       if (action === "added") {
         const added = names(payload.repositories_added);
         addInstallationRepos(id, added);
-        log.info("Installation repos added", { installationId: id, account, repos: added });
+        log.info("Installation repos added", { installationId: id, account, repos: added.map((r) => r.name) });
       } else if (action === "removed") {
         const removed = names(payload.repositories_removed);
         removeInstallationRepos(id, removed);
-        log.info("Installation repos removed", { installationId: id, account, repos: removed });
+        log.info("Installation repos removed", { installationId: id, account, repos: removed.map((r) => r.name) });
       }
       return;
     }
@@ -466,6 +617,48 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         account,
       });
     }
+  }
+
+  /**
+   * Apply an account rename (`installation_target` → `renamed`) or a repo
+   * rename / deletion (`repository` → `renamed` / `deleted`) to the
+   * installation directory and the installation's repo set, so the old name
+   * resolves to nothing. Approved names are not rewritten: a renamed repo is
+   * approved again under its new name, and its pinned repository id keeps a
+   * newcomer under the old name from inheriting the approval.
+   */
+  private handleRenameEvent(eventType: string, action: string | undefined, payload: any): void {
+    const installationId = payload.installation?.id;
+    if (installationId === undefined || installationId === null) {
+      log.warn("Rename event without an installation id — ignored", { eventType, action });
+      return;
+    }
+    const id = String(installationId);
+    if (eventType === "installation_target") {
+      if (action !== "renamed") return;
+      const to = typeof payload.account?.login === "string" ? payload.account.login : "";
+      const from = typeof payload.changes?.login?.from === "string" ? payload.changes.login.from : "";
+      if (!to) return;
+      getInstallationDirectory()?.renameAccount(id, to);
+      if (from) renameInstallationAccount(id, from, to);
+      log.warn("App installation account renamed; approved repo names under the old login no longer match", { installationId: id, from, to });
+      return;
+    }
+    const repo = payload.repository;
+    const fullName = typeof repo?.full_name === "string" ? repo.full_name : "";
+    if (!fullName) return;
+    const repoId = typeof repo?.id === "number" ? repo.id : undefined;
+    if (action === "deleted") {
+      removeInstallationRepos(id, [fullName]);
+      log.info("Installation repo deleted", { installationId: id, repo: fullName });
+      return;
+    }
+    const fromName = payload.changes?.repository?.name?.from;
+    const owner = repo?.owner?.login ?? fullName.split("/")[0];
+    if (typeof fromName !== "string" || !fromName || !owner) return;
+    const from = `${owner}/${fromName}`;
+    renameInstallationRepo(id, from, { name: fullName, id: repoId });
+    log.warn("Installation repo renamed; an approval under the old name no longer matches", { installationId: id, from, to: fullName });
   }
 
   /**
@@ -957,7 +1150,11 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       requestedReviewer,
       sender,
       issueAuthor,
-      senderIsBot: false, // already filtered bots above
+      // A bot sender reaches here only through the exemptions above (its own
+      // stage labels, PR pushes, check suites). Carried through so the
+      // router's bot-label-write filter and the build gate's already-built
+      // guard see it for what it is.
+      senderIsBot: isBotSenderOf(payload, this.config.botLogin),
       body,
       title,
       labels,
@@ -979,4 +1176,31 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
   async stop(): Promise<void> {
     // No-op: no server owned here to close.
   }
+}
+
+/**
+ * Whether a delivery's sender is a bot: GitHub's `sender.type`, this App's own
+ * login, or any `[bot]` login. The one classification both the connector's
+ * bot filter and the envelope's `senderIsBot` use.
+ */
+/** The review a `pull_request_review` payload carries, when the bot's account wrote it. */
+export function ownReviewOf(
+  payload: any,
+  botLogin: string,
+): { owner: string; repo: string; prNumber: number; reviewId: number; state: string; commitId: string | null; body: string } | undefined {
+  const login = String(payload?.review?.user?.login ?? "").toLowerCase();
+  const bot = botLogin.toLowerCase();
+  if (!login || !bot || login !== bot) return undefined;
+  const [owner, repo] = String(payload?.repository?.full_name ?? "").split("/");
+  const prNumber = Number(payload?.pull_request?.number);
+  const reviewId = Number(payload?.review?.id);
+  if (!owner || !repo || !Number.isSafeInteger(prNumber) || prNumber <= 0 || !Number.isSafeInteger(reviewId) || reviewId <= 0) return undefined;
+  const commitId = typeof payload.review.commit_id === "string" ? payload.review.commit_id : null;
+  const body = typeof payload.review.body === "string" ? payload.review.body : "";
+  return { owner, repo, prNumber, reviewId, state: String(payload.review.state ?? ""), commitId, body };
+}
+
+export function isBotSenderOf(payload: { sender?: { login?: string; type?: string } | null }, botLogin: string): boolean {
+  const login = payload.sender?.login || "";
+  return payload.sender?.type === "Bot" || login === botLogin || login.endsWith("[bot]");
 }

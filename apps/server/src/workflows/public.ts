@@ -30,6 +30,9 @@ export { z } from "zod";
 // The fan-out manifest parser and the soft-outcome test pr-review's
 // `site-review` lanes use (the engine's root barrel).
 export { isSoftOutcome, parseBranchManifest, resolveDynamicBranches } from "lastlight-workflow-engine";
+// Reading a file the agent wrote into its workspace (no link followed, no FIFO
+// opened, byte-capped): what a port uses on `env.hostAgentCwd`.
+export { AgentFsError, readAgentText } from "../sandbox/agent-fs.js";
 
 // ── `on:` triggers ─────────────────────────────────────────────────────────
 // Guards a workflow's `on:` matchers carry (the router's per-branch policies),
@@ -40,6 +43,7 @@ export {
   dependencyPr,
   issueIsQuestion,
   issueIsWork,
+  issueRunLimited,
   notDependencyPr,
   oneExplorationPerTicket,
   reporterRetriage,
@@ -73,6 +77,13 @@ export type { PhaseEvent, PhaseMessages } from "./durable/lib/phase-notes.js";
 export { phase, phaseIfAvailable, turnFailed } from "./durable/lib/phase.js";
 export type { PhaseOptions, PhaseTurn } from "./durable/lib/phase.js";
 export { githubAccess, isJiraRun, JIRA_POST_EFFECT } from "./durable/lib/jira.js";
+export { ISSUE_LABEL_EFFECT } from "./durable/lib/issue-label.js";
+export { SECURITY_SCAN_ANCHOR_EFFECT } from "./durable/lib/security-scan-anchor.js";
+export type { SecurityScanAnchorResult } from "./durable/lib/security-scan-anchor.js";
+export { ISSUE_ACTIONS_EFFECT, PUBLISH_SPEC_EFFECT, parseIssueActions, hasIssueActions, issueActionsArgs } from "./durable/lib/issue-actions.js";
+export type { IssueActions, IssueActionsResult, PublishSpecResult } from "./durable/lib/issue-actions.js";
+export { DEPENDENCY_PR_ACTIONS_EFFECT, dependencyPrArgs, parseDependencyComments, dependencyMergeDecision } from "./durable/lib/dependency-merge.js";
+export type { DependencyPrArgs, DependencyPrResult } from "./durable/lib/dependency-merge.js";
 export type { JiraPostResult } from "./durable/lib/jira.js";
 export { sandboxAvailable } from "./durable/lib/sandbox.js";
 export type { SandboxRequirement } from "./durable/lib/sandbox.js";
@@ -100,6 +111,8 @@ export type { FixLoopSpec, FixOptions } from "./durable/lib/fix-loop.js";
 // ── pr-review: post-review effects, triage, the evidence pipeline ───────────
 export {
   REVIEW_FANOUT_PLAN_EFFECT,
+  REVIEW_GUARD_BASELINE_EFFECT,
+  REVIEW_GUARD_EFFECT,
   REVIEW_LEDGER_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
@@ -107,6 +120,9 @@ export {
 } from "./durable/lib/review-effects.js";
 export type {
   FanoutPlanArgs,
+  ReviewGuardArgs,
+  ReviewGuardBaseline,
+  ReviewGuardResult,
   PostReviewPolicy,
   ReviewLedgerArgs,
   ReviewPlan,

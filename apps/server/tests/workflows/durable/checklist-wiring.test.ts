@@ -29,6 +29,7 @@ import { bootDurable, type DurableBoot } from "#src/workflows/durable/boot.js";
 import { DURABLE_ENGINE } from "#src/workflows/durable/bridge.js";
 import { phaseNote, postFinal, type PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
 import { sandboxAvailable } from "#src/workflows/durable/lib/sandbox.js";
+import { artifactSig, artifactUrlKey } from "#src/admin/artifact-url.js";
 import { LEGS } from "./support/legs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -116,6 +117,7 @@ function start(opts: {
   slack?: SlackConnector | null;
   qaChecks?: { n: number };
   qa?: boolean;
+  artifactUrlKey?: Buffer;
 }) {
   const boot = bootDurable({
     db,
@@ -133,6 +135,7 @@ function start(opts: {
       },
     },
     publicUrl: "https://ll.example",
+    ...(opts.artifactUrlKey ? { artifactUrlKey: opts.artifactUrlKey } : {}),
     engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
   });
   boots.push(boot);
@@ -256,6 +259,31 @@ describe("durable checklist on GitHub", () => {
     expect(gh.posts.map((p) => p.body)).toEqual(["Planning #12...", "Planned.", "Recording...", "Recorded.", RESULT]);
     expect(gh.edits).toEqual([]);
     expect(await stored("wr-p1")).toBeUndefined();
+  }, 30_000);
+});
+
+describe("public artifact URLs in a run's messages", () => {
+  it("are posted signed when under the run's own artifactBaseUrl, and left unsigned otherwise", async () => {
+    const gh = fakeGitHub();
+    const key = artifactUrlKey("test-admin-secret");
+    const base = "https://ll.example/admin/api/public/artifacts/acme/widget/issue-12";
+    const other = "https://ll.example/admin/api/public/artifacts/acme/private/issue-1/home.png";
+    const report = `![Home](${base}/home.png)\n<video src="${base}/demo.mp4" controls></video>\n![x](${other})`;
+    const def = define("sign-demo", false, async (ctx) => {
+      await postFinal(ctx, "final", report);
+      return { success: true, summary: "ok" };
+    });
+    const { boot, admission } = start({ defs: [def], agent: agent(""), github: gh.github, artifactUrlKey: key });
+    await boot.start();
+    const run = issueRun("wr-s1", def.name);
+    await boot.enqueue({ ...run, vars: { ...run.vars, artifactBaseUrl: base } });
+    await admission.admitNext();
+    await waitFor(boot, async () => (await status("wr-s1")) === "succeeded", "the run to finish");
+
+    const sig = (doc: string) => artifactSig(key, { owner: "acme", repo: "widget", key: "issue-12", doc });
+    expect(gh.posts.map((p) => p.body)).toEqual([
+      `![Home](${base}/home.png?sig=${sig("home.png")})\n<video src="${base}/demo.mp4?sig=${sig("demo.mp4")}" controls></video>\n![x](${other})`,
+    ]);
   }, 30_000);
 });
 

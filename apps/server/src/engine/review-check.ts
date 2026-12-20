@@ -47,6 +47,7 @@ import type { WorkflowRun } from "../state/workflow-run-store.js";
 import type { GitHubClient } from "./github/github.js";
 import type { ReviewCheckPlacement } from "./pr-decisions.js";
 import { logger } from "../logging/logger.js";
+import { ownRecordedReviewIds } from "../workflows/handlers/review-record.js";
 
 const log = logger("check");
 
@@ -345,8 +346,12 @@ export async function linkReviewCheck(
 /**
  * Conclude the check for a run that has just reached a terminal status.
  *
- * The conclusion is read from what the run actually POSTED — the bot's review
- * at the check's head SHA — rather than from the run's exit code, because a
+ * The conclusion is read from what the run actually POSTED — the review this
+ * run recorded posting (`review-record.ts`, the id GitHub returned to its own
+ * POST or the review carrying its intent's nonce), fetched by id and only if
+ * it was submitted against the check's head SHA — rather than from the run's
+ * exit code or the bot's newest review on the head (which another run, or a
+ * review the harness never recorded, may have written), because a
  * `succeeded` run that legitimately skipped (already reviewed, nothing to say)
  * must not claim an approval it did not give. `neutral` is the honest answer
  * whenever there is no verdict to report, and branch protection treats it as
@@ -378,14 +383,13 @@ export async function concludeReviewCheck(
     summary = "The review run was cancelled before it could post a verdict.";
   } else {
     let review: { state: string; body: string | null } | null = null;
+    const prNumber = run.issueNumber ?? 0;
     try {
-      review = await github.getLatestBotReview(
-        ref.owner,
-        ref.repo,
-        run.issueNumber ?? 0,
-        ref.headSha,
-        deps.botLogin,
-      );
+      const [reviewId] = prNumber > 0 ? await ownRecordedReviewIds(db, { owner: ref.owner, repo: ref.repo, prNumber }, run.id) : [];
+      if (reviewId !== undefined) {
+        const posted = await github.getPullRequestReview(ref.owner, ref.repo, prNumber, reviewId);
+        if (posted && posted.commitId === ref.headSha) review = posted;
+      }
     } catch (err: unknown) {
       log.warn("Could not read the posted review for check", { checkRunId: ref.checkRunId, err });
     }

@@ -9,10 +9,14 @@ import type { ServiceSet, ServiceSpec } from "lastlight-shared/sandbox-services"
  *
  *  - **`localhost` parity with kubernetes**, so a repo's declaration is portable and no
  *    prompt has to branch on backend;
- *  - **cross-run isolation by construction** — a service is reachable only from inside
- *    the namespace it joined, so two concurrent runs can never collide on a name or a
- *    port, and nothing else on the host can reach it;
+ *  - **no name or port collisions between runs** — each run's services live in its own
+ *    sandbox's namespace, so two concurrent runs can bind the same port;
  *  - **the sandbox's egress restrictions for free**, since the namespace already has them.
+ *
+ * Not isolation, though: the namespace has an address on the shared sandbox network,
+ * and a service or forwarder bound to all interfaces is reachable from the other
+ * sandboxes on that network. Accepted risk (services are off by default and hold test
+ * data); see the `/security` page and THREAT-MODEL.md N1.
  *
  * The cost is that port publishing is unavailable — docker rejects `-p` with a joined
  * namespace outright ("conflicting options: port publishing and the container type
@@ -47,6 +51,28 @@ export interface ServiceRunSpec {
   service?: string;
 }
 
+/** `--pids-limit` for a service container or forwarder. */
+export const SERVICE_PIDS_LIMIT = 1024;
+
+/** Hardening every service container and forwarder gets: no privilege gain, a process cap. */
+export const SERVICE_HARDENING_ARGS: readonly string[] = [
+  "--security-opt", "no-new-privileges",
+  "--pids-limit", String(SERVICE_PIDS_LIMIT),
+];
+
+/**
+ * The capabilities a service container keeps: what a database image's
+ * entrypoint needs while it is still root (chown its data directory, drop to
+ * its own user with gosu/su-exec/setpriv — setpriv also trims its bounding
+ * set, which takes SETPCAP — bind a low port). Checked against postgres,
+ * mysql and redis images. Everything else is
+ * dropped — NET_RAW above all, since a service shares the sandbox network
+ * with other runs' sandboxes and the model gateway.
+ */
+export const SERVICE_CAP_ADD = [
+  "CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "SETPCAP", "NET_BIND_SERVICE",
+] as const;
+
 /** Every container this phase's services need, in the order they should be started. */
 export function buildServiceRunArgs(
   set: ServiceSet,
@@ -69,7 +95,10 @@ export function buildServiceRunArgs(
         // Honour the declared uid anyway: the field must mean the same thing on both
         // backends, or a repo's config behaves differently depending on where it ran.
         ...(spec.runAsUser !== undefined ? ["--user", String(spec.runAsUser)] : []),
+        "--cap-drop", "ALL",
+        ...SERVICE_CAP_ADD.flatMap((cap) => ["--cap-add", cap]),
         "--memory", "1g", "--memory-swap", "1g",
+        ...SERVICE_HARDENING_ARGS,
         spec.image,
         ...(spec.command ?? []),
       ],
@@ -83,6 +112,10 @@ export function buildServiceRunArgs(
         "run", "-d", "--name", `lastlight-fwd-${opts.taskId}-${service.name}-${mapping.listen}`,
         ...join,
         ...serviceLabelArgs(opts.taskId),
+        // socat on an unprivileged port needs no capability at all.
+        "--cap-drop", "ALL",
+        "--memory", "64m", "--memory-swap", "64m",
+        ...SERVICE_HARDENING_ARGS,
         opts.forwarderImage,
         `TCP-LISTEN:${mapping.listen},fork,reuseaddr`,
         `TCP:127.0.0.1:${mapping.target}`,

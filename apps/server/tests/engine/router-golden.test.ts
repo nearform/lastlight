@@ -326,7 +326,9 @@ const CASES: Case[] = [
   { name: "pr.checks_passed with merge disabled → ignored, no workflow reacts", envelope: env({ type: "pr.checks_passed", prNumber: 10, headSha: "s2" }), without: ["dependabot-pr-merge"] },
 
   // ── comment.created: reply gate + reporter re-triage ─────────────────────
-  { name: "comment: a pending reply gate takes any comment → explore-reply", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "rando" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate takes the issue author's comment → explore-reply", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "reporter" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate takes a maintainer's comment → explore-reply", envelope: issueComment("my answer is 42", { sender: "maint" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate ignores a stranger's comment, which routes as usual", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "rando" }), deps: { replyGates: [`${REPO}#7`] } },
   { name: "comment: needs-info answered by the author → re-triage", envelope: issueComment("here are the logs", { sender: "reporter", authorAssociation: "NONE", labels: ["needs-info"] }) },
   { name: "comment: needs-info answered by a maintainer → re-triage", envelope: issueComment("repro steps: ...", { sender: "maint", labels: ["needs-info"] }) },
   { name: "comment: the author adds information → re-triage", envelope: issueComment("it also fails on linux", { sender: "reporter", authorAssociation: "NONE" }), addsInfo: true },
@@ -401,7 +403,8 @@ const CASES: Case[] = [
   { name: "issue intent security → issue-comment", envelope: issueComment("@last-light scan it"), comment: { intent: "security" } },
   { name: "issue intent dependabot-ci-fix → dependabot-ci-fix (latent: issue surface)", envelope: issueComment("@last-light fix ci"), comment: { intent: "dependabot-ci-fix" } },
   { name: "issue novel intent → the overlay workflow", envelope: issueComment("@last-light deploy"), comment: { intent: "deploy" }, withDeploy: true },
-  { name: "issue comment on a security-scan summary → security-feedback (any intent)", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"] }), comment: { intent: "build" } },
+  { name: "issue comment on a security-scan summary → security-feedback (any intent)", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"], issueAuthor: "last-light[bot]" }), comment: { intent: "build" } },
+  { name: "issue comment on a security-scan issue the bot did not open → normal routing", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"] }), comment: { intent: "build" } },
   { name: "issue comment on a security sub-issue → normal routing", envelope: issueComment("@last-light build this fix", { labels: ["security", "high"] }), comment: { intent: "build" } },
   { name: "issue comment, screener flagged → flag prefix", envelope: issueComment("@last-light build"), comment: { intent: "build" }, screen: { flagged: true } },
 

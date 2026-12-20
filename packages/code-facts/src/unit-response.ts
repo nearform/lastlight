@@ -114,11 +114,32 @@ export type UnitResponseFile = z.infer<typeof UnitResponseFileSchema>;
 // and pinned by `tests/unit-reply.test.ts`, whose case table the handler's
 // test copies verbatim. Change one side and the tables diverge.
 
+/**
+ * Most characters of a model reply the reply rule reads; the rest is ignored.
+ * A unit reply is a few KB of JSON. Mirrored by the other copy of this rule.
+ */
+export const MAX_UNIT_REPLY_CHARS = 256 * 1024;
+/**
+ * The brace scans over one text share one budget of this many characters per
+ * character of the text. Each unclosed or non-JSON `{` re-scans from the next
+ * brace, so without it a run of `{` costs the square of its length; an ordinary
+ * reply scans each character about once. Mirrored by the other copy.
+ */
+export const UNIT_REPLY_SCAN_FACTOR = 8;
+let unitReplyScannedForTests = 0;
+/** Test seam: characters the reply rule's brace scans have read since the last reset. */
+export function replyScanWorkForTests(reset = false): number {
+  const n = unitReplyScannedForTests;
+  if (reset) unitReplyScannedForTests = 0;
+  return n;
+}
+
 /** Where the object opening at `start` closes (the index after it), or -1. String-aware; braces only. */
-function closingBrace(text: string, start: number): number {
+function closingBrace(text: string, start: number, budget: { left: number }): number {
   let depth = 0;
   let inString = false;
-  for (let i = start; i < text.length; i += 1) {
+  const stop = Math.min(text.length, start + budget.left);
+  for (let i = start; i < stop; i += 1) {
     const ch = text[i];
     if (inString) {
       if (ch === "\\") i += 1;
@@ -127,9 +148,13 @@ function closingBrace(text: string, start: number): number {
     else if (ch === "{") depth += 1;
     else if (ch === "}") {
       depth -= 1;
-      if (depth === 0) return i + 1;
+      if (depth === 0) {
+        budget.left -= i + 1 - start;
+        return i + 1;
+      }
     }
   }
+  budget.left -= stop - start;
   return -1;
 }
 
@@ -164,10 +189,12 @@ export function parseReplyJson(text: string): unknown {
 function balancedObjects(text: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   let pos = 0;
+  const total = UNIT_REPLY_SCAN_FACTOR * text.length;
+  const budget = { left: total };
   while (pos < text.length) {
     const start = text.indexOf("{", pos);
     if (start === -1) break;
-    const end = closingBrace(text, start);
+    const end = closingBrace(text, start, budget);
     if (end !== -1) {
       try {
         const value = parseReplyJson(text.slice(start, end));
@@ -182,6 +209,7 @@ function balancedObjects(text: string): Record<string, unknown>[] {
     }
     pos = start + 1;
   }
+  unitReplyScannedForTests += total - budget.left;
   return out;
 }
 
@@ -201,6 +229,7 @@ export function locateUnitObject(
   raw: string,
   unitId: string,
 ): { value: Record<string, unknown> | null; via: UnitObjectVia | null; seenUnitIds: unknown[] } {
+  if (raw.length > MAX_UNIT_REPLY_CHARS) raw = raw.slice(0, MAX_UNIT_REPLY_CHARS);
   const top = [raw, ...fenceBodies(raw)].flatMap(balancedObjects);
   const seenUnitIds = top.map((o) => o.unitId);
   const direct = top.find((o) => o.unitId === unitId);

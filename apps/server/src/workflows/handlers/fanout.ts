@@ -4,8 +4,7 @@
  * ceiling, the provider-error retry test, a branch's attached context file, and
  * the gate re-run section.
  */
-import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isSafeRelPath, readAgentText } from "../../sandbox/agent-fs.js";
 import { isTerminated } from "lastlight-workflow-engine";
 import type { SandboxBackend } from "../../config/config.js";
 import { logger } from "../../logging/logger.js";
@@ -115,15 +114,19 @@ function branchContextPointer(relPath: string): string {
  * founding invariant, and a branch that silently falls back to free-styling off
  * the diff is precisely that invariant broken.
  */
+/** Most bytes of a branch's `context_file` the harness reads into a prompt. */
+const CONTEXT_FILE_MAX_BYTES = 1024 * 1024;
+
 function branchContextSection(
   hostAgentCwd: string,
   relPath: string,
 ): { text: string; ok: boolean; reason?: string } {
   // Workspace-relative only. An absolute path or a `..` escape would resolve
   // against something the workflow author did not name, which is the failure
-  // this key exists to remove rather than relocate.
-  const unsafe = isAbsolute(relPath) || relPath.split(/[\\/]/).includes("..");
-  const abs = unsafe ? "" : join(hostAgentCwd, relPath);
+  // this key exists to remove rather than relocate. The read itself goes
+  // through agent-fs: the workspace is the agent's, so a symlink anywhere on
+  // the path, a FIFO or an oversize file is refused, never followed or opened.
+  const unsafe = !isSafeRelPath(relPath);
 
   let body: string | undefined;
   let reason: string | undefined;
@@ -131,7 +134,8 @@ function branchContextSection(
     reason = `\`${relPath}\` is not a workspace-relative path`;
   } else {
     try {
-      body = readFileSync(abs, "utf8");
+      body = readAgentText(hostAgentCwd, relPath, { maxBytes: CONTEXT_FILE_MAX_BYTES });
+      if (body === undefined) reason = "no such file";
     } catch (err: unknown) {
       reason = err instanceof Error ? err.message : String(err);
     }

@@ -51,7 +51,8 @@ for (const twin of twins("repo-layer-answer", answer)) {
           text: ANSWER,
           usage: { input: 800, output: 20 },
           expect: (ctx) => {
-            if (!ctx.prompt.includes(`REPO-PROMPT: answer ${ISSUE.title} in one line.`)) {
+            // The repo's prompt, with the issue title wrapped as untrusted text.
+            if (!ctx.prompt.includes(`REPO-PROMPT: answer <<<USER_CONTENT_UNTRUSTED source="var:issueTitle">>>\n${ISSUE.title}\n<<<END_USER_CONTENT_UNTRUSTED>>> in one line.`)) {
               throw new Error(`the repo's prompt override did not reach the turn: ${ctx.prompt.slice(0, 200)}`);
             }
             const all = JSON.stringify(ctx.messages);

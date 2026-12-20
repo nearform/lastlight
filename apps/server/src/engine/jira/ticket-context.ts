@@ -16,6 +16,8 @@ export interface TicketComment {
   /** The thread's first comment, when this is a reply. */
   parentId?: string;
   author: string;
+  /** The author's Jira account id: what the rendered context names them by. */
+  accountId?: string;
   fromBot: boolean;
   body: string;
 }
@@ -35,6 +37,7 @@ export function toTicketComments(
       id: c.id,
       ...(c.parentId ? { parentId: c.parentId } : {}),
       author: c.authorName || c.authorAccountId || "unknown",
+      ...(c.authorAccountId ? { accountId: c.authorAccountId } : {}),
       fromBot: c.authorAccountId === opts.botAccountId,
       body: adfToMarkdown(c.body),
     }));
@@ -44,6 +47,12 @@ export function toTicketComments(
  * The ticket as text: header, description, then the comments with each reply
  * under the comment that started its thread. A reply whose thread started
  * before the window says so, rather than reading as a fresh remark.
+ *
+ * Only the harness writes a line that starts at the margin. Each author is
+ * named from the account id (`You (Last Light)` only when the id is the bot's,
+ * checked in {@link toTicketComments}), never from a display name, and every
+ * line of the description and of each comment body is quoted (`> `), so no
+ * comment can render as the bot's own turn or as another thread's header.
  */
 export function formatTicketContext(t: {
   key: string;
@@ -53,7 +62,7 @@ export function formatTicketContext(t: {
   description: string;
   comments: TicketComment[];
 }): string {
-  const who = (c: TicketComment) => (c.fromBot ? "You (Last Light)" : c.author);
+  const who = (c: TicketComment) => (c.fromBot ? "You (Last Light)" : `Jira user ${accountLabel(c.accountId)}`);
   const inWindow = new Set(t.comments.map((c) => c.id));
   const replies = new Map<string, TicketComment[]>();
   for (const c of t.comments) {
@@ -65,18 +74,33 @@ export function formatTicketContext(t: {
   for (const c of t.comments) {
     if (c.parentId && inWindow.has(c.parentId)) continue; // rendered under its thread
     const header = c.parentId ? `${who(c)} (replying in an earlier thread):` : `${who(c)}:`;
-    const thread = [`${header}\n${c.body.trim()}`];
+    const thread = [`${header}\n${quote(c.body)}`];
     for (const r of replies.get(c.id) ?? []) {
-      thread.push(indent(`Reply from ${who(r)}:\n${r.body.trim()}`));
+      thread.push(indent(`Reply from ${who(r)}:\n${quote(r.body)}`));
     }
     blocks.push(thread.join("\n\n"));
   }
   const description = t.description.trim();
+  const title = t.title.replace(/[\r\n]+/g, " ").trim();
   return (
-    `Jira ticket ${t.key}${t.title ? `: ${t.title}` : ""}\n${t.url}\nRepo: ${t.repo}` +
-    (description ? `\n\n${description}` : "") +
+    `Jira ticket ${t.key}${title ? `: ${title}` : ""}\n${t.url}\nRepo: ${t.repo}` +
+    (description ? `\n\n${quote(description)}` : "") +
     (blocks.length ? `\n\nEarlier comments, oldest first:\n\n${blocks.join("\n\n")}` : "")
   );
+}
+
+/** A Jira account id as printed: its own characters only, else `(unknown account)`. */
+function accountLabel(accountId: string | undefined): string {
+  return accountId && /^[A-Za-z0-9:_-]{1,128}$/.test(accountId) ? accountId : "(unknown account)";
+}
+
+/** Every line of untrusted text behind `> `, so none starts at the margin. */
+function quote(text: string): string {
+  return text
+    .trim()
+    .split(/\r?\n|\r|\u2028|\u2029/)
+    .map((line) => `> ${line}`)
+    .join("\n");
 }
 
 function indent(text: string): string {

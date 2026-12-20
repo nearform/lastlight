@@ -5,4 +5,7 @@ zone_name          = "example.com"
 subdomain          = "lastlight"
 overlay_repo_owner = "my-org"
 overlay_repo_name  = "lastlight-instance"
+# gh api repos/<owner>/<repo> --jq '.owner.id, .id'
+overlay_repo_owner_id = "123456"
+overlay_repo_id       = "7890123"
 # alarm_topic_arn  = "arn:aws:sns:eu-west-1:123456789012:alerts"

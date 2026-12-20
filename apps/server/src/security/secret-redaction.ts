@@ -134,6 +134,32 @@ export function redactSecretsDeep<T>(value: T): T {
   return JSON.parse(redactSecrets(json)) as T;
 }
 
+/**
+ * A thrown value with every registered secret masked, for a writer that
+ * persists errors (the durable engine stores a failed step's `name`, `message`
+ * and `stack`, and a thrown string whole). An `Error` is masked IN PLACE so its
+ * class, and anything that tests it (`instanceof`, cancellation checks), is
+ * kept; a string or other value is returned masked.
+ */
+export function redactThrown(thrown: unknown): unknown {
+  if (thrown instanceof Error) {
+    try {
+      const message = redactSecrets(thrown.message);
+      if (message !== thrown.message) thrown.message = message;
+      if (typeof thrown.stack === "string") {
+        const stack = redactSecrets(thrown.stack);
+        if (stack !== thrown.stack) thrown.stack = stack;
+      }
+    } catch {
+      // A frozen or exotic error can't be masked in place: replace it.
+      return new Error(redactSecrets(String(thrown.message)));
+    }
+    return thrown;
+  }
+  if (typeof thrown === "string") return redactSecrets(thrown);
+  return redactSecretsDeep(thrown);
+}
+
 /** Test seam: replace the clock. Pass nothing to restore `Date.now`. */
 export function setClockForTest(clock?: () => number): void {
   now = clock ?? (() => Date.now());

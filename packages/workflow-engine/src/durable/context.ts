@@ -20,7 +20,7 @@
 import type { AgentPort, AgentRunOpts, AssetLoader, LoggerPort, StepStatus, VerdictArtifactReader } from "../ports/ports.js";
 import { noopLogger } from "../ports/ports.js";
 import type { CommandSpec, ExecutionResult, ExecutorConfig, GitAccessProfile, ShellFileSpec } from "../core/types.js";
-import { renderTemplate, type TemplateContext } from "../core/templates.js";
+import { renderShellCommand, renderTemplate, type TemplateContext, type TemplateValueRenderer } from "../core/templates.js";
 import { isSoftOutcome } from "../core/outcome.js";
 import { parseReviewerVerdict } from "../core/verdict.js";
 import type { WorkflowAssets, WorkflowInput } from "./define.js";
@@ -280,6 +280,15 @@ export interface WorkflowServices {
    * Layered over the run vars, under the step's own `vars`.
    */
   promptContext?: (model: string | undefined) => Record<string, Json>;
+  /**
+   * How a var's value goes into an agent step's prompt: every `{{key}}` of a
+   * prompt template and every `key: value` line of a skill-only step's
+   * context. Core's wraps each value that is not on its trusted list in
+   * untrusted-content markers (`renderPromptValue`). Absent: values go in as
+   * they are. Never applied to commands, gate or notify messages, or
+   * `ctx.render`, which are not agent prompts.
+   */
+  promptValue?: TemplateValueRenderer;
   approvals?: {
     /** Persist an approval row and post the "review & decide" message; returns its id. */
     request(req: ApprovalRequest): Promise<{ approvalId: string }>;
@@ -711,14 +720,22 @@ function toRecord(r: ExecutionResult): AgentRecord {
   return out;
 }
 
-function skillPrompt(skills: readonly string[], vars: Record<string, Json>, keys: readonly string[] | undefined): string {
+function skillPrompt(
+  skills: readonly string[],
+  vars: Record<string, Json>,
+  keys: readonly string[] | undefined,
+  value?: TemplateValueRenderer,
+): string {
   if (!skills.length) throw new Error("agent step needs a prompt or at least one skill");
   if (!keys) throw new Error("a skill-only agent step must name its context keys (`context: [...]`)");
   const [primary, ...rest] = skills;
   const context = keys
     .map((k) => [k, vars[k]] as const)
     .filter(([, v]) => v !== undefined && v !== null && v !== "")
-    .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`)
+    .map(([k, v]) => {
+      const text = typeof v === "object" ? JSON.stringify(v) : String(v);
+      return `${k}: ${value ? value(k, v, text) : text}`;
+    })
     .join("\n");
   return [
     `Use the **${primary}** skill to handle this request.`,
@@ -866,11 +883,12 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
         if (opts.model) config.model = opts.model;
         const promptVars = { ...services.promptContext?.(config.model), ...opts.vars };
         const base = opts.prompt
-          ? render(
+          ? renderTemplate(
               services.prompts ? await services.prompts.load(runId, opts.prompt) : services.assets.loadPromptTemplate(opts.prompt),
-              promptVars,
+              { ...input.vars, ...promptVars } as unknown as TemplateContext,
+              { value: services.promptValue },
             )
-          : skillPrompt(opts.skills ?? [], { ...input.vars, ...promptVars }, opts.context);
+          : skillPrompt(opts.skills ?? [], { ...input.vars, ...promptVars }, opts.context, services.promptValue);
         const appendix = opts.appendPrompt ? await opts.appendPrompt({ ...env, hostAgentCwd }) : "";
         const prompt = appendix ? `${base.trimEnd()}\n\n${appendix}` : base;
         if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
@@ -1008,7 +1026,9 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
           if (opts.deferPhaseRecord) config.telemetry = { ...config.telemetry, deferPhaseRecord: true };
           if (opts.condition) config.telemetry = { ...config.telemetry, conditionCheck: true };
           const spec: CommandSpec =
-            typeof command === "string" ? { kind: "bash", command: render(command, opts.vars) } : await scriptSpec(name, command);
+            typeof command === "string"
+              ? { kind: "bash", command: renderShellCommand(command, { ...input.vars, ...opts.vars } as unknown as TemplateContext) }
+              : await scriptSpec(name, command);
           const result = await exec.runCommand(spec, config, {
             taskId,
             timeoutSeconds: opts.timeoutSeconds,

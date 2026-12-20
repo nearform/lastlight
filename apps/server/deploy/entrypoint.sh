@@ -132,8 +132,22 @@ esac
 # permissions that isn't already world-accessible (only /tmp-style dirs and
 # dpkg/apt lock files), and the socket itself is already root-equivalent, so
 # this grants nothing beyond the Docker access the harness needs.
+#
+# Only the docker backend uses the socket. When LASTLIGHT_SANDBOX names an
+# in-process backend (gondolin, none), agent tooling and command phases run in
+# THIS container, so socket access would hand them the host's Docker daemon:
+# skip it. (A backend chosen in config.yaml instead is not visible here; the
+# harness warns at boot when the socket is mounted but unused. Remove the mount
+# with a compose override in that case.)
 DOCKER_SOCK=/var/run/docker.sock
-if [ -S "$DOCKER_SOCK" ]; then
+case "${LASTLIGHT_SANDBOX:-docker}" in
+  docker) socket_wanted=1 ;;
+  *) socket_wanted=0 ;;
+esac
+if [ -S "$DOCKER_SOCK" ] && [ "$socket_wanted" = "0" ]; then
+  echo "WARNING: $DOCKER_SOCK is mounted but LASTLIGHT_SANDBOX=$LASTLIGHT_SANDBOX does not use it; not granting lastlight access. Remove the mount." >&2
+fi
+if [ -S "$DOCKER_SOCK" ] && [ "$socket_wanted" = "1" ]; then
   sock_gid="$(stat -c %g "$DOCKER_SOCK")"
   sock_group="$(getent group "$sock_gid" | cut -d: -f1 || true)"
   if [ -z "$sock_group" ]; then

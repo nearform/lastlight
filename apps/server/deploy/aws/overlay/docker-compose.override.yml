@@ -11,7 +11,5 @@ services:
   caddy:
     profiles: ["disabled"]
 
-  # Optional: run the model-gateway sidecar, so sandboxGateway providers keep their keys out of
-  # the sandboxes. Uncomment to enable it.
-  # model-gateway:
-  #   profiles: !reset []
+  # The model-gateway sidecar runs by default (it keeps provider keys out of the sandboxes);
+  # no override is needed for it.

@@ -1,8 +1,13 @@
 # Native deploy (systemd + gondolin)
 
-Production deploy for `lastlight` as a systemd service on a KVM-capable
-Linux host. Replaces the Docker compose deploy; the Dockerfiles in the
-repo root are kept only for local prod-like smoke testing.
+`lastlight` as a systemd service on a KVM-capable Linux host, with the
+gondolin sandbox backend.
+
+> **Local development and trusted repositories only.** gondolin runs file
+> search, the GitHub tools, host git and command phases on the host, so it is
+> not a security boundary for untrusted repositories, and the harness logs a
+> warning at boot when `NODE_ENV=production`. The production deploy is the
+> Docker compose stack with the docker sandbox backend (the packaged default).
 
 ## Why native
 
@@ -32,8 +37,9 @@ sudo bash deploy/native/install.sh
 # 4. install.sh scaffolds /etc/lastlight/lastlight.env from the example
 #    and refuses to (re)start the service while any CHANGE_ME placeholder
 #    remains. Edit it. WEBHOOK_SECRET is required (the same value as the
-#    App's webhook settings). The template ships ADMIN_PASSWORD=CHANGE_ME:
-#    set a real password, or — if you log in with Slack / GitHub OAuth only —
+#    App's webhook settings). The template ships ADMIN_PASSWORD=CHANGE_ME,
+#    which the service refuses to start with: set a real password (at least
+#    16 characters), or — if you log in with Slack / GitHub OAuth only —
 #    delete that line. ADMIN_SECRET can stay unset; the service generates
 #    one into /var/lib/lastlight/admin-secret.
 sudo $EDITOR /etc/lastlight/lastlight.env

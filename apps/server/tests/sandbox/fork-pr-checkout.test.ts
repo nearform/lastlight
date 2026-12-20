@@ -4,7 +4,12 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { __prePopulateWorkspaceForTest as prePopulateWorkspace } from "#src/sandbox/index.js";
+import { __prePopulateWorkspaceForTest as prePopulateWorkspaceRaw } from "#src/sandbox/index.js";
+
+/** The workspace's harness-only state dir sits beside it, never inside it. */
+const harnessOf = (workDir: string): string => `${workDir}.harness`;
+const prePopulateWorkspace = (workDir: string, pre: Parameters<typeof prePopulateWorkspaceRaw>[1]): void =>
+  prePopulateWorkspaceRaw(workDir, pre, harnessOf(workDir));
 
 /**
  * A fork PR's head branch is not on origin — only `refs/pull/<N>/head` is.

@@ -35,6 +35,7 @@
  * server ever reads the layer from.
  */
 import fs from "node:fs";
+import { sanitizeDeep } from "./terminal-safe.js";
 import path from "node:path";
 import chalk from "chalk";
 import {
@@ -58,6 +59,7 @@ import {
   builtinAgentContext,
   copyDir,
   copyFile,
+  type CopyConfine,
   hasBuiltins,
   builtInCoreRoot,
   isDir,
@@ -133,6 +135,13 @@ function resolveBuiltInRoot(opts: RepoOpts): string {
 // ── repo fork ──────────────────────────────────────────────────────────────
 
 /**
+ * Every repo-fork write is confined to the repository: `.lastlight/` is
+ * committed content, so no component of a destination (from `.lastlight`
+ * itself down) may be a symlink.
+ */
+const inRepo = (layerDir: string): CopyConfine => ({ root: path.dirname(layerDir) });
+
+/**
  * Copy the prompts + skills one workflow references into `.lastlight/`.
  *
  * NOT the workflow's code: a repo may retune what an agent is told, never which
@@ -145,7 +154,7 @@ function forkWorkflowAssets(coreRoot: string, layerDir: string, name: string, fo
   for (const rel of prompts) {
     const src = path.join(coreRoot, "workflows", rel);
     if (!fs.existsSync(src)) continue; // overlay-only prompt, nothing to fork
-    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force));
+    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force, inRepo(layerDir)));
   }
   for (const skill of skills) {
     let src: string;
@@ -154,7 +163,7 @@ function forkWorkflowAssets(coreRoot: string, layerDir: string, name: string, fo
     } catch {
       continue; // overlay-only or missing skill
     }
-    results.push(copyDir(src, path.join(layerDir, "skills", skill), `skills/${skill}/`, force));
+    results.push(copyDir(src, path.join(layerDir, "skills", skill), `skills/${skill}/`, force, inRepo(layerDir)));
   }
   return results;
 }
@@ -165,7 +174,7 @@ function forkClassifierPrompts(coreRoot: string, layerDir: string, force: boolea
   for (const rel of CLASSIFIER_PROMPTS) {
     const src = path.join(coreRoot, "workflows", rel);
     if (!fs.existsSync(src)) continue;
-    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force));
+    results.push(copyFile(src, path.join(layerDir, "workflows", rel), `workflows/${rel}`, force, inRepo(layerDir)));
   }
   return results;
 }
@@ -178,6 +187,7 @@ function forkAgentContext(coreRoot: string, layerDir: string, files: string[], f
       path.join(layerDir, "agent-context", file),
       `agent-context/${file}`,
       force,
+      inRepo(layerDir),
     ),
   );
 }
@@ -431,7 +441,8 @@ function repoConfigValidate(opts: RepoOpts): number {
     throw new Error(`No ${LAYER_DIR}/ directory in ${repoRoot}. Create one with: lastlight repo fork <workflow>`);
   }
 
-  const report = validateLayer(layerDir);
+  // File names and YAML keys are the repository's: clean them before they print.
+  const report = sanitizeDeep(validateLayer(layerDir));
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
     return report.warnings.length > 0 ? 1 : 0;
@@ -560,10 +571,12 @@ async function repoConfigShow(ref: string | undefined, opts: RepoOpts): Promise<
   if (!opts.apiGet) throw new Error("repo config show needs an admin-API client (run it via the lastlight CLI).");
   const [owner, name] = ref.split("/");
 
-  const data = (await opts.apiGet(
-    `/admin/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/config` +
-      (opts.refresh ? "?refresh=1" : ""),
-  )) as RepoConfigShowResponse;
+  const data = sanitizeDeep(
+    await opts.apiGet(
+      `/admin/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/config` +
+        (opts.refresh ? "?refresh=1" : ""),
+    ),
+  ) as RepoConfigShowResponse;
 
   if (opts.json) {
     console.log(JSON.stringify(data, null, 2));

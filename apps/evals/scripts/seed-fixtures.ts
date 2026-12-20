@@ -7,7 +7,7 @@
  * — the same clone + head checkout + offline origin `run-instance` does):
  *
  *   <out>/<instance_id>/sandboxes/<task>/<repo>/        the PR head, `.git` included
- *   <out>/<instance_id>/sandboxes/<task>/AGENTS.md      the composed workspace AGENTS.md (copied)
+ *   <out>/<instance_id>/sandboxes/<task>/AGENTS.md      only with --agents-md (legacy; see below)
  *   <out>/<instance_id>/origins/<task>.git              the offline origin (base + head branches)
  *   <checkout>/.lastlight/pr-review/facts.json          a STUB: baseSha / headSha only
  *   <checkout>/.lastlight/pr-review/obligations.json    a STUB: contract / minting / maxObligations
@@ -19,9 +19,11 @@
  * transcript to recover it from (`seedArgsOf`).
  *
  * `<task>` is `run-instance`'s own task id: `<repo name>-<pr>-pr-review-<slug(id)>`.
- * The AGENTS.md is copied, not composed: core composes it from agent-context
- * with nothing repo-specific in it (all 16 v7 skillspro fixtures carry the same
- * bytes), so a real run's copy IS the faithful one. Pass it with --agents-md.
+ * No persona file by default: core no longer writes one into the workspace, and
+ * the replays compose it from core's agent-context and pass it as text
+ * (`replayAgentContext`, `src/phase-replay-node.ts`), as a real run does.
+ * `--agents-md <file>` still copies one in, for a replay pinned to the bytes an
+ * older fixture captured; a replay that finds the file loads it and passes none.
  *
  * Network: the mirror cache must already hold every base/head commit — this
  * script checks first and REFUSES a miss (a fresh upstream fetch desyncs a
@@ -41,7 +43,6 @@
  *     --instances ~/work/nearform-evals/evals/datasets/pr-review-martian/instances.json \
  *     --out ~/lastlight-micro-fixtures/martian-seed \
  *     --cache ~/work/lastlight-evals/.eval-cache \
- *     --agents-md <a v7 fixture>/sandboxes/<task>/AGENTS.md \
  *     --only cal-com-8330,grafana-79265        # short ids or full prreview__ ids; omit for all
  *
  * Seed flags default to the v7 skillspro arms': --contract minimal

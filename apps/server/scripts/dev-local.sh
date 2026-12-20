@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Run the lastlight harness on your local machine without polluting your
-# host environment. Defaults to running agent workloads via gondolin (the
-# native QEMU sandbox in agentic-pi), so no Docker image is required.
+# host environment. The sandbox backend is the configured one: docker unless
+# your overlay or .env says otherwise, which needs Docker running and the
+# sandbox image built (`pnpm sandbox:build` from the repo root). Without them
+# the harness refuses to boot and says so.
 #
-# Override LASTLIGHT_SANDBOX before invocation to choose a different
-# backend:
-#   LASTLIGHT_SANDBOX=none   npm run dev:local   # no isolation (fast iteration)
-#   LASTLIGHT_SANDBOX=docker npm run dev:local   # legacy container path
+# Set LASTLIGHT_SANDBOX (here or in .env) to develop without Docker:
+#   LASTLIGHT_SANDBOX=gondolin pnpm dev   # QEMU micro-VM (local dev only)
+#   LASTLIGHT_SANDBOX=none     pnpm dev   # no isolation (fast iteration)
+# Both run agent tooling on this machine: local development and evals only.
 #
 set -euo pipefail
 
@@ -17,9 +19,8 @@ cd "$PROJECT_ROOT"
 
 # ── What the CALLER asked for, captured before anything defaults it ───────
 # Read here, applied after .env is sourced — see the .env block below for why.
-# It has to be this early: the gondolin default is applied a few lines down,
-# and capturing after that would make "unset" indistinguishable from "the
-# default", which would stop .env from ever choosing a backend.
+# It has to be this early so "unset" stays distinguishable from a value the
+# script fills in, and .env can still choose a backend.
 _CALLER_SANDBOX="${LASTLIGHT_SANDBOX:-}"
 _CALLER_DEV_DB="${LASTLIGHT_DEV_DB:-}"
 _CALLER_DATABASE_URL="${DATABASE_URL:-}"
@@ -30,23 +31,6 @@ _CALLER_DATABASE_URL="${DATABASE_URL:-}"
 # dashboard reads from (was opencode-home/ pre-refactor).
 STATE_DIR_LOCAL="$PROJECT_ROOT/data"
 mkdir -p "$STATE_DIR_LOCAL/agent-sessions/projects"
-
-# ── Sanity-check the default sandbox backend (gondolin) ──────────────────
-LASTLIGHT_SANDBOX="${LASTLIGHT_SANDBOX:-gondolin}"
-if [ "$LASTLIGHT_SANDBOX" = "gondolin" ]; then
-  if ! command -v qemu-system-x86_64 >/dev/null 2>&1 && ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
-    echo "WARNING: LASTLIGHT_SANDBOX=gondolin but no qemu-system-* binary on PATH." >&2
-    echo "         Install QEMU (brew install qemu / apt install qemu-system) or" >&2
-    echo "         set LASTLIGHT_SANDBOX=none for an unsandboxed run." >&2
-  fi
-fi
-if [ "$LASTLIGHT_SANDBOX" = "docker" ]; then
-  if ! docker images -q lastlight-sandbox:latest | grep -q .; then
-    echo "ERROR: LASTLIGHT_SANDBOX=docker but lastlight-sandbox:latest is not built." >&2
-    echo "       Build it from the repo root with: pnpm sandbox:build" >&2
-    exit 1
-  fi
-fi
 
 # ── Source .env (for GITHUB_APP_* etc.) ───────────────────────────────────
 #
@@ -66,6 +50,26 @@ fi
 [ -n "$_CALLER_SANDBOX" ] && export LASTLIGHT_SANDBOX="$_CALLER_SANDBOX"
 [ -n "$_CALLER_DEV_DB" ] && export LASTLIGHT_DEV_DB="$_CALLER_DEV_DB"
 [ -n "$_CALLER_DATABASE_URL" ] && export DATABASE_URL="$_CALLER_DATABASE_URL"
+
+# ── Sanity-check the chosen sandbox backend ──────────────────────────────
+# Unset means the config file decides (docker in the packaged default); the
+# harness itself refuses to boot when docker is chosen but not usable.
+LASTLIGHT_SANDBOX="${LASTLIGHT_SANDBOX:-}"
+if [ "$LASTLIGHT_SANDBOX" = "gondolin" ]; then
+  if ! command -v qemu-system-x86_64 >/dev/null 2>&1 && ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+    echo "WARNING: LASTLIGHT_SANDBOX=gondolin but no qemu-system-* binary on PATH." >&2
+    echo "         Install QEMU (brew install qemu / apt install qemu-system) or" >&2
+    echo "         set LASTLIGHT_SANDBOX=none for an unsandboxed run." >&2
+  fi
+fi
+if [ "$LASTLIGHT_SANDBOX" = "docker" ]; then
+  if ! docker images -q lastlight-sandbox:latest 2>/dev/null | grep -q .; then
+    echo "ERROR: LASTLIGHT_SANDBOX=docker but lastlight-sandbox:latest is not built." >&2
+    echo "       Build it from the repo root with: pnpm sandbox:build" >&2
+    echo "       or develop without Docker: LASTLIGHT_SANDBOX=gondolin pnpm dev" >&2
+    exit 1
+  fi
+fi
 
 # ── State database ────────────────────────────────────────────────────────
 # SQLite ($STATE_DIR/lastlight.db) by default — nothing to run.
@@ -101,7 +105,7 @@ fi
 # ── Environment overrides ─────────────────────────────────────────────────
 export STATE_DIR="$STATE_DIR_LOCAL"
 export LASTLIGHT_SESSIONS_DIR="$STATE_DIR_LOCAL/agent-sessions"
-export LASTLIGHT_SANDBOX
+if [ -n "$LASTLIGHT_SANDBOX" ]; then export LASTLIGHT_SANDBOX; else unset LASTLIGHT_SANDBOX; fi
 # Mirrors STATE_DIR for the docker-mode bind mount.
 export SANDBOX_DATA_VOLUME="$STATE_DIR_LOCAL/sandbox-data"
 
@@ -119,7 +123,7 @@ fi
 
 echo "[dev-local] STATE_DIR=$STATE_DIR"
 echo "[dev-local] LASTLIGHT_SESSIONS_DIR=$LASTLIGHT_SESSIONS_DIR"
-echo "[dev-local] LASTLIGHT_SANDBOX=$LASTLIGHT_SANDBOX"
+echo "[dev-local] LASTLIGHT_SANDBOX=${LASTLIGHT_SANDBOX:-(unset: the configured backend, docker by default)}"
 # Never echo DATABASE_URL raw — it carries a password. The harness logs the
 # redacted form itself at boot.
 if [ -n "${DATABASE_URL:-}" ]; then

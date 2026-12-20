@@ -1,21 +1,26 @@
 name: Publish release
 
 # The release pipeline: on a GitHub Release, run CI checks, THEN build+push the
-# Docker images to GHCR, THEN publish the npm packages — in that order, as three
-# chained jobs (`images` needs `checks`, `npm` needs `images`).
+# Docker images to GHCR, THEN publish the npm packages — in that order, as
+# chained jobs (`images` needs `checks`, `npm-pack` needs `images`, `npm` needs
+# `npm-pack`).
 #
 # npm publishing is AUTOMATED here again (reversing migration decision 15): the
 # `npm` job publishes SIX of the workspace's public packages (workflow-engine →
 # shared → code-facts → core → cli → evals) via npm OIDC TRUSTED PUBLISHING — no NPM_TOKEN
-# secret, provenance attestations on. It needs `id-token: write` (set on the job)
-# and a trusted-publisher entry configured on npmjs.com for EACH package (repo
-# nearform/lastlight, workflow publish.yml). `agentic-pi` is DELIBERATELY NOT
+# secret, provenance attestations on. The build and `pnpm pack` happen in
+# `npm-pack`, which holds no publish credential and installs with
+# `--ignore-scripts`; `npm` only downloads the tarballs and runs `npm publish`,
+# so no dependency code ever runs beside the OIDC token. `npm` needs
+# `id-token: write` (set on that job alone) and a trusted-publisher entry
+# configured on npmjs.com for EACH package (repo
+# nearform/lastlight, workflow publish.yml, environment npm-release). `agentic-pi` is DELIBERATELY NOT
 # published here — it has its own independent npm stream (`agentic-pi-npm.yml`,
 # fired by an `agentic-pi-v*` tag), and its trusted-publisher entry is scoped to
 # that workflow, so publishing it from here would 403/404. The sandbox vendors
 # agentic-pi from the workspace regardless, so its npm publish is decoupled from
 # this release. Images-before-npm is enforced by
-# job-chaining (`npm` needs `images`): the CLI only reaches npm once the
+# job-chaining (`npm` needs `npm-pack`, which needs `images`): the CLI only reaches npm once the
 # `:vX.Y.Z` images it tells hosts to pull already exist in GHCR — otherwise a
 # `npm i -g lastlight@X.Y.Z && server update` in the gap would fail the pull.
 #
@@ -62,7 +67,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Ref to build + image tag (e.g. v0.11.0 or a full 40-char SHA). Omit to build the dispatched branch, tagged <branch>-<short-sha>."
+        description: "Release tag (e.g. v0.11.0, checked out as refs/tags/v0.11.0) or a full 40-char SHA to build + use as the image tag. Omit to build the dispatched commit, tagged <branch>-<short-sha>."
         required: false
         type: string
 
@@ -75,17 +80,72 @@ permissions:
   packages: write # push images to GHCR
 
 jobs:
+  # Resolve WHAT every later job checks out, once. actions/checkout given a short
+  # name (`v1.2.3`) prefers a BRANCH of that name over the tag, so a release tag
+  # is always checked out as `refs/tags/<tag>`, held to the release-tag shape
+  # first; a dispatch takes a tag of that shape or a full commit SHA, and with no
+  # input builds the dispatched commit (`github.sha`), never a branch name. The
+  # values reach the shell through env, never through `${{ }}` in the script, and
+  # are matched with bash's `[[ =~ ]]` (whole string), not grep (any line).
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+      tag: ${{ steps.ref.outputs.tag }}
+    steps:
+      - name: Resolve the ref to build
+        id: ref
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          sha_re='^[0-9a-f]{40}$'
+          if [ "$EVENT" = "release" ]; then
+            if ! [[ "$RELEASE_TAG" =~ $tag_re ]]; then
+              echo "Not a release tag: $RELEASE_TAG" >&2
+              exit 1
+            fi
+            ref="refs/tags/$RELEASE_TAG"
+            tag="$RELEASE_TAG"
+          elif [ -n "$INPUT_TAG" ]; then
+            if [[ "$INPUT_TAG" =~ $sha_re ]]; then
+              ref="$INPUT_TAG"
+            elif [[ "$INPUT_TAG" =~ $tag_re ]]; then
+              ref="refs/tags/$INPUT_TAG"
+            else
+              echo "Not a release tag or a full commit SHA: $INPUT_TAG" >&2
+              exit 1
+            fi
+            tag="$INPUT_TAG"
+          else
+            if ! [[ "$SHA" =~ $sha_re ]]; then
+              echo "Not a commit SHA: $SHA" >&2
+              exit 1
+            fi
+            safe="$(printf '%s' "$REF_NAME" | tr '/' '-' | tr -cd 'A-Za-z0-9._-')"
+            ref="$SHA"
+            tag="${safe}-${SHA:0:7}"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building \`$ref\` as image tag \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
   # Run the full CI suite (typecheck + tests + build) by REUSING ci.yml, against
-  # the release tag. Gates `images` so a failure fails the release before the
+  # the resolved ref. Gates `images` so a failure fails the release before the
   # slow Docker build ever starts.
   checks:
+    needs: resolve
     uses: ./.github/workflows/ci.yml
     with:
-      # release tag, else the dispatch `tag` input, else the dispatched branch.
-      ref: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+      ref: ${{ needs.resolve.outputs.ref }}
 
   images:
-    needs: checks
+    needs: [resolve, checks]
     runs-on: ubuntu-latest
     env:
       # Publish to the GHCR namespace of whoever owns the repo running this:
@@ -103,41 +163,19 @@ jobs:
       # hardcode the runner's absolute `--allow=fs.read=/home/runner/work` path.
       BUILDX_BAKE_ENTITLEMENTS_FS: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
-
-      # Resolve the image tag: release tag, else the dispatch `tag` input, else
-      # (dispatch on a branch with no input) a sanitized <branch>-<short-sha> —
-      # so "Run workflow" on a branch produces an appropriately-named build.
-      - name: Resolve image tag
-        id: tag
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if [ -n "$RELEASE_TAG" ]; then
-            t="$RELEASE_TAG"
-          elif [ -n "$INPUT_TAG" ]; then
-            t="$INPUT_TAG"
-          else
-            safe="$(printf '%s' "$REF_NAME" | tr '/' '-' | tr -cd 'A-Za-z0-9._-')"
-            t="${safe}-$(git rev-parse --short HEAD)"
-          fi
-          echo "tag=$t" >> "$GITHUB_OUTPUT"
-          echo "Image tag: \`$t\`" >> "$GITHUB_STEP_SUMMARY"
+          ref: ${{ needs.resolve.outputs.ref }}
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build metadata
         id: meta
@@ -153,7 +191,7 @@ jobs:
         run: docker buildx bake -f docker-bake.hcl --push core
         env:
           REGISTRY: ${{ env.REGISTRY }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           PUSH_LATEST: ${{ env.PUSH_LATEST }}
           GIT_SHA: ${{ github.sha }}
           BUILD_DATE: ${{ steps.meta.outputs.date }}
@@ -168,55 +206,117 @@ jobs:
         run: docker buildx bake -f docker-bake.hcl --push sandbox-qa
         env:
           REGISTRY: ${{ env.REGISTRY }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           PUSH_LATEST: ${{ env.PUSH_LATEST }}
 
-  # Publish the six public npm packages — ONLY after `images` succeeds, and ONLY
-  # for a real Release (a workflow_dispatch image rebuild never publishes to npm).
-  # Typecheck + tests already ran in `checks` (transitively via `images`), so this
-  # job only builds dist/ and publishes.
-  npm:
-    needs: images
+  # Build and pack the six public npm packages — ONLY after `images` succeeds,
+  # and ONLY for a real Release (a workflow_dispatch image rebuild never
+  # publishes to npm). Typecheck + tests already ran in `checks` (transitively
+  # via `images`), so this job only builds dist/ and packs.
+  #
+  # This job holds NO publish credential: `contents: read` only, no environment,
+  # no `id-token`, no persisted checkout token. Dependencies install with
+  # `--ignore-scripts` (no lifecycle script of any package runs; the build needs
+  # none — tsc, vite and astro all run from the installed files), and the build
+  # tooling that does run here cannot mint the npm OIDC token. The tarballs
+  # reach the `npm` job as an artifact.
+  npm-pack:
+    needs: [resolve, images]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # OIDC trusted publishing + provenance — no NPM_TOKEN secret
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ needs.resolve.outputs.ref }}
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           check-latest: true
-          registry-url: https://registry.npmjs.org
           cache: pnpm
 
-      # OIDC trusted publishing (tokenless) needs a recent npm; the one bundled
-      # with Node 22 predates it. pnpm 9 doesn't do the OIDC exchange itself, so
-      # we pack with pnpm (rewrites `workspace:*` → the real version) and publish
-      # the tarball with npm (does the OIDC exchange + provenance).
-      - name: Upgrade npm for OIDC trusted publishing
-        run: npm install -g npm@latest
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies (no lifecycle scripts)
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build all packages
         run: pnpm turbo run build
 
+      # One directory per package, so the publish job finds each tarball by
+      # package name (`lastlight-*.tgz` would match several). `pnpm pack` rewrites
+      # `workspace:*` to the concrete version and runs the package's own
+      # `prepack` (the CLI copies its plugin + core assets there); only
+      # `install` was told to skip scripts. `pnpm --filter <pkg> pack` is invalid
+      # (filter implies recursive, which `pack` rejects), so `pnpm pack` runs
+      # INSIDE the package dir via `exec`.
+      - name: Pack the six packages
+        run: |
+          set -euo pipefail
+          for pkg in lastlight-workflow-engine lastlight-shared lastlight-code-facts lastlight-core lastlight lastlight-evals; do
+            dest="$GITHUB_WORKSPACE/npm-tarballs/$pkg"
+            mkdir -p "$dest"
+            pnpm --filter "$pkg" exec -- pnpm pack --pack-destination "$dest"
+          done
+          ls -lR npm-tarballs
+
+      - name: Upload the tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarballs
+          path: npm-tarballs
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publish the packed tarballs. This is the ONLY job holding `id-token: write`,
+  # and it runs no workspace or dependency code: no checkout, no install, no
+  # build — it downloads the tarballs `npm-pack` made and hands each to
+  # `npm publish`.
+  npm:
+    needs: [resolve, npm-pack]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    # The deployment environment gates the publish: its deployment-branch/tag
+    # policy limits which refs may run this job, and each package's npm
+    # trusted-publisher entry names this environment (and this workflow file),
+    # so an OIDC token minted outside it cannot publish. The images job needs no
+    # environment: it holds only the run's own GITHUB_TOKEN (packages: write),
+    # no stored secret.
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write # OIDC trusted publishing + provenance — no NPM_TOKEN secret
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          check-latest: true
+          registry-url: https://registry.npmjs.org
+
+      # OIDC trusted publishing (tokenless) needs a recent npm; the one bundled
+      # with Node 22 predates it. pnpm 9 doesn't do the OIDC exchange itself, so
+      # `npm-pack` packs with pnpm (rewrites `workspace:*` → the real version)
+      # and this job publishes the tarball with npm (does the OIDC exchange +
+      # provenance).
+      - name: Upgrade npm for OIDC trusted publishing
+        run: npm install -g npm@latest
+
+      - name: Download the tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: npm-tarballs
+
       # Publish in DEPENDENCY order so a consumer never sees a package before the
       # deps it pins exist on npm. Private packages (root, www, both dashboards)
-      # are simply not in this list. Each `pnpm pack` rewrites `workspace:*` to the
-      # concrete version; `npm publish <tarball>` mints provenance via OIDC.
+      # are simply not in this list. `npm publish <tarball>` mints provenance via
+      # OIDC.
       - name: Publish to npm (deps first, provenance via OIDC)
         run: |
           set -euo pipefail
-          out="$(mktemp -d)"
           # NOTE: agentic-pi is intentionally absent — it publishes via its own
           # `agentic-pi-npm.yml` stream (trusted-publisher scoped to that
           # workflow). See the header comment.
@@ -226,11 +326,25 @@ jobs:
           # version — which has to exist on npm before the CLI that pins it.
           # FIRST PUBLISH NEEDS A TRUSTED-PUBLISHER ENTRY on npmjs.com for
           # `lastlight-code-facts` (repo nearform/lastlight, workflow
-          # publish.yml), like every other package in this list; without it this
+          # publish.yml, environment npm-release), like every other package in this list; without it this
           # step 404s on that one package.
           for pkg in lastlight-workflow-engine lastlight-shared lastlight-code-facts lastlight-core lastlight lastlight-evals; do
             echo "::group::publish $pkg"
-            ver="$(pnpm --filter "$pkg" exec -- node -p "require('./package.json').version" | tail -1)"
+            shopt -s nullglob
+            tarballs=(./npm-tarballs/"$pkg"/*.tgz)
+            shopt -u nullglob
+            if [ "${#tarballs[@]}" -ne 1 ]; then
+              echo "Expected exactly one tarball for $pkg, found ${#tarballs[@]}" >&2
+              exit 1
+            fi
+            tgz="${tarballs[0]}"
+            manifest="$(tar -xOzf "$tgz" package/package.json)"
+            name="$(printf '%s' "$manifest" | node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(0,'utf8')).name)")"
+            ver="$(printf '%s' "$manifest" | node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(0,'utf8')).version)")"
+            if [ "$name" != "$pkg" ]; then
+              echo "Tarball $tgz is $name, expected $pkg" >&2
+              exit 1
+            fi
             # Skip versions already on npm so a release that bumps only a SUBSET of
             # packages (the common case) doesn't 403 on the unchanged ones — and
             # so the job is safe to re-run. Mirrors `pnpm -r publish`'s skip.
@@ -239,11 +353,6 @@ jobs:
               echo "::endgroup::"
               continue
             fi
-            # `pnpm --filter <pkg> pack` is invalid (filter implies recursive, which
-            # `pack` rejects). Run `pnpm pack` INSIDE the package dir via `exec` so
-            # it packs that one package — still rewriting `workspace:*` → concrete.
-            pnpm --filter "$pkg" exec -- pnpm pack --pack-destination "$out"
-            npm publish "$out"/*.tgz --access public --provenance
-            rm -f "$out"/*.tgz
+            npm publish "$tgz" --access public --provenance
             echo "::endgroup::"
           done

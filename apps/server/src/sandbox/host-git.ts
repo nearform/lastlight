@@ -18,8 +18,10 @@
  *    `.git/config` from a harness template, empty `.git/hooks/` and drop
  *    `.git/info/attributes`. This removes what the flags above cannot reach by
  *    name: `url.*.insteadOf`, `http.*`, filter / diff / merge drivers,
- *    `include.*`. A `.git` that is not a plain directory is refused, and the
- *    caller re-clones.
+ *    `remote.*.uploadpack` / `receivepack`, `include.*`. It also removes the
+ *    metadata git would write through (`FETCH_HEAD`, `ORIG_HEAD`, linked
+ *    reflogs) and refuses a symlink anywhere under `refs/` or `objects/`. A
+ *    `.git` that is not a plain directory is refused, and the caller re-clones.
  *
  * `engine/github/git-auth.ts` is the one exemption: it writes the harness's own
  * (opt-in) global config and never runs inside a checkout.
@@ -28,16 +30,10 @@
  */
 
 import { execFile, execFileSync } from "child_process";
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "fs";
+import { lstatSync, readdirSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { promisify } from "util";
+import { AgentFsError, openAgentDir, readAgentText, type AgentDir } from "./agent-fs.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -48,8 +44,17 @@ const execFileAsync = promisify(execFile);
 export const HOST_GIT_SAFE_ARGS: readonly string[] = [
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=false",
+  // Transports: https (github.com) and, for a top-level command only, local
+  // paths (the test and eval mirrors). Every other protocol — ext::, ssh,
+  // git://, plain http — is refused, whatever a URL rewrite points at.
+  "-c", "protocol.allow=never",
+  "-c", "protocol.https.allow=always",
   "-c", "protocol.ext.allow=never",
   "-c", "protocol.file.allow=user",
+  // No attributes file outside the checkout. Attributes can only name a
+  // filter / diff / merge driver; drivers come from config, which host git
+  // never takes from a checkout (sanitized here, a shadow config in agentic-pi).
+  "-c", "core.attributesFile=/dev/null",
   // An empty value resets the helper list, so a repository-level helper is never run.
   "-c", "credential.helper=",
   "-c", "core.askPass=",
@@ -163,9 +168,23 @@ export interface SanitizeOptions {
    * whose origins are local mirrors, turn it on.
    */
   allowFileOrigin?: boolean;
+  /**
+   * Keep the index and operation state ({@link AGENT_OPERATION_STATE}) as the
+   * agent left them. Only for a caller whose host git never reads them and
+   * never updates the working tree: a snapshot taken through its own
+   * `GIT_INDEX_FILE`, a tree-to-tree diff. Every path that runs a host
+   * `checkout`, `reset` or `read-tree -u` sanitizes without it, so an index
+   * kept here is deleted before one does.
+   */
+  keepWorkState?: boolean;
 }
 
-export type SanitizeResult = { ok: true } | { ok: false; reason: string };
+/**
+ * `config` is the text written to `.git/config`: a caller that must not trust
+ * the checkout's copy afterwards (it can be rewritten by a sandbox process
+ * still running) runs git with this text instead (see `checkpoint.ts`).
+ */
+export type SanitizeResult = { ok: true; config: string } | { ok: false; reason: string };
 
 /** A branch name safe to write unquoted into a config value and a refspec. */
 const SAFE_REF_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)(?!\/)(?!.*\/$)[A-Za-z0-9._/-]{1,200}$/;
@@ -217,6 +236,41 @@ function isPlainDir(p: string): boolean {
   }
 }
 
+function lstatOrUndefined(p: string): ReturnType<typeof lstatSync> | undefined {
+  try {
+    return lstatSync(p);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Most entries {@link findLinkOrSpecial} visits before it refuses the tree. */
+const MAX_GIT_TREE_ENTRIES = 500_000;
+
+/**
+ * The first symlink or special file (FIFO, socket, device) under `dir`, by an
+ * lstat walk that never descends a link, as a reason string; or `undefined`.
+ * A missing `dir` is fine (git makes it). Over {@link MAX_GIT_TREE_ENTRIES}
+ * entries is refused too.
+ */
+function findLinkOrSpecial(dir: string, label: string): string | undefined {
+  const top = lstatOrUndefined(dir);
+  if (!top) return undefined;
+  if (top.isSymbolicLink() || !top.isDirectory()) return `.git/${label} is not a plain directory`;
+  let seen = 0;
+  const stack: Array<[string, string]> = [[dir, label]];
+  while (stack.length) {
+    const [abs, rel] = stack.pop()!;
+    for (const name of readdirSync(abs)) {
+      if (++seen > MAX_GIT_TREE_ENTRIES) return `.git/${label} holds more than ${MAX_GIT_TREE_ENTRIES} entries`;
+      const st = lstatSync(join(abs, name));
+      if (st.isDirectory()) stack.push([join(abs, name), `${rel}/${name}`]);
+      else if (!st.isFile()) return `.git/${rel}/${name} is a symlink or special file`;
+    }
+  }
+  return undefined;
+}
+
 function lexists(p: string): boolean {
   try {
     lstatSync(p);
@@ -237,6 +291,9 @@ function isSafeOriginUrl(url: string, allowFile: boolean): boolean {
   if (/^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(\.git)?$/.test(url)) return true;
   return allowFile && /^file:\/\/\/[A-Za-z0-9._/-]+$/.test(url) && !url.includes("/../");
 }
+
+/** Cap on the agent-written `.git/config` read back by {@link sanitizeAgentGitDir}. */
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
 
 /**
  * Make a checkout's `.git/` safe for host git: config from a template, empty
@@ -262,9 +319,67 @@ function isSafeOriginUrl(url: string, allowFile: boolean): boolean {
  * - `branch.<b>.remote=origin` / `branch.<b>.merge=refs/heads/<b>` (the
  *   tracking a clone sets up, which the agent's own `git pull` relies on).
  *
- * `.git/shallow` is data, not config, and is left alone.
+ * `.git/shallow` is data, not config, and is left alone (as a regular file).
+ *
+ * Beyond config, the metadata git writes BY PATH: `HEAD`, `index`,
+ * `packed-refs` and `shallow` must be regular, singly-linked files, and no
+ * symlink or special file may sit anywhere under `refs/` or `objects/` (git
+ * creates locks, refs and loose objects inside them) — either is refused.
+ * `FETCH_HEAD` and `ORIG_HEAD` are deleted, and `logs/` keeps only regular,
+ * singly-linked files in real directories. So a later fetch, `update-ref` or
+ * reflog append lands in the checkout, never through a link the agent left.
+ *
+ * The index and any in-progress operation state ({@link AGENT_OPERATION_STATE}:
+ * merge / cherry-pick / revert / rebase / bisect files, `sequencer/`, locks)
+ * are deleted too. A host `checkout` or `reset --hard` unlinks every index
+ * entry the target tree lacks, by the entry's name, so an index the agent
+ * wrote must never reach one. After this the checkout has no index: a host
+ * `checkout -f` / `reset --hard` builds a fresh one from its target tree, and
+ * a caller handing the checkout back unchanged calls
+ * {@link rebuildIndexFromHead}. (`keepWorkState` skips this for a caller
+ * whose host git never reads the index.)
  */
+/**
+ * Files and directories in `.git/` that record git state an agent may have
+ * left: the index (and a split index's shared part, matched by prefix), an
+ * operation in progress, and lock files. {@link sanitizeAgentGitDir} deletes
+ * them all.
+ */
+export const AGENT_OPERATION_STATE: readonly string[] = [
+  "index",
+  "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "AUTO_MERGE",
+  "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "SQUASH_MSG",
+  "sequencer", "rebase-merge", "rebase-apply",
+];
+/** Prefixes / suffixes of more such names (`sharedindex.<sha>`, `BISECT_*`, `*.lock`). */
+function isAgentOperationState(name: string): boolean {
+  return AGENT_OPERATION_STATE.includes(name) || name.startsWith("sharedindex.") || name.startsWith("BISECT_") || name.endsWith(".lock");
+}
+
+/**
+ * Give a sanitized checkout an index again, read from HEAD's tree (`git
+ * read-tree HEAD`: the working tree is not touched; changes the agent staged
+ * become unstaged). For a checkout handed back to an agent with no host
+ * checkout in between. Best effort: an unborn HEAD leaves no index, which git
+ * reads as an empty one.
+ */
+export function rebuildIndexFromHead(repoDir: string): void {
+  try {
+    hostGit(repoDir, ["read-tree", "HEAD"], {
+      timeout: 60_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      // A partial clone must not go to the network for a missing tree here.
+      extraEnv: { GIT_NO_LAZY_FETCH: "1" },
+    });
+  } catch {
+    /* unborn HEAD or unreadable tree: no index */
+  }
+}
+
 export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {}): SanitizeResult {
+  // The checkout itself first: a symlinked `<workspace>/<repo>` would aim every
+  // check below, and the host git after it, at whatever the link names.
+  if (!isPlainDir(repoDir)) return { ok: false, reason: "the checkout is not a plain directory" };
   const gitDir = join(repoDir, ".git");
   if (!isPlainDir(gitDir)) return { ok: false, reason: ".git is not a plain directory" };
   const configPath = join(gitDir, "config");
@@ -274,6 +389,18 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
     } catch { /* missing — handled below / by git */ }
   }
   if (lexists(join(gitDir, "commondir"))) return { ok: false, reason: ".git/commondir present" };
+  // Files git reads in place: a link or FIFO there would be followed, or would
+  // block the git child. (Git replaces them by rename, never writes through.)
+  for (const name of ["HEAD", "index", "packed-refs", "shallow"]) {
+    const st = lstatOrUndefined(join(gitDir, name));
+    if (st && (!st.isFile() || st.nlink > 1)) return { ok: false, reason: `.git/${name} is not a regular file` };
+  }
+  // Git creates lock files, refs and loose objects INSIDE refs/ and objects/,
+  // following any symlinked directory on the way: one anywhere is refused.
+  for (const top of ["refs", "objects"]) {
+    const bad = findLinkOrSpecial(join(gitDir, top), top);
+    if (bad) return { ok: false, reason: bad };
+  }
   for (const alt of ["alternates", "http-alternates"]) {
     // The harness never creates alternates (no `--reference` clones).
     if (lexists(join(gitDir, "objects", "info", alt))) return { ok: false, reason: `.git/objects/info/${alt} present` };
@@ -281,8 +408,14 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
 
   let existing: Array<[string, string]> = [];
   try {
-    existing = parseGitConfig(readFileSync(configPath, "utf-8"));
-  } catch { /* no config: rebuilt from the template */ }
+    // Through agent-fs: a FIFO, device, hard link or oversize file at
+    // .git/config is refused before it is opened for a blocking read.
+    const text = readAgentText(repoDir, ".git/config", { maxBytes: MAX_GIT_CONFIG_BYTES });
+    if (text !== undefined) existing = parseGitConfig(text);
+  } catch (err: unknown) {
+    if (err instanceof AgentFsError) return { ok: false, reason: `.git/config refused (${err.code})` };
+    /* unreadable: rebuilt from the template */
+  }
   const get = (k: string): string[] => existing.filter(([key]) => key === k).map(([, v]) => v);
   const first = (k: string): string | undefined => get(k)[0];
 
@@ -354,20 +487,54 @@ export function sanitizeAgentGitDir(repoDir: string, opts: SanitizeOptions = {})
     lines.push(`[branch "${name}"]`, `\tremote = ${b.remote}`, `\tmerge = ${b.merge}`);
   }
 
-  // Replace, never edit in place: a rename swaps the directory entry.
-  const tmp = join(gitDir, `config.lastlight-${process.pid}-${Date.now()}`);
-  writeFileSync(tmp, lines.join("\n") + "\n", { mode: 0o644 });
-  renameSync(tmp, configPath);
-  rmSync(join(gitDir, "config.worktree"), { force: true });
+  // Every write and removal below goes through `.git` pinned once (opened
+  // O_DIRECTORY|O_NOFOLLOW, children addressed through the fd), so a sandbox
+  // process still running cannot swap `.git` or a directory in it for a link
+  // between the checks above and the changes here.
+  const config = lines.join("\n") + "\n";
+  let git: AgentDir | undefined;
+  try {
+    git = openAgentDir(repoDir, ".git");
+    if (!git) return { ok: false, reason: ".git is not a plain directory" };
+    // Replace, never edit in place: a temp file renamed over the entry.
+    git.writeFile("config", config, 0o644);
+    git.remove("config.worktree");
 
-  // Hooks: an empty directory, whatever was there (a dir, a file, a symlink).
-  rmSync(join(gitDir, "hooks"), { recursive: true, force: true });
-  mkdirSync(join(gitDir, "hooks"));
+    // Files git (re)writes or appends to by path: FETCH_HEAD and ORIG_HEAD are
+    // transient and simply go; reflogs are kept, but only as regular,
+    // singly-linked files in real directories.
+    for (const name of ["FETCH_HEAD", "ORIG_HEAD"]) git.remove(name);
+    git.scrub("logs", { maxEntries: MAX_GIT_TREE_ENTRIES, keep: (st) => st.isFile() && st.nlink === 1 });
 
-  // info/: keep `exclude` (patterns only); drop `attributes` (names drivers).
-  const info = join(gitDir, "info");
-  if (lexists(info) && !isPlainDir(info)) rmSync(info, { recursive: true, force: true });
-  mkdirSync(info, { recursive: true });
-  rmSync(join(info, "attributes"), { force: true });
-  return { ok: true };
+    // The index and operation state: never read by host git (see the doc above).
+    // A link is unlinked and a directory the agent locked is emptied.
+    if (!opts.keepWorkState) {
+      for (const name of git.list()) {
+        if (isAgentOperationState(name)) git.remove(name);
+      }
+    }
+
+    // Hooks: an empty directory, whatever was there (a dir, a file, a symlink).
+    git.remove("hooks");
+    git.subdir("hooks").close();
+
+    // info/: keep `exclude` (patterns only); drop `attributes` (names drivers).
+    const info = git.subdir("info");
+    try {
+      info.remove("attributes");
+      // `exclude` is kept (patterns only), but only as a regular, singly-linked
+      // file: a link, FIFO or hard link there would be followed by the next
+      // `excludeFromGit`, so it goes.
+      const st = info.lstat("exclude");
+      if (st && (!st.isFile() || st.nlink > 1)) info.remove("exclude");
+    } finally {
+      info.close();
+    }
+  } catch (err: unknown) {
+    if (err instanceof AgentFsError) return { ok: false, reason: `.git changed while it was being sanitized (${err.code})` };
+    throw err;
+  } finally {
+    git?.close();
+  }
+  return { ok: true, config };
 }
