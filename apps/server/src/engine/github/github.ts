@@ -2166,6 +2166,26 @@ export class GitHubClient {
    * `botLogin` defaults to `last-light[bot]` so the lookup matches App-auth'd
    * reviews regardless of how the agent identified itself.
    */
+  /**
+   * One review of a pull request, by id: its state, body and the commit it
+   * was submitted against. Null when GitHub has no such review on the PR.
+   */
+  async getPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<{ state: string; body: string | null; commitId: string | null } | null> {
+    const kit = await this.kit(owner);
+    try {
+      const { data } = await kit.rest.pulls.getReview({ owner, repo, pull_number: pullNumber, review_id: reviewId });
+      return { state: data.state, body: data.body ?? null, commitId: data.commit_id ?? null };
+    } catch (err: unknown) {
+      if ((err as { status?: number })?.status === 404) return null;
+      throw err;
+    }
+  }
+
   async getLatestBotReview(
     owner: string,
     repo: string,

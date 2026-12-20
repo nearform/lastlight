@@ -94,6 +94,23 @@ export function reviewRecorder(store: ReviewRecordStore, pr: ReviewRecordPr, run
 }
 
 /**
+ * The ids of the reviews `runId` itself recorded posting on the PR, newest
+ * first. Throws when the record cannot be read.
+ */
+export async function ownRecordedReviewIds(
+  store: { activity: Pick<ActivityStore, "list"> },
+  pr: ReviewRecordPr,
+  runId: string,
+): Promise<number[]> {
+  const { activity } = await store.activity.list({ targetType: "pr", targetId: targetId(pr), limit: READ_LIMIT, action: "review.post" });
+  return activity
+    .filter((row) => row.outcome === "ok" && str(row, "runId") === runId)
+    .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .map((row) => Number(row.detail?.reviewId))
+    .filter((id) => Number.isSafeInteger(id) && id > 0);
+}
+
+/**
  * Read the PR's record. Throws when it cannot be read: the guard must not
  * decide on a record it has not seen (its step's retry policy applies).
  */

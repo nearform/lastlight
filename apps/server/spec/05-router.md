@@ -1215,7 +1215,13 @@ The fix is durability, not routing (`src/engine/review-check.ts`):
    and a ninth terminal path cannot be added without one.
 
 The conclusion is read from the review we actually **posted** at that head
-SHA, not from the run's exit code: a `succeeded` run that legitimately
+SHA, not from the run's exit code: the review id this run recorded posting
+(`review.post` in the review record, `ownRecordedReviewIds` in
+`src/workflows/handlers/review-record.ts`), fetched by id
+(`GitHubClient.getPullRequestReview`) and counted only when its `commit_id`
+is the check's head. The bot's newest review on the head is never read, so a
+review another run posted, or one the harness never recorded, cannot set the
+check; with no recorded review the check is `neutral`. A `succeeded` run that legitimately
 skipped must not claim an approval it never gave. `neutral` is the honest
 answer whenever there is no verdict, and branch protection treats it as
 passing, so a review that failed to run never blocks a merge on its own.

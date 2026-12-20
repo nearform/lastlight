@@ -1443,6 +1443,16 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       }
     }
 
+    // One review by id: /repos/:owner/:repo/pulls/:n/reviews/:id (`pulls.getReview`).
+    const reviewByIdMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/pulls/(\\d+)/reviews/(\\d+)$`));
+    if (reviewByIdMatch && method === "GET") {
+      const pr = pulls.find((p) => p.number === Number(reviewByIdMatch[1]));
+      const review = pr?.reviews.find((r) => r.id === Number(reviewByIdMatch[2]));
+      if (!review) json(404, { message: "review not found" });
+      else json(200, serializeReview(review));
+      return true;
+    }
+
     // Per-PR routes: /repos/:owner/:repo/pulls/:n[/reviews|/comments|/files|/merge]
     const pullMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/pulls/(\\d+)(/reviews|/comments|/files|/merge)?$`));
     if (pullMatch) {
