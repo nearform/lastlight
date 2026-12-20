@@ -302,8 +302,8 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<tbody>
 			<tr>
 				<td><strong>repo-write</strong></td>
-				<td>build, pr-fix, dependabot-ci-fix, dependabot-pr-merge</td>
-				<td>Full read/write — can push commits, create branches, open PRs (dependabot-ci-fix pushes fixes but never merges; dependabot-pr-merge enables auto-merge / merges and never pushes)</td>
+				<td>build, pr-fix, dependabot-ci-fix</td>
+				<td>Full read/write — can push commits, create branches, open PRs (dependabot-ci-fix pushes fixes but never merges; dependabot-pr-merge's turn reads only, and the harness enables auto-merge or merges for it)</td>
 			</tr>
 			<tr>
 				<td><strong>repo-write</strong></td>

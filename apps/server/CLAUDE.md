@@ -991,11 +991,12 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     run's repo-clamped blocks — on every route, webhook included — and enforces
     `fix.maxAttempts` / `fix.maxCostUsd` and
     `dependencies.requireSettledChecks` / `minSettledChecks`, and the green
-    dependency cron reads the latter pair too. What the gate does **not**
-    enforce is `dependencies.autoMergeMaxImpact`: that ceiling reaches the merge
-    run only as prompt text and the impact tier is the agent's self-report, so
-    it is policy the agent is asked to honour rather than a code-enforced
-    ceiling (`spec/02-configuration.md` → "Where `dependencies` is enforced").
+    dependency cron reads the latter pair too. `dependencies.autoMergeMaxImpact`
+    is enforced after the run's read-only assess turn: the harness alone
+    enables auto-merge or merges (`DEPENDENCY_PR_ACTIONS_EFFECT`), only when
+    the dispatch-time `mayMerge`, the TRIVIAL verdict and the reported impact
+    tier against the ceiling all allow it (`spec/02-configuration.md` → "Where
+    `dependencies` is enforced").
     A PR is a dependency PR only by its GitHub-assigned author, against
     `dependencies.botLogins` (default `dependabot[bot]`, `renovate[bot]`;
     case-insensitive; setting it replaces the list; `[]` disables dependency

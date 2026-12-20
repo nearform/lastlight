@@ -1276,6 +1276,56 @@ export class GitHubClient {
     }));
   }
 
+  /**
+   * Turn on GitHub auto-merge for a pull request, pinned to the head the
+   * caller judged (`expectedHeadOid`: GitHub refuses when the head has moved).
+   * A refusal (auto-merge off for the repo, the PR already clean, a moved head)
+   * comes back as `{ ok: false, reason }` rather than a throw.
+   */
+  async enablePullRequestAutoMerge(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    opts: { mergeMethod: "merge" | "squash" | "rebase"; expectedHeadOid: string },
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const kit = await this.kit(owner);
+    const { data: pr } = await kit.rest.pulls.get({ owner, repo, pull_number: pullNumber });
+    try {
+      // `@octokit/graphql` reserves `method` as a request option, hence `$mergeMethod`.
+      await kit.graphql(
+        `mutation($id: ID!, $mergeMethod: PullRequestMergeMethod!, $head: GitObjectID!) {
+          enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $mergeMethod, expectedHeadOid: $head }) {
+            pullRequest { number }
+          }
+        }`,
+        { id: pr.node_id, mergeMethod: opts.mergeMethod.toUpperCase(), head: opts.expectedHeadOid },
+      );
+      return { ok: true };
+    } catch (err) {
+      const e = err as { message?: string; errors?: Array<{ message?: string }> };
+      const reason = e.errors?.map((x) => x.message).filter(Boolean).join("; ") || e.message || "unknown error";
+      return { ok: false, reason };
+    }
+  }
+
+  /** Merge a pull request at exactly `sha` (GitHub refuses when the head has moved). */
+  async mergePullRequest(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    opts: { mergeMethod: "merge" | "squash" | "rebase"; sha: string },
+  ): Promise<{ merged: boolean; sha?: string }> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.pulls.merge({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      merge_method: opts.mergeMethod,
+      sha: opts.sha,
+    });
+    return { merged: data.merged, sha: data.sha };
+  }
+
   async getPullRequest(owner: string, repo: string, pullNumber: number) {
     const kit = await this.kit(owner);
     const { data } = await kit.rest.pulls.get({

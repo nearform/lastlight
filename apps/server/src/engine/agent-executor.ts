@@ -1,5 +1,4 @@
 import { resolve } from "path";
-import { MERGE_TARGETS_ENV } from "agentic-pi/dist/extensions/github/merge-targets.js";
 import { randomUUID } from "crypto";
 import { refreshGitAuth, revokeInstallationToken } from "./github/git-auth.js";
 import { getInstallationDirectory } from "./github/installations.js";
@@ -301,11 +300,10 @@ async function prepareRun(
     }
   }
 
-  // The merge tools act only on the run's own PR (or one the turn opens):
-  // agentic-pi reads the bound PR from the same env as the credentials.
-  if (ghEnv.GITHUB_TOKEN && access?.owner && access.repo && access.boundPullNumber) {
-    ghEnv[MERGE_TARGETS_ENV] = `${access.owner}/${access.repo}#${access.boundPullNumber}`;
-  }
+  // No pull request is bound to the merge tools (`MERGE_TARGETS_ENV` is never
+  // set): a turn may merge or arm auto-merge only on a PR it opened itself.
+  // Merging the run's own PR is the harness's decision, made in code after the
+  // turn (dependabot-pr-merge's `DEPENDENCY_PR_ACTIONS_EFFECT`).
 
   // Provider credentials are NOT part of the sandbox env. The env is fixed when
   // the container starts and every process in it — the model's shell, repo

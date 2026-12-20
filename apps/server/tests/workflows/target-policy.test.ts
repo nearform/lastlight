@@ -41,7 +41,6 @@ const LEGACY_GIT_ACCESS: Record<string, string> = {
   build: "repo-write",
   "pr-fix": "repo-write",
   "dependabot-ci-fix": "repo-write",
-  "dependabot-pr-merge": "repo-write",
   "pr-review": "review-write",
   // Lowered to `read` since: every turn of these reads text anyone can
   // write, and the harness posts and labels for them.
@@ -54,6 +53,8 @@ const LEGACY_GIT_ACCESS: Record<string, string> = {
   verify: "issues-write",
   "qa-test": "issues-write",
   demo: "read",
+  // Its assess turn reads upstream release notes; the harness labels and merges.
+  "dependabot-pr-merge": "read",
   "security-feedback": "repo-write",
 };
 

@@ -129,7 +129,7 @@ export interface IssueActionsDeps {
   isManagedRepo: (repo: string) => boolean;
 }
 
-interface RunIssue {
+export interface RunIssue {
   owner: string;
   repo: string;
   issueNumber: number;
@@ -145,9 +145,9 @@ function runIssue(vars: Record<string, Json>): RunIssue | string {
 const sameLogin = (a: string, b: string) => a.toLowerCase().replace(/\[bot\]$/, "") === b.toLowerCase().replace(/\[bot\]$/, "");
 
 /** Post `body` on the issue unless the bot already posted the same text since the run started. */
-async function postOnce(
-  deps: IssueActionsDeps,
-  github: IssueActionsGitHub,
+export async function postOnce(
+  deps: Pick<IssueActionsDeps, "botLogin" | "runStartedAt">,
+  github: Pick<GitHubClient, "postComment" | "listIssueComments">,
   t: RunIssue,
   runId: string,
   body: string,

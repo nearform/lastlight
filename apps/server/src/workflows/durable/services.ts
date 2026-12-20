@@ -51,6 +51,7 @@ import { readReviewRecord, reviewRecorder, type ReviewRecordStore } from "../han
 import type { StateDb } from "../../state/db.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { issueActionEffects, type IssueActionsDeps } from "./lib/issue-actions.js";
+import { dependencyPrEffects } from "./lib/dependency-merge.js";
 import { issueLabelEffects } from "./lib/issue-label.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import type { GitHubClient } from "../../engine/github/github.js";
@@ -215,7 +216,23 @@ function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionS
     createIssue: (...a) => gh().createIssue(...a),
     listIssuesCreatedSince: (...a) => gh().listIssuesCreatedSince(...a),
   };
+  const botLogin = getRuntimeConfig()?.botLogin ?? "last-light[bot]";
+  const runStartedAt = async (id: string) => (deps.store ? ((await deps.store.runs.getRun(id))?.startedAt ?? undefined) : undefined);
+  // A mocked GitHub (an eval) has no managed list to consult and no real repo to protect.
+  const managed = deps.config.githubApiBaseUrl ? () => true : isManagedRepo;
   return {
+    ...dependencyPrEffects({
+      github: {
+        ...lazy,
+        getPullRequest: (...a) => gh().getPullRequest(...a),
+        enablePullRequestAutoMerge: (...a) => gh().enablePullRequestAutoMerge(...a),
+        mergePullRequest: (...a) => gh().mergePullRequest(...a),
+      },
+      log,
+      botLogin,
+      runStartedAt,
+      isManagedRepo: managed,
+    }),
     ...issueLabelEffects({ github: lazy, log }),
     ...issueActionEffects({
       github: lazy,

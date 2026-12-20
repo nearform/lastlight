@@ -7,9 +7,10 @@
  *
  *  1. Another PR-scoped run (a paused `pr-fix`) holds the PR's run lock, so
  *     the dispatch is dropped: no run.
- *  2. The lock is released; the dispatch runs one `assess` turn, which reads
- *     the dispatch-time snapshot (`mayMerge`) from its prompt and enables
- *     auto-merge.
+ *  2. The lock is released; the dispatch runs one read-only `assess` turn,
+ *     which reads the dispatch-time snapshot (`mayMerge`) from its prompt and
+ *     signs off TRIVIAL; the harness then enables auto-merge (the `act`
+ *     effect), pinned to the dispatched head.
  *  3. The same head again: dropped by the per-head-SHA dedup, which reads the
  *     run from step 2 back off its row (`context.prState.headSha`).
  */
@@ -77,7 +78,7 @@ for (const twin of twins("dependabot-pr-merge", definition)) {
       });
       script = registerScript("merge", [
         {
-          toolCalls: [{ name: "github_enable_auto_merge", args: { owner: h.owner, repo: h.repo, pull_number: PR, merge_method: "squash" } }],
+          text: `Lockfile-only patch bump.\n${SIGN_OFF}`,
           usage: { input: 3000, output: 60 },
           expect: (ctx) => {
             if (!ctx.prompt.includes(`PR #${PR}:`)) throw new Error("merge prompt lacks the PR");
@@ -90,7 +91,6 @@ for (const twin of twins("dependabot-pr-merge", definition)) {
             if (!/`minSettledChecks` = \d+/.test(ctx.prompt)) throw new Error("merge prompt lacks minSettledChecks");
           },
         },
-        { text: `Lockfile-only patch bump; auto-merge enabled.\n${SIGN_OFF}`, usage: { input: 3100, output: 40 } },
       ]);
     });
 
@@ -116,7 +116,7 @@ for (const twin of twins("dependabot-pr-merge", definition)) {
       expect(merges(await h.runs())).toEqual([]);
     });
 
-    it("runs once the lock is free: one assess turn that enables auto-merge", async () => {
+    it("runs once the lock is free: one assess turn, then the harness enables auto-merge", async () => {
       await h.db.runs.finishRun(lockId, "cancelled");
       expect(await dispatchAndDecide(h)).toBe("run");
       const run = await h.waitForRun(

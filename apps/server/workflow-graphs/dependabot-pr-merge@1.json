@@ -7,9 +7,9 @@
       "file": "workflows/dependabot-pr-merge.ts",
       "span": {
         "file": "workflows/dependabot-pr-merge.ts",
-        "line": 105,
+        "line": 144,
         "column": 27,
-        "endLine": 130,
+        "endLine": 169,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "dependabot-pr-merge",
             "span": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 129,
+              "line": 168,
               "column": 8,
-              "endLine": 129,
+              "endLine": 168,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 81,
+              "line": 100,
               "column": 24,
-              "endLine": 91,
+              "endLine": 112,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 92,
+              "line": 113,
               "column": 7,
-              "endLine": 92,
+              "endLine": 113,
               "endColumn": 39
             },
             "subgraph": "s1"
@@ -76,22 +76,79 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 93,
+              "line": 114,
               "column": 11,
-              "endLine": 93,
+              "endLine": 114,
               "endColumn": 51
             },
             "subgraph": "s1"
           },
           {
             "id": "n5",
+            "type": "step",
+            "kind": "step",
+            "label": "act",
+            "name": {
+              "type": "literal",
+              "text": "act",
+              "patterns": [
+                "act"
+              ]
+            },
+            "callee": "ctx.effect",
+            "span": {
+              "file": "workflows/dependabot-pr-merge.ts",
+              "line": 125,
+              "column": 24,
+              "endLine": 136,
+              "endColumn": 4
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n6",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/dependabot-pr-merge.ts",
+              "line": 137,
+              "column": 7,
+              "endLine": 137,
+              "endColumn": 16
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n7",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:failure-note",
+            "name": {
+              "type": "literal",
+              "text": "notify:failure-note",
+              "patterns": [
+                "notify:failure-note"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "workflows/dependabot-pr-merge.ts",
+              "line": 138,
+              "column": 11,
+              "endLine": 138,
+              "endColumn": 51
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n8",
             "type": "return",
             "label": "return",
             "span": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 129,
+              "line": 168,
               "column": 17,
-              "endLine": 129,
+              "endLine": 168,
               "endColumn": 25
             }
           }
@@ -114,15 +171,37 @@
             "label": "!assess.success || !assess.value"
           },
           {
-            "from": "n4",
-            "to": "n5",
-            "kind": "next"
-          },
-          {
             "from": "n3",
             "to": "n5",
             "kind": "branch",
             "label": "!(!assess.success || !assess.value)"
+          },
+          {
+            "from": "n5",
+            "to": "n6",
+            "kind": "next"
+          },
+          {
+            "from": "n6",
+            "to": "n7",
+            "kind": "branch",
+            "label": "!acted.ok"
+          },
+          {
+            "from": "n4",
+            "to": "n8",
+            "kind": "next"
+          },
+          {
+            "from": "n7",
+            "to": "n8",
+            "kind": "next"
+          },
+          {
+            "from": "n6",
+            "to": "n8",
+            "kind": "branch",
+            "label": "acted.ok"
           }
         ],
         "subgraphs": [
@@ -132,25 +211,25 @@
             "label": "run()",
             "span": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 129,
+              "line": 168,
               "column": 17,
-              "endLine": 129,
+              "endLine": 168,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/dependabot-pr-merge.ts",
-              "line": 77,
+              "line": 96,
               "column": 1,
-              "endLine": 103,
+              "endLine": 142,
               "endColumn": 2
             }
           }
         ]
       },
       "stats": {
-        "nodes": 5,
-        "edges": 5,
-        "steps": 2,
+        "nodes": 8,
+        "edges": 9,
+        "steps": 4,
         "opaque": 0,
         "opaqueNames": 0
       }
