@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const ESC = "\x1b]0;owned\x07\x1b[2J\x9b31m";
 const prompts: string[] = [];
+let failLogin = false;
 
 vi.mock("node:readline", () => ({
   createInterface: () => ({
@@ -24,6 +25,7 @@ const provider = {
   id: "evil",
   name: "Evil",
   login: async (cb: any) => {
+    if (failLogin) throw new Error(`invalid_grant: denied${ESC}`);
     cb.onAuth({ url: `https://auth.example/${ESC}`, instructions: `do this${ESC}` });
     cb.onDeviceCode({ verificationUri: `https://dev.example/${ESC}`, userCode: `AB${ESC}CD` });
     await cb.onPrompt({ message: `Paste${ESC}`, placeholder: `code${ESC}` });
@@ -63,7 +65,10 @@ describe("lastlight oauth: provider text is printed without terminal control seq
     vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void out.push(a.join(" ")));
     vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    failLogin = false;
+    vi.restoreAllMocks();
+  });
 
   it("login: URLs, codes, instructions, prompts, options and progress", async () => {
     await oauth(["login", "evil"], {});
@@ -71,6 +76,14 @@ describe("lastlight oauth: provider text is printed without terminal control seq
     expect(all.join("\n")).toContain("AB");
     expect(all.join("\n")).toContain("working");
     for (const line of all) expect(hostile(line), JSON.stringify(line)).toBe(false);
+  });
+
+  it("login: a failed login's error text, printed here (exit 1) rather than thrown to the top-level handler", async () => {
+    failLogin = true;
+    await expect(oauth(["login", "evil"], {})).resolves.toBeUndefined();
+    expect(out.join("\n")).toContain("invalid_grant: denied");
+    for (const line of out) expect(hostile(line), JSON.stringify(line)).toBe(false);
+    expect(process.exit).toHaveBeenCalledWith(1);
   });
 
   it("test: a refresh error's text", async () => {

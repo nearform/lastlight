@@ -125,31 +125,40 @@ async function oauthLogin(providerId: string | undefined, opts: OAuthCliOpts): P
     }
 
     console.log(chalk.bold(`\nLogging in to ${provider.name}…\n`));
-    const credentials = await provider.login({
-      // Everything the provider's servers sent (URLs, codes, prompts, option
-      // labels, progress and error text) is printed through stripControl.
-      onAuth: (info) => {
-        console.log(`Open this URL in your browser to authorize:\n\n  ${chalk.cyan(stripControl(info.url))}\n`);
-        if (info.instructions) console.log(chalk.dim(stripControl(info.instructions)) + "\n");
-        openBrowser(info.url);
-      },
-      onDeviceCode: (info) => {
-        console.log(
-          `Open ${chalk.cyan(stripControl(info.verificationUri))} and enter code: ${chalk.bold(stripControl(info.userCode))}\n`,
-        );
-        openBrowser(info.verificationUri);
-      },
-      onPrompt: async (p) =>
-        (await ask(rl, `${stripControl(p.message)}${p.placeholder ? ` (${stripControl(p.placeholder)})` : ""}: `)).trim(),
-      onSelect: async (p) => {
-        console.log(`\n${stripControl(p.message)}`);
-        p.options.forEach((o, i) => console.log(`  ${i + 1}. ${stripControl(o.label)}`));
-        const choice = await ask(rl, `Enter number (1-${p.options.length}): `);
-        const idx = Number.parseInt(choice, 10) - 1;
-        return p.options[idx]?.id;
-      },
-      onProgress: (msg) => console.log(chalk.dim(stripControl(msg))),
-    });
+    let credentials: Awaited<ReturnType<typeof provider.login>>;
+    try {
+      credentials = await provider.login({
+        // Everything the provider's servers sent (URLs, codes, prompts, option
+        // labels, progress and error text) is printed through stripControl.
+        onAuth: (info) => {
+          console.log(`Open this URL in your browser to authorize:\n\n  ${chalk.cyan(stripControl(info.url))}\n`);
+          if (info.instructions) console.log(chalk.dim(stripControl(info.instructions)) + "\n");
+          openBrowser(info.url);
+        },
+        onDeviceCode: (info) => {
+          console.log(
+            `Open ${chalk.cyan(stripControl(info.verificationUri))} and enter code: ${chalk.bold(stripControl(info.userCode))}\n`,
+          );
+          openBrowser(info.verificationUri);
+        },
+        onPrompt: async (p) =>
+          (await ask(rl, `${stripControl(p.message)}${p.placeholder ? ` (${stripControl(p.placeholder)})` : ""}: `)).trim(),
+        onSelect: async (p) => {
+          console.log(`\n${stripControl(p.message)}`);
+          p.options.forEach((o, i) => console.log(`  ${i + 1}. ${stripControl(o.label)}`));
+          const choice = await ask(rl, `Enter number (1-${p.options.length}): `);
+          const idx = Number.parseInt(choice, 10) - 1;
+          return p.options[idx]?.id;
+        },
+        onProgress: (msg) => console.log(chalk.dim(stripControl(msg))),
+      });
+    } catch (err) {
+      // The provider's error can carry its server's reply text.
+      const msg = stripControl(err instanceof Error ? err.message : String(err));
+      console.error(chalk.red(`✗ Login to ${provider.name} failed: ${msg}`));
+      process.exit(1);
+      return;
+    }
 
     const map: AuthMap = loadAuthMap(opts.authFile, opts.stateDir);
     map[provider.id] = { type: "oauth", ...credentials };

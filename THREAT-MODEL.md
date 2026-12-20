@@ -254,7 +254,7 @@ Least trusted first.
 - invariants:
   - I41 The stored CLI config (token) is written mode 0600 in a 0700 directory. Enforced: `packages/cli/src/cli-config.ts` `saveConfig`.
   - I42 Only http/https URLs are opened in a browser, as one argv entry without a shell. Enforced: `packages/cli/src/open-browser.ts` `browserCommand`, `openBrowser`.
-  - I57 Every string the CLI prints that it did not write (API responses, stream events, OAuth redirects, OAuth provider device codes, URLs, prompts, progress and refresh errors, `.lastlight/` files) loses escape sequences and C0/C1 controls except tab and newline before printing. Enforced: `packages/cli/src/terminal-safe.ts` `stripControl`, `sanitizeDeep`; `packages/cli/src/cli.ts` `handle`, `apiRequestStatus`; `packages/cli/src/cli-format.ts` `followSSE`; `packages/cli/src/oauth-cli.ts` `oauthLogin`, `oauthTest`.
+  - I57 Every string the CLI prints that it did not write (API responses, stream events, OAuth redirects, OAuth provider device codes, URLs, prompts, progress, login and refresh errors, `.lastlight/` files, and any error message reaching the top-level handler) loses escape sequences and C0/C1 controls except tab and newline before printing. Enforced: `packages/cli/src/terminal-safe.ts` `stripControl`, `sanitizeDeep`; `packages/cli/src/cli.ts` `handle`, `apiRequestStatus`, `main().catch`; `packages/cli/src/cli-format.ts` `followSSE`; `packages/cli/src/oauth-cli.ts` `oauthLogin`, `oauthTest`.
 - sinks: local file writes, process spawn, host `server` lifecycle commands.
 
 ### S14 Outbound Slack messages (replies, progress, approvals, digest)

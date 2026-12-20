@@ -45,7 +45,7 @@ import { refreshSavedToken } from "./token-refresh.js";
 import { exchangeLoginCode, listenForLoginCode } from "./login-handoff.js";
 import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
-import { sanitizeDeep } from "./terminal-safe.js";
+import { sanitizeDeep, stripControl } from "./terminal-safe.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
 
@@ -1833,6 +1833,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(chalk.red("Fatal:"), err?.message || err);
+  // An error's text can come from a server or a file: printed without control sequences.
+  console.error(chalk.red("Fatal:"), stripControl(String(err?.message || err)));
   process.exit(1);
 });
