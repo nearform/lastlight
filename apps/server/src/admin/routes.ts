@@ -9,6 +9,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
+import type { TriggerActorType } from "../state/user-store.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
 import { NO_ENGINE_ERROR } from "../workflows/durable/engine-less-runs.js";
@@ -2293,6 +2294,9 @@ export function createAdminRoutes(
   // teams you happen to belong to would be misleading in a way a run list is
   // not. Narrowing this one is a real authorization decision, not a copied
   // query param.
+  /** Whether an actor's handle is a GitHub login the `users` table may describe. */
+  const isGithubIdentityActor = (type: TriggerActorType | null | undefined): boolean => type === "github" || type == null;
+
   app.get("/activity", async (c) => {
     const limit = Math.min(Math.max(parseInt(c.req.query("limit") ?? "50", 10) || 50, 1), 200);
     const offset = Math.max(parseInt(c.req.query("offset") ?? "0", 10) || 0, 0);
@@ -2317,7 +2321,12 @@ export function createAdminRoutes(
     // Enrich from `users` for name + avatar, the way `GET /workflow-runs/:id`
     // does for `triggered_by` (issue #205). Resolved ONCE per distinct login
     // rather than per row: a page of 50 is routinely two or three people.
-    const logins = [...new Set(activity.map((a) => a.actorLogin).filter(Boolean))] as string[];
+    // Only GitHub actors (and legacy rows with no type): a `users` row is a
+    // GitHub identity, and a Slack or Jira handle that happens to equal a
+    // GitHub login is a different person.
+    const logins = [
+      ...new Set(activity.filter((a) => isGithubIdentityActor(a.actorType)).map((a) => a.actorLogin).filter(Boolean)),
+    ] as string[];
     const users: Record<string, { login?: string; name?: string; avatarUrl?: string }> = {};
     for (const login of logins) {
       const user = await db.users.findByLogin(login);
@@ -2341,7 +2350,10 @@ export function createAdminRoutes(
     // detail panel can show a real name + avatar, not just the raw login.
     // Best-effort: absent (password/cron/system actors, or a login with no
     // row) → the panel falls back to the login string + actor-type badge.
-    const triggeredByUser = run.triggeredBy ? await db.users.findByLogin(run.triggeredBy) : null;
+    // A GitHub actor only (or a legacy row with no type): a Slack or Jira
+    // handle shares no namespace with GitHub logins.
+    const triggeredByUser =
+      run.triggeredBy && isGithubIdentityActor(run.triggerActorType) ? await db.users.findByLogin(run.triggeredBy) : null;
     return c.json({
       workflowRun: run,
       triggeredByUser: triggeredByUser

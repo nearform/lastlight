@@ -29,13 +29,23 @@ export interface ActorChipProps {
 }
 
 /**
+ * The `users` identity a chip may show: a `users` row is a GitHub identity, so
+ * only a GitHub actor (or a legacy row with no type) wears one. A Slack or Jira
+ * handle equal to some GitHub login is a different person.
+ */
+export function chipIdentity(actorType: ActorType | undefined, user: TriggeredByUser | null | undefined): TriggeredByUser | null {
+  return actorType === undefined || actorType === "github" ? (user ?? null) : null;
+}
+
+/**
  * Renders "who triggered this" (issue #205) as an icon/avatar + name chip. Uses
  * the `users`-table avatar + real name when available, else the actor handle,
  * else the actor-type label; falls back to a per-type icon when there's no
  * avatar. GitHub actors link out to their profile.
  */
-export function ActorChip({ login, actorType, user, size = "sm", className }: ActorChipProps) {
+export function ActorChip({ login, actorType, user: rawUser, size = "sm", className }: ActorChipProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const user = chipIdentity(actorType, rawUser);
 
   // Nothing to show at all — omit the chip entirely.
   const display = user?.name || user?.login || login;
@@ -57,18 +67,6 @@ export function ActorChip({ login, actorType, user, size = "sm", className }: Ac
   ) : (
     <Icon className={`${dim} shrink-0 text-muted`} />
   );
-
-  // When an avatar stands in for the identity, the per-type icon it replaced
-  // still carries HOW the run was triggered (CLI, cron, Slack, …). Render it as
-  // a small leading glyph ahead of the avatar so the detail panel matches the
-  // icon the list shows. GitHub needs none — the avatar already implies a
-  // GitHub user (and would just duplicate it).
-  const channelIcon =
-    avatarUrl && meta && actorType !== "github" ? (
-      <Icon
-        className={`${size === "md" ? "w-4 h-4" : "w-3 h-3"} shrink-0 text-faint`}
-      />
-    ) : null;
 
   const label = display ?? meta?.label ?? "";
   const title = `Triggered by ${label}${meta ? ` (${meta.label})` : ""}`;
@@ -92,7 +90,6 @@ export function ActorChip({ login, actorType, user, size = "sm", className }: Ac
 
   return (
     <span className={`inline-flex items-center gap-1 min-w-0 ${className ?? ""}`} title={title}>
-      {channelIcon}
       {glyph}
       {body}
     </span>

@@ -800,6 +800,8 @@ describe("GET /workflow-runs/:id — actor enrichment (issue #205)", () => {
   function makeDetailDb(opts: {
     triggeredBy?: string;
     user?: { login?: string; name?: string | null; avatarUrl?: string | null } | null;
+    /** `null`: a legacy row with no actor type. Default `github` when there is a triggeredBy. */
+    actorType?: string | null;
   }): StateDb {
     const findByLogin = vi.fn(() => opts.user ?? null);
     return {
@@ -814,7 +816,8 @@ describe("GET /workflow-runs/:id — actor enrichment (issue #205)", () => {
           phaseHistory: [],
           status: "succeeded",
           triggeredBy: opts.triggeredBy,
-          triggerActorType: opts.triggeredBy ? "github" : undefined,
+          triggerActorType:
+            opts.actorType === null ? undefined : (opts.actorType ?? (opts.triggeredBy ? "github" : undefined)),
           startedAt: "",
           updatedAt: "",
         })),
@@ -852,6 +855,18 @@ describe("GET /workflow-runs/:id — actor enrichment (issue #205)", () => {
       name: "The Octocat",
       avatarUrl: "https://a.png",
     });
+  });
+
+  it("resolves a GitHub identity only for a GitHub (or legacy untyped) actor, never a Slack or Jira handle", async () => {
+    const user = { login: "octocat", name: "The Octocat", avatarUrl: "https://a.png" };
+    for (const [actorType, resolved] of [["slack", false], ["jira", false], ["cron", false], [null, true]] as const) {
+      const db = makeDetailDb({ triggeredBy: "octocat", user, actorType });
+      const findByLogin = (db as unknown as { users: { findByLogin: ReturnType<typeof vi.fn> } }).users.findByLogin;
+      const app = createAdminRoutes(db, mockSessions, mockSessions, makeConfig({ adminPassword: "" }));
+      const body = (await (await request(app, "/workflow-runs/r1")).json()) as { triggeredByUser: unknown };
+      expect(body.triggeredByUser, String(actorType)).toEqual(resolved ? user : null);
+      expect(findByLogin.mock.calls.length > 0, String(actorType)).toBe(resolved);
+    }
   });
 
   it("skips the users lookup and returns null when the run has no triggeredBy", async () => {

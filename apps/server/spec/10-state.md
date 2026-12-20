@@ -204,7 +204,13 @@ operator's blocks *today* (`clampRepoPolicyLeaves`, the dispatch sanitizers):
 a leaf still within bounds is kept, so a budget the operator has since
 loosened doesn't retroactively widen the run, and a leaf the operator's new
 ceiling undercuts is dropped, so the tighter operator value binds the resumed
-run. `context.runSettings` (`run-settings.ts`) records the ceilings the run was
+run. Every execution also re-checks the recorded leaves against the operator's
+`repoConfig` policy *today* (`appliedUnderCurrentPolicy`): with `enabled: false`
+every applied leaf, the services and the asset tree are dropped; otherwise the
+model / variant / approval / autonomy-gate / disabled / notification / sandbox
+leaves go back through the dispatch sanitizer (`allowKeys`, `allowedModels`), a
+block whose key is no longer allowed is dropped, and `allowAssets: false` drops
+the asset tree and the run's composed agent-context snapshot. `context.runSettings` (`run-settings.ts`) records the ceilings the run was
 dispatched under (effective approval map, fix budgets, dependency merge
 bounds, review trigger / drafts / generated paths); admission compares them
 with the repo's current settings (see [Workflow engine](/spec/06-workflow-engine)). It is *persisted* rather than re-derived on read because the layer is
@@ -667,7 +673,12 @@ First-class user identity, populated on every dashboard login (GitHub +
 Slack OAuth). An **additive enrichment** table: every actor column elsewhere
 (`workflow_runs.triggered_by`, `executions.triggered_by`,
 `workflow_approvals.responded_by`, `cron_overrides.updated_by`) stays free-text
-`login`, and this row is resolved by LEFT-JOIN on `login`. `github_id` /
+`login`, and this row is resolved by LEFT-JOIN on `login` — for a GitHub actor
+only (`trigger_actor_type` / `actor_type` `github`, or null on a legacy row):
+the run detail and the activity feed never describe a Slack, Jira, CLI, cron,
+admin or system handle with a GitHub row, since a Slack name can equal some
+GitHub login, and the dashboard's `ActorChip` drops a `users` identity for
+those types too. `github_id` /
 `slack_user_id` are the stable upsert keys; `email` is captured as the future
 outbound-email hook (nothing sends yet) and is **indexed but NOT unique**
 (shared corporate mailboxes + many null Slack-only rows would collide a UNIQUE
