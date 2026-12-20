@@ -132,6 +132,80 @@ describe("ImageAllowlist", () => {
     const a = ImageAllowlist.of(["docker.io/library/postgres:*"]);
     expect(a.permits("evil.example.com/library/postgres:16")).toBe(false);
   });
+
+  it("reads a first component with a port as a registry host, as docker does", () => {
+    const a = ImageAllowlist.of(["docker.io/library/postgres:*"]);
+    expect(a.permits("postgres:5000/evil")).toBe(false);
+    expect(a.permits("postgres:5000/evil:latest")).toBe(false);
+    expect(a.permits("localhost/postgres:16")).toBe(false);
+  });
+
+  it("treats docker.io and docker.io/library spellings of one repository as equal", () => {
+    const a = ImageAllowlist.of(["postgres:*"]);
+    expect(a.permits("docker.io/library/postgres:16")).toBe(true);
+    expect(a.permits("docker.io/postgres:16")).toBe(true);
+    expect(a.permits("index.docker.io/library/postgres:16")).toBe(true);
+    expect(a.permits("library/postgres")).toBe(true);
+    expect(a.permits("docker.io/library/postgresql:16")).toBe(false);
+  });
+
+  it("matches the repository exactly, never by string prefix", () => {
+    const a = ImageAllowlist.of(["docker.io/library/postgres"]);
+    expect(a.permits("postgres:16")).toBe(true);
+    expect(a.permits("postgres/evil:16")).toBe(false);
+    expect(a.permits("postgres-evil:16")).toBe(false);
+  });
+
+  it("handles digests", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const wildcard = ImageAllowlist.of(["docker.io/library/postgres:*"]);
+    expect(wildcard.permits(`postgres@${digest}`)).toBe(true);
+    expect(wildcard.permits(`postgres:16@${digest}`)).toBe(true);
+    expect(wildcard.permits(`redis@${digest}`)).toBe(false);
+
+    // A tag-pinned pattern does not admit a digest: docker pulls by the digest.
+    const pinnedTag = ImageAllowlist.of(["docker.io/library/postgres:16"]);
+    expect(pinnedTag.permits("postgres:16")).toBe(true);
+    expect(pinnedTag.permits(`postgres:16@${digest}`)).toBe(false);
+    expect(pinnedTag.permits("postgres:17")).toBe(false);
+
+    const pinnedDigest = ImageAllowlist.of([`docker.io/library/postgres@${digest}`]);
+    expect(pinnedDigest.permits(`postgres@${digest}`)).toBe(true);
+    expect(pinnedDigest.permits(`postgres@sha256:${"b".repeat(64)}`)).toBe(false);
+    expect(pinnedDigest.permits("postgres:16")).toBe(false);
+  });
+
+  it("keeps a registry port in the repository and reads the tag after the last colon", () => {
+    const a = ImageAllowlist.of(["registry.example.com:5000/team/db:*"]);
+    expect(a.permits("registry.example.com:5000/team/db:1.2")).toBe(true);
+    expect(a.permits("registry.example.com:5000/team/db")).toBe(true);
+    expect(a.permits("registry.example.com/team/db:1.2")).toBe(false);
+    expect(a.permits("registry.example.com:5001/team/db:1.2")).toBe(false);
+  });
+
+  it("refuses references docker would not parse the same way", () => {
+    const a = ImageAllowlist.of(["docker.io/library/postgres:*"]);
+    for (const bad of [
+      "",
+      "Postgres:16",
+      "postgres:",
+      "postgres::16",
+      "postgres:16:17",
+      "-postgres:16",
+      "postgres@sha256:short",
+      "postgres 16",
+      "/postgres",
+      "postgres//x",
+    ]) {
+      expect(a.permits(bad), bad).toBe(false);
+    }
+  });
+
+  it("an invalid pattern admits nothing", () => {
+    const a = ImageAllowlist.of(["Not A Pattern", "docker.io/library/redis:*"]);
+    expect(a.permits("Not A Pattern")).toBe(false);
+    expect(a.permits("redis:7")).toBe(true);
+  });
 });
 
 const spec = (over: Partial<ServiceSpec> & { name: string }): ServiceSpec => ({

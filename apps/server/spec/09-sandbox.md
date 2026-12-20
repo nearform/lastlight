@@ -1077,6 +1077,14 @@ services:
 **Bounded by the operator**, `repoConfig.allowedImages` — registry-qualified and
 **deny-all by default**, the inverse polarity of `allowedModels`
 (see [Configuration](/spec/02-configuration)). Inert until images are listed.
+Both the pattern and the requested image are parsed with docker's reference
+grammar (`parseImageRef`): the first `/` component is a registry only when it has
+a `.` or a `:` (port) or is `localhost`, the tag follows the last `:` of the last
+path component, the digest follows `@`. They match on the normalised repository
+(`docker.io/library/<name>` for a bare name); a reference that does not parse is
+refused. A pattern with no tag or a `:*` tag admits any tag or digest of that
+repository, a pinned tag admits that tag with no digest, a pinned digest admits
+that digest.
 
 ### The model
 
