@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { githubAccess, isJiraRun, jiraEffects, JIRA_POST_EFFECT, type JiraPostResult } from "#src/workflows/durable/lib/jira.js";
 import type { JiraClient } from "#src/engine/jira/client.js";
-import { markdownToAdf } from "#src/engine/jira/adf.js";
+import { markdownToAdf, restrictMentions, type AdfDoc, type AdfNode } from "#src/engine/jira/adf.js";
 import { makeTestDb } from "../../helpers/state-db.js";
 
 describe("githubAccess", () => {
@@ -76,6 +76,20 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
     const { client } = ticket([{ id: "10150", author: "acct-bot", markdown: "# Spec" }]);
     const { call } = await setup(client);
     expect(await call("# Spec")).toMatchObject({ ok: true, commentId: "10150" });
+    expect(client.addComment).not.toHaveBeenCalled();
+  });
+
+  it("adopts a landed comment with mentions, though Jira stores them differently from what was sent (#639)", async () => {
+    const markdown = "Comment `[~accountid:acct-bot] build` to start. cc [~accountid:acct-ceo]";
+    // As Jira keeps it: the bot's own mention with its name filled in, anyone else's as the token in text.
+    const named = (n: AdfNode): AdfNode =>
+      n.type === "mention" ? { ...n, attrs: { ...n.attrs, text: "@LastLight Test", accessLevel: "" } } : n.content ? { ...n, content: n.content.map(named) } : n;
+    const sent = restrictMentions(markdownToAdf(markdown), new Set(["acct-bot"]));
+    const stored: AdfDoc = { ...sent, content: sent.content.map(named) };
+    const { client, comments } = ticket();
+    comments.push({ id: "10160", authorAccountId: "acct-bot", body: stored as never, created: DURING_RUN });
+    const { call } = await setup(client);
+    expect(await call(markdown)).toMatchObject({ ok: true, commentId: "10160" });
     expect(client.addComment).not.toHaveBeenCalled();
   });
 

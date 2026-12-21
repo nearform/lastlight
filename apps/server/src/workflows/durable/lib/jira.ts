@@ -5,7 +5,7 @@
 import type { GitAccessProfile } from "lastlight-workflow-engine";
 import type { AppEffect, Json, WorkflowContext } from "lastlight-workflow-engine/durable";
 import type { JiraClient } from "../../../engine/jira/client.js";
-import { adfToMarkdown, markdownToAdf, type AdfDoc } from "../../../engine/jira/adf.js";
+import { adfToMarkdown, markdownToAdf, restrictMentions, type AdfDoc } from "../../../engine/jira/adf.js";
 import { parseJiraTrigger } from "../../../notify/run-subject.js";
 import type { StateDb } from "../../../state/db.js";
 import { logger } from "../../../logging/logger.js";
@@ -101,19 +101,30 @@ async function postTopLevel(
 }
 
 /**
+ * A comment as markdown, with every mention as its `[~accountid:…]` token. What
+ * Jira stores differs from what was sent in exactly that (#639): it fills in a
+ * mention's name, and the client sends any mention but the bot's own as the
+ * token in text. Both forms read the same here.
+ */
+function comparable(doc: AdfDoc): string {
+  return adfToMarkdown(restrictMentions(doc, NO_MENTIONS));
+}
+const NO_MENTIONS: ReadonlySet<string> = new Set();
+
+/**
  * The id of the bot's own top-level comment with this text, posted at or after
  * `since` (the run's start), among the ticket's latest, if there is one.
  * Compared as markdown, since Jira may hand back the document reshaped; the
  * bot's account is fetched only for a match.
  */
 async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc, since: number): Promise<string | undefined> {
-  const text = adfToMarkdown(body);
+  const text = comparable(body);
   const same = (await client.getRecentComments(key, RECENT_COMMENTS)).filter(
     (c) =>
       c.parentId === undefined &&
       c.created !== undefined &&
       Date.parse(c.created) >= since &&
-      adfToMarkdown(c.body) === text,
+      comparable(c.body) === text,
   );
   if (same.length === 0) return undefined;
   const bot = (await client.myself()).accountId;
