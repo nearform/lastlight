@@ -6,6 +6,7 @@ import { adfToMarkdown } from "#src/engine/jira/adf.js";
 import type { WorkflowRun } from "#src/state/workflow-run-store.js";
 
 const SITE = "acme.atlassian.net";
+const BOT = "last-light[bot]";
 
 /** A ticket in `status`, whose workflow offers `moves` (target statuses) from there. */
 function fakeJira(status: string, moves: string[]) {
@@ -35,6 +36,7 @@ function sync(client: object, latestBuild: Partial<WorkflowRun> | null = null) {
     transitions: { started: "In Progress", prOpened: "In Review", merged: "Done" },
     db: db as never,
     publicUrl: "https://ll.example",
+    botLogin: BOT,
   });
 }
 
@@ -49,7 +51,8 @@ const pr = (action: string, over: Partial<NonNullable<PullRequestEvent["pull_req
     title: "Single sign-on",
     body: "Jira: [KAN-7](https://acme.atlassian.net/browse/KAN-7)\n\n<!-- lastlight:jira KAN-7 -->",
     html_url: "https://github.com/acme/widget/pull/42",
-    head: { ref: "lastlight/jira-kan-7" },
+    user: { login: BOT },
+    head: { ref: "lastlight/jira-kan-7", repo: { full_name: "acme/widget" } },
     ...over,
   },
 });
@@ -58,8 +61,8 @@ describe("ticketOfPullRequest", () => {
   it("reads the marker, else the jira- branch, else nothing", () => {
     expect(ticketOfPullRequest(pr("opened").pull_request)).toBe("KAN-7");
     expect(ticketOfPullRequest(pr("opened", { body: "no marker" }).pull_request)).toBe("KAN-7");
-    expect(ticketOfPullRequest(pr("opened", { body: "", head: { ref: "lastlight/42-sso" } }).pull_request)).toBeUndefined();
-    expect(ticketOfPullRequest(pr("opened", { body: null, head: { ref: "feature/x" } }).pull_request)).toBeUndefined();
+    expect(ticketOfPullRequest(pr("opened", { body: "", head: { ref: "lastlight/42-sso", repo: { full_name: "acme/widget" } } }).pull_request)).toBeUndefined();
+    expect(ticketOfPullRequest(pr("opened", { body: null, head: { ref: "feature/x", repo: { full_name: "acme/widget" } } }).pull_request)).toBeUndefined();
   });
 });
 
@@ -135,9 +138,24 @@ describe("JiraSync.onPullRequest", () => {
     expect(calls).toEqual(["comment KAN-7 in 10500: [PR #42](https://github.com/acme/widget/pull/42) was closed without merging."]);
   });
 
+  it.each([
+    ["someone else's PR", { user: { login: "mallory" } }],
+    ["a fork PR", { head: { ref: "lastlight/jira-kan-7", repo: { full_name: "mallory/widget" } } }],
+    ["a PR whose fork is gone", { head: { ref: "lastlight/jira-kan-7", repo: null } }],
+    ["another bot's PR", { user: { login: "dependabot[bot]" } }],
+  ] as const)("does nothing for %s, though it carries the marker and the jira- branch", async (_name, over) => {
+    const { client, calls } = fakeJira("In Progress", ["In Review", "Done"]);
+    const s = sync(client, { id: "run-1", context: { jira: { threadRootId: "10500" } } } as never);
+    await s.onPullRequest(pr("opened", over));
+    await s.onPullRequest(pr("closed", { ...over, merged: true }));
+    await s.onPullRequest(pr("closed", { ...over, merged: false }));
+    expect(calls).toEqual([]);
+    expect(client.getIssue).not.toHaveBeenCalled();
+  });
+
   it("does nothing for a PR with no ticket", async () => {
     const { client, calls } = fakeJira("To Do", ["In Progress"]);
-    await sync(client).onPullRequest(pr("opened", { body: "", head: { ref: "lastlight/42-sso" } }));
+    await sync(client).onPullRequest(pr("opened", { body: "", head: { ref: "lastlight/42-sso", repo: { full_name: "acme/widget" } } }));
     expect(calls).toEqual([]);
   });
 });

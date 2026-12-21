@@ -1497,6 +1497,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
       site: new URL(config.jira.siteUrl).host,
       transitions: config.jira.transitions,
       db,
+      botLogin: config.botLogin,
       ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
     });
     registry.register(

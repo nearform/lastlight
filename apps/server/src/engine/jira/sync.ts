@@ -15,7 +15,13 @@
  *   transition: which status it goes back to is the team's call.
  *
  * A PR's ticket comes from the `<!-- lastlight:jira KEY -->` marker its body
- * carries (`subject-vars.ts`), else from its `lastlight/jira-<key>` branch.
+ * carries (`subject-vars.ts`), else from its `lastlight/jira-<key>` branch. That
+ * names the ticket; it proves nothing about who opened the PR, and anyone who
+ * can open one on a managed repo (a fork PR on an open-source repo) can write
+ * either. So a PR is followed only when it is the bot's own: authored by the
+ * App's bot login, from a branch in the repo itself, not a fork. Every PR Last
+ * Light opens is. Otherwise a PR would get Jira writes past `allowedAccountIds`,
+ * which keeps every other one behind a known account.
  *
  * A status is named, not a transition: transition names differ between
  * workflows, status names are what a board shows. A move is made only when the
@@ -51,6 +57,8 @@ export interface JiraSyncDeps {
   db: StateDb;
   /** For the remote link to a run; none without it. */
   publicUrl?: string;
+  /** The App's bot login (`<botName>[bot]`): the only author whose PRs a ticket follows. */
+  botLogin: string;
 }
 
 /** The parts of a `pull_request` webhook payload the sync reads. */
@@ -62,7 +70,8 @@ export interface PullRequestEvent {
     body?: string | null;
     html_url?: string;
     merged?: boolean;
-    head?: { ref?: string };
+    user?: { login?: string };
+    head?: { ref?: string; repo?: { full_name?: string } | null };
   };
   repository?: { full_name?: string };
 }
@@ -104,6 +113,19 @@ export class JiraSync {
     const key = ticketOfPullRequest(pr);
     if (!pr || !key) return;
     const repo = event.repository?.full_name ?? "";
+    // Only the bot's own PR, from this repo: the marker and branch name the
+    // ticket but anyone can write them (see the module comment).
+    const own = pr.user?.login === this.deps.botLogin && !!repo && pr.head?.repo?.full_name === repo;
+    if (!own) {
+      log.info("Not following a PR on its Jira ticket: not the bot's own", {
+        key,
+        repo,
+        pr: pr.number,
+        author: pr.user?.login,
+        head: pr.head?.repo?.full_name ?? null,
+      });
+      return;
+    }
     if (event.action === "opened") {
       await this.step("link the PR", key, async () => {
         if (!pr.html_url) return;

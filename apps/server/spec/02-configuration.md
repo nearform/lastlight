@@ -776,7 +776,11 @@ remote link to the run), `prOpened` when its PR opens (with a link to the PR),
 names, which differ between workflows: the ticket moves only when its workflow
 offers a transition straight to that status from where it is; otherwise the
 move is logged at `warn` and skipped. An unset key is no move, and a PR closed
-without merging moves nothing (one comment in the build's thread says so).
+without merging moves nothing (one comment in the build's thread says so). Only
+the bot's own PRs are followed (authored by the App's bot login, from a branch
+in the repo, not a fork): the marker and branch name a ticket, but anyone who
+can open a PR could write them, and a PR's Jira writes would then get past
+`allowedAccountIds`.
 
 Which workflow a Jira ticket reaches is each workflow's own `on:` (#435
 Phase 6): an intent matcher with `in: ["jira"]`, or a `ticket.labeled` event.

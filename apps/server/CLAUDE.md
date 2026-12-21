@@ -363,7 +363,8 @@ src/
                         `lastlight-state`), sync.ts (`JiraSync`: a build's
                         ticket follows it — `jira.transitions` on run start /
                         PR opened / merged, remote links to the run and PR, a
-                        comment when a PR closes unmerged; fed by the durable
+                        comment when a PR closes unmerged; only the bot's
+                        own PRs, never a fork's or anyone else's; fed by the durable
                         boot's `ticketSync` hook and the GitHub connector's
                         `onPullRequestLifecycle`).
   workflows/            See src/workflows/CLAUDE.md. Dispatch-time policy
