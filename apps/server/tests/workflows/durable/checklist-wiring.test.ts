@@ -23,6 +23,7 @@ import type { SlackConnector } from "#src/connectors/index.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import type { ProgressModel } from "#src/notify/index.js";
 import { registerRunEngine, type StateDb } from "#src/state/db.js";
+import type { WorkflowRun } from "#src/state/workflow-run-store.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { createAdmissionController } from "#src/workflows/admission.js";
 import { bootDurable, type DurableBoot } from "#src/workflows/durable/boot.js";
@@ -118,6 +119,7 @@ function start(opts: {
   qaChecks?: { n: number };
   qa?: boolean;
   artifactUrlKey?: Buffer;
+  ticketSync?: { onRunStart(run: WorkflowRun): Promise<void> };
 }) {
   const boot = bootDurable({
     db,
@@ -136,6 +138,7 @@ function start(opts: {
     },
     publicUrl: "https://ll.example",
     ...(opts.artifactUrlKey ? { artifactUrlKey: opts.artifactUrlKey } : {}),
+    ...(opts.ticketSync ? { ticketSync: opts.ticketSync } : {}),
     engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
   });
   boots.push(boot);
@@ -173,6 +176,39 @@ const issueRun = (id: string, workflow: string) => ({
 });
 
 describe("durable checklist on GitHub", () => {
+  it("tells the ticket sync a run started even when starting its checklist throws (#501, phase 3)", async () => {
+    // A failed post is swallowed by the notifier (best effort); what throws is
+    // the checklist's own state write, here failing once.
+    const gh = fakeGitHub();
+    const mergeScratch = db.runs.mergeScratch.bind(db.runs);
+    let failed = false;
+    const spy = vi.spyOn(db.runs, "mergeScratch").mockImplementation(async (id, patch) => {
+      if (!failed && patch && "checklist" in patch) {
+        failed = true;
+        throw new Error("database is locked");
+      }
+      return mergeScratch(id, patch);
+    });
+    const started: string[] = [];
+    const def = define("checklist-sync", true);
+    const { boot, admission } = start({
+      defs: [def],
+      agent: agent(RESULT),
+      github: gh.github,
+      ticketSync: { onRunStart: async (run) => void started.push(run.id) },
+    });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-s1", def.name));
+    await admission.admitNext();
+    try {
+      await waitFor(boot, async () => started.length > 0, "the ticket sync's run start");
+      expect(failed).toBe(true);
+      expect(started).toEqual(["wr-s1"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("seeds one comment, edits it in place across a park and a second boot, sets the footer, and checks the host once", async () => {
     const gh = fakeGitHub();
     const def = define("checklist-demo", true);

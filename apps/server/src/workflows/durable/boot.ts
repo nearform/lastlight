@@ -275,9 +275,14 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     // Before the run's first turn, never again (a park and resume does not
     // re-admit from scratch): a branch an earlier run of this issue left on
     // GitHub, which this run's fresh-from-base checkout could not publish over.
-    if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
-    await checklist.start(run, def);
-    await deps.ticketSync?.onRunStart(run);
+    try {
+      if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
+      await checklist.start(run, def);
+    } finally {
+      // The ticket's start (status, run link) doesn't depend on the checklist
+      // posting: the bridge starts the run either way, and nothing retries this.
+      await deps.ticketSync?.onRunStart(run);
+    }
   };
   const clearLeftoverBranch = async (run: WorkflowRun): Promise<void> => {
     const github = deps.transport.github;
