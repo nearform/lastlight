@@ -36,7 +36,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		</li>
 		<li>
 			Quote a value that contains a space before a <code>#</code>, or spaces at either end:
-			<code>"…"</code> and <code>'…'</code> keep everything between the quotes.
+			<code>'…'</code> keeps everything between the quotes, and in <code>"…"</code> a backslash
+			escapes <code>"</code>, <code>\</code> and <code>$</code> (<code>"say \"hi\""</code>).
 		</li>
 		<li>
 			Put a value containing <code>$</code> in single quotes (<code>'pas$word'</code>): unquoted or in

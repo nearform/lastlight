@@ -7,11 +7,15 @@
  *
  * - Blank lines and lines starting with `#` are skipped; an `export ` prefix
  *   is dropped.
- * - A quoted value (`"…"` or `'…'`) is taken as written between its quotes,
- *   `#` included; anything after the closing quote (a comment) is dropped.
- * - An unquoted value ends at a `#` that follows whitespace, as in the shell:
+ * - The value is read as the shell reads a word: quoted and unquoted parts
+ *   join (`"a"b` is `ab`); `'…'` is literal; in `"…"` a backslash escapes
+ *   `"`, `\`, `$` and `` ` `` and is kept before anything else; outside quotes
+ *   it escapes the next character.
+ * - Unquoted whitespace followed by `#` starts a comment, as in the shell:
  *   `URL=https://x   # note` is `https://x`, while `a#b` keeps its `#`.
- * - Values are not expanded (`$VAR`, `\n` stay as written).
+ *   Other whitespace inside an unquoted value is kept, as compose keeps it
+ *   (the shell would refuse the line).
+ * - Nothing is expanded: unlike the shell, `$VAR` stays as written.
  */
 export function parseDotEnv(text: string): Record<string, string> {
   const vars: Record<string, string> = {};
@@ -28,13 +32,45 @@ export function parseDotEnv(text: string): Record<string, string> {
 
 /** One value, as it follows the `=`. */
 function parseValue(value: string): string {
-  const v = value.trimStart();
-  const quote = v[0];
-  if (quote === '"' || quote === "'") {
-    const close = v.indexOf(quote, 1);
-    if (close !== -1) return v.slice(1, close);
+  let i = value.length - value.trimStart().length;
+  // `KEY= # note`: a comment where the value would start.
+  if (i > 0 && value[i] === "#") return "";
+  let out = "";
+  while (i < value.length) {
+    const c = value[i];
+    if (c === "'" || c === '"') {
+      const end = closingQuote(value, i);
+      // An unterminated quote is just a character.
+      if (end === -1) {
+        out += c;
+        i++;
+        continue;
+      }
+      const inside = value.slice(i + 1, end);
+      out += c === "'" ? inside : inside.replace(/\\(["\\$`])/g, "$1");
+      i = end + 1;
+    } else if (c === "\\" && i + 1 < value.length) {
+      out += value[i + 1];
+      i += 2;
+    } else if (/\s/.test(c)) {
+      const rest = value.slice(i).trimStart();
+      if (rest === "" || rest[0] === "#") break;
+      out += value.slice(i, value.length - rest.length);
+      i = value.length - rest.length;
+    } else {
+      out += c;
+      i++;
+    }
   }
-  // Searched on the value as given, so `KEY= # note` is empty but `KEY=#x` is `#x`.
-  const comment = value.search(/\s#/);
-  return (comment === -1 ? value : value.slice(0, comment)).trim();
+  return out;
+}
+
+/** The index of the quote closing the one at `open`, or -1; in `"…"` a backslash escapes the next character. */
+function closingQuote(value: string, open: number): number {
+  const quote = value[open];
+  for (let i = open + 1; i < value.length; i++) {
+    if (quote === '"' && value[i] === "\\") i++;
+    else if (value[i] === quote) return i;
+  }
+  return -1;
 }
