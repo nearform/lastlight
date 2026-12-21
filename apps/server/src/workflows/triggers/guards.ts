@@ -307,19 +307,20 @@ export const slackRepoOptional: Guard = defineGuard("slackRepoOptional", ({ clas
 
 /**
  * One active run of a workflow per Jira ticket (#501): asked for another while
- * one is in progress, the requester is pointed at the running one's thread
- * (`message` gets the "in [its thread](…)" / "on this ticket" phrase). Each
+ * one is in progress, the requester is told so (`busy`) and, once the running
+ * one has a thread, pointed at it (`ask` … "in [its thread](…)"). Each
  * workflow gets its own named guard from this, so the trigger table and the
  * manifest say which one guards what.
  */
-function onePerTicket(name: string, message: (where: string) => string): Guard {
+function onePerTicket(name: string, busy: string, ask: string): Guard {
   return defineGuard(name, async ({ event, workflow, deps }) => {
     const jira = event.jira;
     if (!jira || !deps.db) return { run: true };
     const active = await deps.db.runs.activeForTrigger([workflow.name], `jira:${jira.site}:${jira.key}`);
     if (!active) return { run: true };
     const root = jiraThreadRootOf(active);
-    return { reply: message(root ? `in [its thread](${jira.url}?focusedCommentId=${root})` : "on this ticket") };
+    const pointer = root ? `: ${ask} in [its thread](${jira.url}?focusedCommentId=${root})` : "";
+    return { reply: `${busy}${pointer}. I can start another once it's done.` };
   });
 }
 
@@ -330,7 +331,8 @@ function onePerTicket(name: string, message: (where: string) => string): Guard {
  */
 export const oneExplorationPerTicket: Guard = onePerTicket(
   "oneExplorationPerTicket",
-  (where) => `An exploration is already in progress on this ticket: answer its latest question ${where}. I can start another once it's done.`,
+  "An exploration is already in progress on this ticket",
+  "answer its latest question",
 );
 
 /**
@@ -343,5 +345,6 @@ export const oneExplorationPerTicket: Guard = onePerTicket(
  */
 export const oneBuildPerTicket: Guard = onePerTicket(
   "oneBuildPerTicket",
-  (where) => `A build is already in progress on this ticket: follow it ${where}. I can start another once it's done.`,
+  "A build is already in progress on this ticket",
+  "follow it",
 );

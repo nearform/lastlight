@@ -472,21 +472,21 @@ describe("one active run per Jira ticket (#501)", () => {
     }) as unknown as GuardDeps["db"];
 
   it.each([
-    ["oneExplorationPerTicket", oneExplorationPerTicket, "explore", "An exploration is already in progress on this ticket: answer its latest question"],
-    ["oneBuildPerTicket", oneBuildPerTicket, "build", "A build is already in progress on this ticket: follow it"],
-  ] as const)("%s runs when no run of its workflow is live on the ticket, and replies with that run's thread when one is", async (name, guard, workflow, says) => {
+    ["oneExplorationPerTicket", oneExplorationPerTicket, "explore", "An exploration is already in progress on this ticket", "answer its latest question"],
+    ["oneBuildPerTicket", oneBuildPerTicket, "build", "A build is already in progress on this ticket", "follow it"],
+  ] as const)("%s runs when no run of its workflow is live on the ticket, and replies with that run's thread when one is", async (name, guard, workflow, busy, ask) => {
     expect(guard.guardName).toBe(name);
     lookups.length = 0;
     expect(await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db(null) } }))).toEqual({ run: true });
     expect(lookups).toEqual([[[workflow], "jira:acme.atlassian.net:KAN-7"]]);
 
     const live = { id: "run-1", context: { jira: { threadRootId: "10500" } } };
-    const busy = (await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db(live) } }))) as { reply: string };
-    expect(busy.reply).toBe(`${says} in [its thread](https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10500). I can start another once it's done.`);
+    const threaded = (await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db(live) } }))) as { reply: string };
+    expect(threaded.reply).toBe(`${busy}: ${ask} in [its thread](https://acme.atlassian.net/browse/KAN-7?focusedCommentId=10500). I can start another once it's done.`);
 
-    // No thread yet (a run the label started, before its checklist posted): the ticket.
+    // No thread yet (a run the label started, before its checklist posted): just that it's busy.
     const unthreaded = (await guard.evaluate(input({ workflow, event: { source: "jira", jira }, deps: { db: db({ id: "run-2", context: {} }) } }))) as { reply: string };
-    expect(unthreaded.reply).toBe(`${says} on this ticket. I can start another once it's done.`);
+    expect(unthreaded.reply).toBe(`${busy}. I can start another once it's done.`);
   });
 
   it("lets anything off Jira through, and runs when it can't look", async () => {

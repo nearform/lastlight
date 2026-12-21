@@ -2516,7 +2516,7 @@ Comment from Ann:
 }
 `;
 
-exports[`router golden: today's routing, pinned > jira: comment build → not available reply 1`] = `
+exports[`router golden: today's routing, pinned > jira: comment build with a build in progress → reply 1`] = `
 {
   "calls": [
     {
@@ -2549,7 +2549,70 @@ Comment from Ann:
   ],
   "route": {
     "action": "reply",
-    "message": "\`build\` isn't available from Jira yet — I can answer questions about this ticket.",
+    "message": "A build is already in progress on this ticket. I can start another once it's done.",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > jira: comment build → build 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "@last-light what does this do?",
+        {
+          "issueTitle": "Ticket title",
+        },
+      ],
+      "fn": "classifyComment",
+    },
+    {
+      "args": [
+        "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
+
+> Ticket description
+
+Earlier comments, oldest first:
+
+Jira user (unknown account):
+> earlier comment
+
+Comment from Ann:
+@last-light what does this do?",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "handler",
+    "context": {
+      "_routeKey": "jira.ticket_comment",
+      "body": "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
+
+> Ticket description
+
+Earlier comments, oldest first:
+
+Jira user (unknown account):
+> earlier comment",
+      "commentBody": "@last-light what does this do?",
+      "jira": {
+        "commentId": "c-1",
+        "key": "APP-9",
+        "threadRootId": "c-0",
+        "url": "https://acme.atlassian.net/browse/APP-9",
+      },
+      "repo": "acme/app",
+      "sender": "Ann",
+      "source": "jira",
+      "title": "Ticket title",
+      "triggerId": "jira:acme.atlassian.net:APP-9",
+    },
+    "handler": "build",
   },
 }
 `;
@@ -2676,6 +2739,44 @@ Jira user (unknown account):
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
     "handler": "issue-comment",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > jira: comment review → not available reply 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "@last-light what does this do?",
+        {
+          "issueTitle": "Ticket title",
+        },
+      ],
+      "fn": "classifyComment",
+    },
+    {
+      "args": [
+        "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
+
+> Ticket description
+
+Earlier comments, oldest first:
+
+Jira user (unknown account):
+> earlier comment
+
+Comment from Ann:
+@last-light what does this do?",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "reply",
+    "message": "\`review\` isn't available from Jira yet — I can answer questions about this ticket.",
   },
 }
 `;
