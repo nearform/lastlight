@@ -1,14 +1,15 @@
 /**
  * Minimal `.env` loader for the eval harness (no dotenv dependency).
  *
- * Reads the repo-root `.env` (KEY=VALUE lines) and sets any keys not already
- * present in `process.env`. The provider key (OPENAI_API_KEY / ANTHROPIC_…)
+ * Reads the repo-root `.env` (KEY=VALUE lines, parsed as core reads one:
+ * `parseDotEnv`) and sets any keys not already present in `process.env`. The provider key (OPENAI_API_KEY / ANTHROPIC_…)
  * lives there for local dev; the eval needs it to make real model calls.
  */
 
 import { readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { parseDotEnv } from "lastlight-core/evals";
 import { builtinModelsPath } from "./paths.js";
 
 let loaded = false;
@@ -31,16 +32,7 @@ export function loadDotEnv(root = process.cwd()): void {
   loaded = true;
   const path = join(root, ".env");
   if (!existsSync(path)) return;
-  for (const raw of readFileSync(path, "utf8").split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let val = line.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
-    }
+  for (const [key, val] of Object.entries(parseDotEnv(readFileSync(path, "utf8")))) {
     if (process.env[key] === undefined) process.env[key] = val;
   }
 }
