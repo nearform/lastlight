@@ -164,7 +164,8 @@ unless the key is on the one trusted list,
   `maxAttempts`, `flakyDeferrals`, `maxFlakyDeferrals`, `settledCheckCount`,
   `gate.*`, `timeouts.*`, `fix.maxAttempts`, `dependencies.minSettledChecks`,
   `review.cycles`), 40-hex shas (`headSha`, `priorReviewSha`), GitHub names
-  (`owner`, `repo`, `defaultRepo`, `newIssueRepo`, `sender`, `botMention`), a
+  (`owner`, `repo`, `defaultRepo`, `newIssueRepo`, `sender`, `botMention` — or,
+  on a Jira run, the bot's `[~accountid:…]` mention token), a
   strict git ref (`branch`, `baseBranch`: a fork's branch name is
   author-chosen), harness paths (`issueDir`, `notesFile`, `verifyScript`,
   `taskId`), enums (`checksState`, `baseChecksState`, `priorReviewState`,

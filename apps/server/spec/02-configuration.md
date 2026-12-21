@@ -781,6 +781,16 @@ request no workflow declares is answered "`<intent>` isn't available from
 Jira yet". Disabling a workflow simply removes its triggers; nothing else has
 to be remapped.
 
+On a Jira run, `botMention` (how messages and skills tell people to address the
+bot) is the bot's Jira account as Jira's mention token, `[~accountid:<id>]`,
+rather than the GitHub handle (#639); the GitHub handle is the fallback when the
+account can't be looked up. The markdown → ADF converter renders the token as a
+real mention, taking it out of a code span it starts (`` `<token> approve` ``
+becomes the mention, then `approve` as code). A mention notifies its account, so
+the Jira client lets the bot mention **only itself**: every comment it writes
+has any other account's mention turned back into the plain-text token, whatever
+the agent wrote.
+
 ### Models and reasoning
 
 | Var | Purpose | Default |
