@@ -123,10 +123,10 @@ const areas = [
 
 	<section>
 		<h2>Re-auditing the fixes</h2>
-		<p class="section-desc">Security fixes are new code, and new code has new defects. After each round of fixes we audited again, then fixed what that found, four rounds in all. Later rounds re-read only the parts of the code the fixes changed, against the earlier results. Each round found fewer defects. Most of what the later rounds found was in code the earlier rounds had not reached, or in edges of the new controls.</p>
+		<p class="section-desc">Security fixes are new code, and new code has new defects. After each round of fixes we audited again, then fixed what that found, four rounds in all. Later rounds re-read only the parts of the code the fixes changed, against the earlier results. Each round found fewer defects. Most of what the later rounds found was in code the earlier rounds had not reached, or in edges of the new controls. All of them are fixed in <code>{fixedIn}</code>, including the critical and high findings from the last round, so no critical or high finding is open. The only findings not fixed are the out-of-scope items described above.</p>
 		<div class="table-wrap">
 			<table class="areas rounds">
-				<thead><tr><th>Round</th><th>Scope</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Total</th></tr></thead>
+				<thead><tr><th>Round</th><th>Scope</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Total</th><th>Status</th></tr></thead>
 				<tbody>
 					{rounds.map((r, i) => (
 						<tr>
@@ -137,6 +137,7 @@ const areas = [
 							<td>{r.medium}</td>
 							<td>{r.low}</td>
 							<td>{r.critical + r.high + r.medium + r.low}</td>
+							<td><span class="status fixed">Fixed in {fixedIn}</span></td>
 						</tr>
 					))}
 				</tbody>
