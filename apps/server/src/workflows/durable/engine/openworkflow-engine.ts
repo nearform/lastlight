@@ -53,6 +53,7 @@ import {
   type StepRetryPolicy,
 } from "lastlight-workflow-engine/durable";
 import { logger } from "../../../logging/logger.js";
+import { redactThrown } from "../../../security/secret-redaction.js";
 import { tablesOf } from "../../../state/client.js";
 import type { StateDb } from "../../../state/db.js";
 
@@ -261,6 +262,9 @@ export class OpenWorkflowEngine {
             id: run.id,
             input: (input ?? null) as Json,
           })) as never;
+        } catch (err) {
+          // OpenWorkflow persists the run's error; see `port().run`.
+          throw redactThrown(err);
         } finally {
           this.untrack(run.id, controller);
         }
@@ -423,7 +427,15 @@ export class OpenWorkflowEngine {
           // Checked before the body starts: a run cancelled between steps (or
           // during the history read above) must not begin a new side effect.
           if (signal.aborted) throw signal.reason as Error;
-          return raceAbort(fn({ signal }), signal);
+          try {
+            return await raceAbort(fn({ signal }), signal);
+          } catch (err) {
+            // The one place a step fails into OpenWorkflow, which persists the
+            // error's message and stack (a thrown string whole) on the attempt
+            // row. A command's stderr/stdout often rides that message, so every
+            // registered secret is masked here, before it is written.
+            throw redactThrown(err);
+          }
         }),
       waitForSignal: <T>(name: string, signalName: string, timeout?: string) =>
         step.waitForSignal<T>({ name, signal: signalName, ...(timeout ? { timeout: timeout as DurationString } : {}) }),

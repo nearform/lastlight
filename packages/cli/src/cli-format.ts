@@ -4,6 +4,7 @@
  * skipped when the caller passes `--json` (the command prints raw JSON itself).
  */
 import chalk from "chalk";
+import { sanitizeDeep, stripControl } from "./terminal-safe.js";
 
 /** Render an array of records as an aligned text table. */
 export function table(
@@ -92,17 +93,17 @@ export function execMark(success: boolean | undefined, stopReason?: string): str
  * Follow a server-sent-events endpoint, invoking `onEvent` for each `data:`
  * payload until the stream closes or the process is interrupted. Uses the
  * global `fetch` ReadableStream — no EventSource polyfill or extra dependency.
- * The token is passed as a `?token=` query param (the server's auth middleware
- * accepts it there for SSE, which can't set headers).
+ * The token goes in the `Authorization` header — never the URL, where a
+ * proxy's access log would keep it.
  */
 export async function followSSE(
   url: string,
   token: string,
   onEvent: (data: string) => void,
 ): Promise<void> {
-  const u = new URL(url);
-  if (token) u.searchParams.set("token", token);
-  const res = await fetch(u, { headers: { Accept: "text/event-stream" } });
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(new URL(url), { headers });
   if (!res.ok || !res.body) {
     throw new Error(`stream failed: ${res.status} ${res.statusText}`);
   }
@@ -124,9 +125,24 @@ export async function followSSE(
         .filter((l) => l.startsWith("data:"))
         .map((l) => l.slice(5).replace(/^ /, ""))
         .join("\n");
-      if (data) onEvent(data);
+      if (data) onEvent(terminalSafeEvent(data));
     }
   }
+}
+
+/**
+ * An SSE payload with every control character and escape sequence removed —
+ * inside a JSON payload's strings too, where an escaped `\u001b` would only
+ * become a real ESC once the caller parses it.
+ */
+export function terminalSafeEvent(data: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return stripControl(data);
+  }
+  return JSON.stringify(sanitizeDeep(parsed));
 }
 
 /**
@@ -151,4 +167,40 @@ export function renderServerHealth(h: ServerHealth): string {
   if (h.kind === "healthy") return chalk.green("healthy");
   if (h.kind === "unreachable") return chalk.red("unreachable");
   return chalk.yellow(`degraded: state storage not writable${h.since ? ` (since ${age(h.since)})` : ""}, no new work starts`);
+}
+
+/**
+ * What `/admin/api/auth-required` said, for `lastlight status`. Newer servers
+ * report `mode`: `on` (a login method is set), `refuse` (none is set, so the
+ * API answers every request with an error) or `disabled`
+ * (`LASTLIGHT_AUTH_DISABLED=true`, the API is open). An older server sends only
+ * `required`, which then decides between `on` and `disabled`.
+ */
+export type AuthStatus =
+  | { mode: "on"; methods: string[] }
+  | { mode: "refuse"; error?: string }
+  | { mode: "disabled" };
+
+export function authStatus(body: unknown): AuthStatus | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as { required?: unknown; mode?: unknown; error?: unknown; password?: unknown; slackOAuth?: unknown; githubOAuth?: unknown };
+  const mode = b.mode === "on" || b.mode === "refuse" || b.mode === "disabled"
+    ? b.mode
+    : b.required === true ? "on" : "disabled";
+  if (mode === "refuse") return typeof b.error === "string" ? { mode, error: b.error } : { mode };
+  if (mode === "disabled") return { mode };
+  const oauth = [b.slackOAuth === true ? "slack" : null, b.githubOAuth === true ? "github" : null].filter((m): m is string => m !== null);
+  // Older servers send no `password` flag; with no OAuth either, a password is
+  // the only login that could make auth required.
+  const password = b.password === true || (b.password === undefined && oauth.length === 0);
+  return { mode, methods: [...(password ? ["password"] : []), ...oauth] };
+}
+
+export function renderAuthStatus(a: AuthStatus): string {
+  if (a.mode === "on") return `${chalk.green("on")} ${chalk.dim(`(${a.methods.join(", ") || "login required"})`)}`;
+  if (a.mode === "refuse") {
+    return chalk.red("refusing all requests — no login method set") +
+      chalk.dim(" (set ADMIN_PASSWORD or Slack/GitHub OAuth on the server)");
+  }
+  return chalk.yellow("disabled — API open to anyone who can reach it (LASTLIGHT_AUTH_DISABLED=true)");
 }

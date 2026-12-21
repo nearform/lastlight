@@ -70,6 +70,7 @@ beforeEach(async () => {
     sessionsDir: "/tmp/sessions",
     adminPassword: "", // no password + no OAuth → auth open, no token plumbing
     adminSecret: "test-secret",
+    authDisabled: true,
   } as AdminConfig);
 });
 
@@ -169,6 +170,19 @@ describe("GET /admin/api/activity", () => {
       avatarUrl: "https://example.test/mona.png",
     });
     expect(res.body.users.ghost).toBeUndefined();
+  });
+
+  it("never enriches a Slack or Jira actor from the GitHub users table, even when the handle matches a login", async () => {
+    await db.users.getOrCreateUserByGithub({
+      githubId: 1,
+      login: "octocat",
+      name: "Mona Lisa",
+      avatarUrl: "https://example.test/mona.png",
+    });
+    await db.activity.record({ action: "login", actorLogin: "octocat", actorType: "slack" });
+    await db.activity.record({ action: "login", actorLogin: "octocat", actorType: "jira" });
+    const res = await get("/activity");
+    expect(res.body.users).toEqual({});
   });
 
   it("exposes the distinct verbs present", async () => {

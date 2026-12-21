@@ -9,7 +9,7 @@
  * Imported rather than read as text, unlike its sibling
  * `dashboard-config-mirror` — this module is deliberately pure (no React, no
  * DOM) precisely so the rule can be tested rather than asserted about. The
- * component and the pre-paint boot script in `index.html` both consume it.
+ * component and the pre-paint boot script in `public/theme-init.js` both consume it.
  */
 
 import { describe, it, expect } from "vitest";
@@ -81,13 +81,13 @@ describe("theme preference (issue #331)", () => {
   });
 
   it("keeps the boot script in step with the module", () => {
-    // The pre-paint script in index.html cannot import the bundle — it runs
+    // The pre-paint script (public/theme-init.js) cannot import the bundle — it runs
     // before it exists — so the resolution rule is duplicated there by
     // necessity. That makes it the one place this can silently drift, so pin
     // the two facts it has to get right: the storage key, and that it knows
     // `system` is a value rather than a theme name to set verbatim.
     const html = readFileSync(
-      join(import.meta.dirname, "../../dashboard/index.html"),
+      join(import.meta.dirname, "../../dashboard/public/theme-init.js"),
       "utf8",
     );
     expect(html).toContain(STORAGE_KEY);

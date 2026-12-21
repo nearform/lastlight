@@ -54,9 +54,9 @@
  * could not run and `[]` only when the range genuinely changed nothing. The
  * field being ABSENT from the envelope is the third fact — nobody asked.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { reasonOf } from "./errors.js";
 import { unifiedDiff, type ChangedPath, type FileHunks } from "./git.js";
@@ -236,6 +236,31 @@ const STATUS_CODE: Record<ChangedPath["status"], string> = {
 };
 
 /**
+ * Throw when any path component from `repo` (exclusive) down to `dir` is a
+ * symlink (lstat, never following one). Components that do not exist yet end
+ * the walk. A `dir` outside the checkout is the caller's explicit choice and
+ * is not walked.
+ */
+function assertNoLinkInRepo(repo: string, dir: string): void {
+  const root = resolve(repo);
+  const inside = relative(root, resolve(root, dir));
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return;
+  let cur = root;
+  for (const part of inside.split(sep)) {
+    cur = join(cur, part);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`${relative(root, cur)} is a symlink in the checkout; the diff is not staged through it`);
+    }
+  }
+}
+
+/**
  * Stage it. NEVER THROWS — see the module header; a caught failure becomes a
  * `degraded[]` entry, a `files: null` payload and a loud index.
  */
@@ -256,6 +281,10 @@ export function stageDiff(options: StageDiffOptions): StageDiffResult {
     const chunks = splitPatches(raw);
     const byPath = new Map(chunks.map((c) => [c.path, c]));
     const hunksByPath = new Map(options.hunks.map((h) => [h.path, h]));
+
+    // The checkout is the PR head's tree: `.lastlight` (or anything under it)
+    // may be a committed symlink. Refuse one before the recursive delete.
+    assertNoLinkInRepo(options.repo, absDir);
 
     // A fresh directory per run. The workspace is REUSED across runs
     // (`workspace: per-target-reuse`) and the cross-run refresh is
@@ -368,6 +397,7 @@ export function stageDiff(options: StageDiffOptions): StageDiffResult {
     // informative failure available. If even this cannot be written the
     // `degraded[]` entry below is still in the envelope.
     try {
+      assertNoLinkInRepo(options.repo, absDir);
       mkdirSync(absDir, { recursive: true });
       writeFileSync(join(absDir, DIFF_INDEX_NAME), renderFailedIndex(reason), "utf8");
     } catch {
@@ -379,6 +409,18 @@ export function stageDiff(options: StageDiffOptions): StageDiffResult {
     });
     return { payload, degraded };
   }
+}
+
+/**
+ * A changed path as it appears in the index. The names come from the PR, so a
+ * path that holds a control character, a backtick or a `|` is written as a
+ * JSON string with those characters escaped (`\n`, `\u0060`, `\u007c`): it
+ * can then neither start a line of its own nor close its code span or table
+ * cell. Any other path is a plain code span, exactly as written.
+ */
+function mdPath(path: string): string {
+  if (!/[\u0000-\u001f\u007f`|]/.test(path)) return `\`${path}\``;
+  return JSON.stringify(path).replace(/`/g, "\\u0060").replace(/\|/g, "\\u007c");
 }
 
 /** The index a survey opens first. Complete — every changed file, always. */
@@ -421,13 +463,13 @@ function renderIndex(staged: StagedDiff, options: StageDiffOptions): string {
     const status =
       file.renamedFrom === null
         ? STATUS_CODE[file.status]
-        : `${STATUS_CODE[file.status]} (from \`${file.renamedFrom}\`)`;
+        : `${STATUS_CODE[file.status]} (from ${mdPath(file.renamedFrom)})`;
     const ranges = file.hunks.length > 0 ? file.hunks.join(", ") : "—";
     const patch =
       file.patch === null
         ? `**NOT STAGED**${file.bytes > 0 ? ` (patch is ${file.bytes} bytes)` : ""}`
         : `\`${staged.dir}/${file.patch}\``;
-    lines.push(`| \`${file.path}\` | ${status} | ${ranges} | ${patch} |`);
+    lines.push(`| ${mdPath(file.path)} | ${status} | ${ranges} | ${patch} |`);
   }
   lines.push("");
 
@@ -446,7 +488,7 @@ function renderIndex(staged: StagedDiff, options: StageDiffOptions): string {
       `**${staged.skipped.length} patch(es) could not be attributed to a changed path**, which means the`,
       "patch and the changed set disagree about this range:",
       "",
-      ...staged.skipped.map((s) => `  - \`${s.path}\` — ${s.reason}`),
+      ...staged.skipped.map((s) => `  - ${mdPath(s.path)} — ${s.reason}`),
       "",
     );
   }

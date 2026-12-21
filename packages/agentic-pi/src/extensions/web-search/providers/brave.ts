@@ -24,6 +24,7 @@ import type {
 export interface BraveOptions {
   apiKey: string;
   fetchImpl?: FetchImpl;
+  /** API base URL override, e.g. a credential gateway. */
   baseUrl?: string;
 }
 
@@ -51,7 +52,7 @@ function hostMatches(url: string, pattern: string): boolean {
 
 export function createBraveProvider(options: BraveOptions): Provider {
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchImpl);
-  const baseUrl = options.baseUrl ?? "https://api.search.brave.com/res/v1";
+  const baseUrl = (options.baseUrl ?? "https://api.search.brave.com/res/v1").replace(/\/+$/, "");
 
   return {
     name: "brave",

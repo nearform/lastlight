@@ -28,6 +28,14 @@ cli-server.ts     `lastlight server` lifecycle (docker compose wrappers). Single
                   source of truth for `server update` (pull/build/prune).
 cli-format.ts     Table / age / color helpers for CLI output.
 cli-timeline.ts   Session timeline renderer.
+terminal-safe.ts  stripControl / sanitizeDeep — every string the CLI didn't write
+                  (server, GitHub, Slack, Jira, MCP auth server, a repo's
+                  `.lastlight/`) loses its escape sequences and C0/C1 controls
+                  (but \n, \t) before it prints; chalk styles the cleaned text.
+                  Applied once at `handle()` / `apiRequestStatus()` / `followSSE`,
+                  and again where a module's data arrives (activity, mcp, repo,
+                  the timeline's unwrapped results). New output of outside text
+                  goes through it.
 setup.ts          First-run setup wizard (client | server). Its provider picker
                   also offers "Self-hosted / gateway endpoint" (issue #373) —
                   point a provider at your own LLM gateway, or declare one the
@@ -91,7 +99,12 @@ lastlight use [server]                 # switch: a URL, its host, or a unique pa
                                        # With none named: pick from a list on a terminal (several servers);
                                        # piped, --json or one server: list them (* = current)
 lastlight logout [server]              # forget one server's token (default: the current one)
-lastlight status                       # instance URL, server health, token validity
+lastlight auth revoke-all              # POST /admin/api/auth/revoke-all: bump the server's session
+                                       # epoch, signing EVERY session out (yours too). The other
+                                       # `auth …` subcommands are still the `oauth` alias
+lastlight status                       # instance URL, server health, token validity, auth mode
+                                       # (on + methods | refuse — no login method set | disabled —
+                                       # LASTLIGHT_AUTH_DISABLED; older servers: on/disabled)
 lastlight chat [message]               # chat with the bot (REPL if no message; POST /api/chat)
 # Triggers (POST /api/run, /api/build):
 lastlight <github-url>                 # default: triage the issue (cheap)
@@ -121,12 +134,34 @@ lastlight mcp list                     # the instance's MCP servers: kind, auth,
 lastlight mcp login <server>           # sign the instance in to an OAuth MCP server: listens on 127.0.0.1
                                        # (ephemeral port), POSTs login { loopbackPort }, prints + opens the
                                        # authorization URL, catches the browser's GET /callback, posts that URL
-                                       # to …/login/complete. 5-min timeout; listener closed on every path
+                                       # to …/login/complete (only a callback with the URL's state). 5-min
+                                       # timeout; listener closed on every path
 lastlight mcp login <server> --paste   # browser on another machine: plain loopback redirect, paste the URL
 lastlight mcp login <server> --public  # the instance's own public callback; polls GET /admin/api/mcp
 lastlight mcp logout <server>          # forget the instance's tokens for that server
 lastlight setup                        # first-run wizard (asks: client | server)
 ```
+
+**Token lifetime.** A server token lasts 12 hours. `ensureFreshToken` (via
+`token-refresh.ts`) renews the SAVED token of the targeted server once fewer than
+`REFRESH_WHEN_UNDER_SECONDS` (6 h, half the lifetime) remain; the server refuses
+past a 30-day session ceiling, after a password change, a lost org / Slack
+membership or a revoke-all. A refused renewal of an expired token exits with a
+`lastlight login <url>` hint; of a live one it warns and proceeds. A pasted
+`--token` / `LASTLIGHT_TOKEN` is never renewed (12 h). `tests/token-refresh.test.ts`.
+
+**No token in a URL.** `lastlight login`'s loopback listener receives
+`?code=&state=` from the dashboard, never a token, and redeems the one-time code
+at `POST /admin/api/auth/exchange { code, nonce: state }` (`login-handoff.ts`).
+The listener (`listenForLoginCode`) binds `127.0.0.1` and takes only a callback
+whose `state` matches (`sameState`, constant-time); a missing or wrong one is
+answered 400 and ignored, up to `MAX_STRAY_CALLBACKS` (20). `mcp login`'s
+listener (`listenForLoopbackRedirect`) does the same with the `state` from the
+authorization URL (`expectState`), and refuses an authorization URL without one.
+`setup` writes `instance/secrets/` 0700 and its files 0600 from creation
+(`ensureSecretsDir`, `writeSecretFile`: O_NOFOLLOW, fchmod before writing).
+`followSSE` (`cli-format.ts`) sends the token as an `Authorization` header; the
+server no longer accepts `?token=`. `tests/login-handoff.test.ts`.
 
 Per-command help: `lastlight <cmd> help` (e.g. `lastlight cron help`) — the
 top-level `lastlight` / `--help` is a compact index; detail lives under each
@@ -182,7 +217,10 @@ lastlight server setup                 # scaffold/adopt the working dir (clone c
                                         # overlay-bootstrap). Prompts, in order: GitHub tier →
                                         # App/PAT → domain → managed repos → STATE DATABASE
                                         # (SQLite default | external Postgres) → model+key →
-                                        # admin password → Slack
+                                        # admin password (default yes — with no login method the
+                                        # server refuses every admin/API request; skipping needs a
+                                        # second confirm and leaves a commented ADMIN_PASSWORD slot)
+                                        # → Slack
 lastlight server build                 # build the docker images FROM SOURCE (agent + sandbox-base
                                         # + sandbox + sandbox-qa) without starting anything — the
                                         # local-build escape hatch (server update pulls prebuilt)
@@ -243,8 +281,10 @@ check below), converge the core checkout to that pin (`readCorePin`, else `main`
 **pull** the prebuilt GHCR images (`--local` builds from source in dependency
 waves: `sandbox-base` before `sandbox`/`sandbox-qa`), check the overlay's
 TypeScript workflows (below), `up -d --remove-orphans`,
-force-recreate the egress sidecars and check each is on its static
-`sandbox-egress` IP (a drifted one fails the command), health-check `:8644/health`, then prune
+force-recreate the egress sidecars and check each is on its static IP on
+each sandbox network (`sandbox-strict`, `sandbox-open`; a drifted one fails the
+command), remove the pre-split `sandbox-egress` network once nothing uses it (it
+refuses up front while a sandbox is still attached to it), health-check `:8644/health`, then prune
 superseded image versions (keeps the newest `KEEP_IMAGE_VERSIONS` = 2 per repo,
 or the overlay's `deploy.keepImageVersions`; a pinned deploy also drops a stale
 `:latest`).
@@ -402,6 +442,10 @@ Three rules the commands enforce and explain in their output:
   home's `instance/` — it refuses outside a git repo. (The built-ins are the
   CLI's bundled copy, as for `fork`; `--home` points at a core checkout to read
   them from instead.)
+- **No writing through links.** `.lastlight/` is committed content, so every
+  repo-fork write lstat-checks each component from `.lastlight` down
+  (`CopyConfine` on `copyFile`/`copyDir`) and refuses a symlink, a non-regular
+  destination, or (with `--force`) a symlink inside an existing skill directory.
 
 `validate` runs the SAME pure validators the server runs
 (`lastlight-shared/repo-config-schema` — the schema, operator bounds and merger

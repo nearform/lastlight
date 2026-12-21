@@ -18,29 +18,48 @@
  * out into the working tree, then reset the index to the branch tip. The
  * edits come back uncommitted, as they were; deleted files stay deleted.
  *
- * **Manifest.** `.git/lastlight-manifest.json` records the run, the base
- * commit and the checkpoint the workspace reflects. It lives under `.git/`,
- * which git never walks, so it can never be committed (as `fix-scratch.ts`).
+ * **Manifest.** A small JSON file records the run, the base commit and the
+ * checkpoint a checkout reflects. It is harness state, kept in the
+ * workspace's harness-only dir (`sandbox/workspace-state.ts`), which no
+ * sandbox mounts, so the agent can neither forge it nor turn it into a link.
+ * A pre-upgrade copy at `.git/lastlight-manifest.json` is read once through
+ * agent-fs and deleted.
+ *
+ * Everything else here touches the agent's checkout only through
+ * `sandbox/agent-fs.ts` (reads and the restored `.lastlight/` writes) and
+ * `sandbox/host-git.ts` (git, after the `.git/` is sanitized).
  *
  * Wiring (when a checkpoint is taken, the rebuild before a step): `workspace.ts`.
  */
 
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync, readdirSync, lstatSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
-import { promisify } from "node:util";
+import { join } from "node:path";
+import { hostGitAsync, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
+import {
+  AgentFsError,
+  ensureAgentDir,
+  isSafeRelPath,
+  readAgentFile,
+  walkAgentFiles,
+  writeAgentFile,
+} from "../../sandbox/agent-fs.js";
+import { readManifestText, writeManifestText } from "../../sandbox/workspace-state.js";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 
-const exec = promisify(execFile);
-
 export const CHECKPOINT_REF = "refs/lastlight/checkpoint";
-export const MANIFEST_PATH = join(".git", "lastlight-manifest.json");
 const ARTIFACT_DIR = ".lastlight";
 /** `.lastlight/` is build hand-off docs and screenshots, never a dependency tree. */
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+const MAX_ARTIFACT_FILES = 50_000;
+/**
+ * The checkpoint bundle is the agent's whole working tree, read into harness
+ * memory and stored as one blob: a tree that bundles to more than this is
+ * refused (the park then goes ahead without a checkpoint, as on any failure).
+ */
+export const MAX_CHECKPOINT_BUNDLE_BYTES = 256 * 1024 * 1024;
 
 export interface WorkspaceManifest {
   runId: string;
@@ -82,13 +101,9 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "checkpoint@lastlight.invalid",
 };
 
-async function git(dir: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+async function git(dir: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   try {
-    const { stdout } = await exec("git", args, {
-      cwd: dir,
-      env: { ...process.env, ...IDENTITY, GIT_TERMINAL_PROMPT: "0", ...env },
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const stdout = await hostGitAsync(dir, args, { extraEnv: { ...IDENTITY, ...env } });
     return stdout.trim();
   } catch (err) {
     const e = err as { stderr?: string; message: string };
@@ -98,21 +113,83 @@ async function git(dir: string, args: string[], env: NodeJS.ProcessEnv = {}): Pr
 
 const tryGit = (dir: string, args: string[]) => git(dir, args).then((s) => s, () => null);
 
+/**
+ * The agent has had this checkout, and `add -A` / `checkout` / `read-tree -u`
+ * run whatever filter driver its `.git/config` names. Rewrite that config from
+ * the harness template first (`sandbox/host-git.ts`), which also deletes the
+ * agent's index and operation state, so the restore's `checkout --force`
+ * builds its index from the target tree alone; a git directory that cannot be
+ * made safe is refused rather than used.
+ */
+function sanitize(dir: string, allowFileOrigin = false, extra: { keepWorkState?: boolean } = {}): string {
+  const res = sanitizeAgentGitDir(dir, { origin: "if-present", allowFileOrigin, ...extra });
+  if (!res.ok) throw new CheckpointError(`refusing to use the git directory in ${dir}: ${res.reason}`);
+  return res.config;
+}
+
+/** Cap on the checkout's `.git/info/exclude` copied into the snapshot's git dir. */
+const MAX_EXCLUDE_BYTES = 1024 * 1024;
+
+/**
+ * A git directory the harness owns, for the snapshot's working-tree reads
+ * (`read-tree`, `add -A`, `write-tree`, `commit-tree`): the config the
+ * sanitizer just wrote (never re-read from the checkout, which a sandbox
+ * process could rewrite after the sanitize), HEAD detached at `head`, the
+ * checkout's `info/exclude` patterns, and no `info/attributes`. Objects go to
+ * the checkout's own object directory (`GIT_OBJECT_DIRECTORY`). So whatever
+ * the checkout's `.git/config` says by the time `add -A` runs, no filter,
+ * textconv or diff driver it defines is known to that git: an attribute naming
+ * one names nothing.
+ */
+function shadowGitDir(tmp: string, dir: string, config: string, head: string): Record<string, string> {
+  const ownDir = join(tmp, "git");
+  for (const sub of ["refs", "objects", "info"]) mkdirSync(join(ownDir, sub), { recursive: true });
+  writeFileSync(join(ownDir, "config"), config);
+  writeFileSync(join(ownDir, "HEAD"), `${head}\n`);
+  let exclude: Buffer | undefined;
+  try {
+    exclude = readAgentFile(dir, ".git/info/exclude", { maxBytes: MAX_EXCLUDE_BYTES, oversize: "head" });
+  } catch (err: unknown) {
+    if (!(err instanceof AgentFsError)) throw err; // a link or special file there: no patterns
+  }
+  if (exclude) writeFileSync(join(ownDir, "info", "exclude"), exclude);
+  return { GIT_DIR: ownDir, GIT_WORK_TREE: dir, GIT_OBJECT_DIRECTORY: join(dir, ".git", "objects") };
+}
+
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
-export function readManifest(dir: string): WorkspaceManifest | null {
-  const p = join(dir, MANIFEST_PATH);
-  if (!existsSync(p)) return null;
+/**
+ * Which checkout a manifest was written for: the `.git` directory's inode and
+ * birth time. The manifest no longer lives inside the checkout, so a checkout
+ * deleted and re-cloned at the same path (by anything but the pre-clone and
+ * the reaper, which clear the manifests themselves) must not inherit it.
+ */
+function checkoutIdentity(dir: string): string | null {
   try {
-    const m = JSON.parse(readFileSync(p, "utf-8")) as WorkspaceManifest;
-    return typeof m.runId === "string" && typeof m.baseCommit === "string" ? m : null;
+    const st = lstatSync(join(dir, ".git"));
+    return `${st.ino}:${st.birthtimeMs}`;
   } catch {
     return null;
   }
 }
 
-export function writeManifest(dir: string, m: WorkspaceManifest): void {
-  writeFileSync(join(dir, MANIFEST_PATH), JSON.stringify(m));
+/** The manifest of the checkout at `dir`, kept in its workspace's harness-only `stateDir`. */
+export function readManifest(dir: string, stateDir: string): WorkspaceManifest | null {
+  const text = readManifestText(stateDir, dir);
+  if (text === undefined) return null;
+  try {
+    const { checkout, ...m } = JSON.parse(text) as WorkspaceManifest & { checkout?: string };
+    if (typeof m.runId !== "string" || typeof m.baseCommit !== "string") return null;
+    // A pre-upgrade manifest carries no identity: it lived inside this very `.git`.
+    if (checkout !== undefined && checkout !== checkoutIdentity(dir)) return null;
+    return m;
+  } catch {
+    return null;
+  }
+}
+
+export function writeManifest(dir: string, stateDir: string, m: WorkspaceManifest): void {
+  writeManifestText(stateDir, dir, JSON.stringify({ ...m, checkout: checkoutIdentity(dir) ?? undefined }));
 }
 
 /**
@@ -120,54 +197,88 @@ export function writeManifest(dir: string, m: WorkspaceManifest): void {
  * `latest`? Anything else (no checkout, no manifest, another run's, an older
  * checkpoint) means rebuild.
  */
-export function workspaceIsCurrent(dir: string, runId: string, latest: string | null): boolean {
-  const m = readManifest(dir);
+export function workspaceIsCurrent(dir: string, stateDir: string, runId: string, latest: string | null): boolean {
+  const m = readManifest(dir, stateDir);
   return !!m && m.runId === runId && m.checkpoint === latest;
 }
 
 // ── Take ─────────────────────────────────────────────────────────────────────
 
+/**
+ * The `.lastlight/` docs of the checkout at `dir`, by `/`-joined relative path.
+ * The checkout is the agent's, so the walk is agent-fs's: `.lastlight` itself
+ * must be a real directory (a symlinked one holds nothing of ours and is
+ * skipped, never followed out of the workspace), no symlinked subdirectory is
+ * descended, and only regular, singly-linked files are read, each through a
+ * no-follow open.
+ */
 function readArtifacts(dir: string): Record<string, Buffer> {
   const root = join(dir, ARTIFACT_DIR);
   const out: Record<string, Buffer> = {};
-  if (!existsSync(root)) return out;
+  let rootSt;
+  try {
+    rootSt = lstatSync(root);
+  } catch {
+    return out;
+  }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) return out;
+  let files;
+  try {
+    files = walkAgentFiles(root, { maxFiles: MAX_ARTIFACT_FILES });
+  } catch (err: unknown) {
+    if (err instanceof AgentFsError) throw new CheckpointError(`${ARTIFACT_DIR}/ could not be read: ${err.message}`);
+    throw err;
+  }
   let total = 0;
-  const walk = (d: string) => {
-    for (const name of readdirSync(d)) {
-      const p = join(d, name);
-      const st = lstatSync(p);
-      if (st.isSymbolicLink()) continue; // never follow out of the workspace
-      if (st.isDirectory()) walk(p);
-      else if (st.isFile()) {
-        total += st.size;
-        if (total > MAX_ARTIFACT_BYTES) throw new CheckpointError(`${ARTIFACT_DIR}/ is over ${MAX_ARTIFACT_BYTES} bytes`);
-        out[relative(root, p).split(sep).join("/")] = readFileSync(p);
-      }
+  for (const [rel, st] of files) {
+    if (total + st.size > MAX_ARTIFACT_BYTES) throw new CheckpointError(`${ARTIFACT_DIR}/ is over ${MAX_ARTIFACT_BYTES} bytes`);
+    let data: Buffer | undefined;
+    try {
+      data = readAgentFile(dir, `${ARTIFACT_DIR}/${rel}`, { maxBytes: MAX_ARTIFACT_BYTES - total });
+    } catch (err: unknown) {
+      if (!(err instanceof AgentFsError)) throw err;
+      if (err.code === "too_large") throw new CheckpointError(`${ARTIFACT_DIR}/ is over ${MAX_ARTIFACT_BYTES} bytes`);
+      continue; // swapped for a link or special file since the walk: skipped (agent-fs logged it)
     }
-  };
-  walk(root);
+    if (!data) continue;
+    total += data.length;
+    out[rel] = data;
+  }
   return out;
 }
 
 /**
  * Snapshot the checkout at `dir` against `baseCommit`. Leaves HEAD, the index,
- * the branch and the working tree exactly as they were.
+ * the branch and the working tree exactly as they were: the snapshot is built
+ * in its own index file, so host git never reads the agent's index here and
+ * the sanitizer keeps it (`keepWorkState`).
  */
-export async function takeCheckpoint(dir: string, req: { id: string; baseCommit: string }): Promise<Checkpoint> {
+export async function takeCheckpoint(
+  dir: string,
+  req: { id: string; baseCommit: string; /** Test seam; default {@link MAX_CHECKPOINT_BUNDLE_BYTES}. */ maxBundleBytes?: number },
+): Promise<Checkpoint> {
+  const maxBundleBytes = req.maxBundleBytes ?? MAX_CHECKPOINT_BUNDLE_BYTES;
+  const config = sanitize(dir, false, { keepWorkState: true });
   const head = await git(dir, ["rev-parse", "HEAD"]);
   const branch = await tryGit(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const tmp = mkdtempSync(join(tmpdir(), "ll-checkpoint-"));
   try {
     const index = join(tmp, "index");
-    const env = { GIT_INDEX_FILE: index };
-    await git(dir, ["read-tree", "HEAD"], env); // a warm start: `add -A` then only hashes what changed
+    // The working-tree reads run against a harness-owned git dir (see shadowGitDir).
+    const env = { ...shadowGitDir(tmp, dir, config, head), GIT_INDEX_FILE: index };
+    await git(dir, ["read-tree", head], env); // a warm start: `add -A` then only hashes what changed
     await git(dir, ["add", "-A"], env);
     const tree = await git(dir, ["write-tree"], env);
-    const snapshot = await git(dir, ["commit-tree", tree, "-p", head, "-m", `lastlight checkpoint ${req.id}`]);
+    const snapshot = await git(dir, ["commit-tree", tree, "-p", head, "-m", `lastlight checkpoint ${req.id}`], env);
     await git(dir, ["update-ref", CHECKPOINT_REF, snapshot]);
     const file = join(tmp, "checkpoint.bundle");
     // The snapshot is always a new commit on top of head, so the bundle is never empty.
     await git(dir, ["bundle", "create", file, CHECKPOINT_REF, `^${req.baseCommit}`]);
+    // Our own temp file, but its size is the agent's to choose.
+    const size = statSync(file).size;
+    if (size > maxBundleBytes) {
+      throw new CheckpointError(`the checkpoint bundle is ${size} bytes, over the ${maxBundleBytes}-byte cap`);
+    }
     return {
       meta: { id: req.id, baseCommit: req.baseCommit, head, snapshot, branch: branch || null },
       bundle: readFileSync(file),
@@ -184,8 +295,17 @@ export async function takeCheckpoint(dir: string, req: { id: string; baseCommit:
  * Apply `cp` to a fresh checkout at `dir` that has (or can fetch) the base
  * commit, then write the manifest. Overwrites the working tree.
  */
-export async function restoreCheckpoint(dir: string, runId: string, cp: Checkpoint): Promise<void> {
+export async function restoreCheckpoint(
+  dir: string,
+  /** The workspace's harness-only state dir, where the manifest goes. */
+  stateDir: string,
+  runId: string,
+  cp: Checkpoint,
+  /** Test seam: keep a local `file:///` origin (see `SanitizeOptions.allowFileOrigin`). */
+  opts: { allowFileOrigin?: boolean } = {},
+): Promise<void> {
   const { meta } = cp;
+  sanitize(dir, opts.allowFileOrigin);
   if ((await tryGit(dir, ["cat-file", "-e", `${meta.baseCommit}^{commit}`])) === null) {
     // A shallow clone of a branch that has since moved may not reach the base.
     await git(dir, ["fetch", "--quiet", "--depth=1", "origin", meta.baseCommit]).catch((err: unknown) => {
@@ -213,14 +333,22 @@ export async function restoreCheckpoint(dir: string, runId: string, cp: Checkpoi
   await git(dir, ["read-tree", "-u", "--reset", meta.snapshot]);
   await git(dir, ["reset", "--quiet"]);
 
-  const root = join(dir, ARTIFACT_DIR);
+  // `.lastlight/` may be git-ignored, so `clean` (no -x) left whatever the
+  // agent put there, links included. Each artifact goes through agent-fs: a
+  // symlink or file at any parent is unlinked and replaced by a real
+  // directory, a link at the leaf is replaced by rename, never written through.
   for (const [rel, body] of Object.entries(cp.artifacts)) {
-    const p = join(root, rel);
-    if (relative(root, p).startsWith("..")) throw new CheckpointError(`artifact path escapes ${ARTIFACT_DIR}/: ${rel}`);
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, body);
+    if (!isSafeRelPath(rel)) throw new CheckpointError(`artifact path escapes ${ARTIFACT_DIR}/: ${rel}`);
+    const segs = rel.split("/");
+    try {
+      ensureAgentDir(dir, [ARTIFACT_DIR, ...segs.slice(0, -1)].join("/"), { replace: true });
+      writeAgentFile(dir, `${ARTIFACT_DIR}/${rel}`, body);
+    } catch (err: unknown) {
+      if (err instanceof AgentFsError) throw new CheckpointError(`could not restore ${ARTIFACT_DIR}/${rel}: ${err.message}`);
+      throw err;
+    }
   }
-  writeManifest(dir, { runId, baseCommit: meta.baseCommit, checkpoint: meta.id });
+  writeManifest(dir, stateDir, { runId, baseCommit: meta.baseCommit, checkpoint: meta.id });
 }
 
 // ── Storage ──────────────────────────────────────────────────────────────────

@@ -69,7 +69,9 @@ export function isGateCommand(command: string): boolean {
  * The timeout to actually use — the model's value CLAMPED to the gate budget.
  *
  * - absent (Pi: "no default timeout", i.e. run forever) ⇒ the gate value. This
- *   is the hang fix; see the module doc.
+ *   is the hang fix; see the module doc. `null`, zero, a negative number, NaN
+ *   and Infinity count as absent: none is a bound, and a custom bash
+ *   operations (gondolin's exec) arms its kill timer only for a positive one.
  * - a gate command below the gate value ⇒ raised to it (the #385 behaviour).
  * - anything above the gate value ⇒ lowered to it. An operator who needs a
  *   longer command raises `gate.timeoutSeconds`, which is the one number that
@@ -80,10 +82,10 @@ export function isGateCommand(command: string): boolean {
  */
 export function resolveGateTimeout(
   command: string,
-  timeout: number | undefined,
+  timeout: number | null | undefined,
   gateTimeoutSeconds: number,
 ): number {
-  if (timeout === undefined) return gateTimeoutSeconds;
+  if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) return gateTimeoutSeconds;
   if (isGateCommand(command)) return gateTimeoutSeconds;
   return Math.min(timeout, gateTimeoutSeconds);
 }
@@ -94,7 +96,7 @@ export function withGateTimeout<T extends AnyToolDefinition>(tool: T, gateTimeou
     ...tool,
     promptGuidelines: [...(tool.promptGuidelines ?? []), gateTimeoutGuideline(gateTimeoutSeconds)],
     execute: (toolCallId, params, ...rest) => {
-      const p = params as { command: string; timeout?: number };
+      const p = params as { command: string; timeout?: number | null };
       const timeout = resolveGateTimeout(p.command, p.timeout, gateTimeoutSeconds);
       return tool.execute(toolCallId, timeout === p.timeout ? params : { ...p, timeout }, ...rest);
     },

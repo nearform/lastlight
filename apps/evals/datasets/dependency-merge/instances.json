@@ -10,7 +10,7 @@
       "base_ref": "main",
       "head_ref": "dependabot/npm_and_yarn/pr-501",
       "base_commit": "0000000000000000000000000000000000000000",
-      "head_commit": "0000000000000000000000000000000000000000",
+      "head_commit": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
       "user": "dependabot[bot]",
       "files": [
         {
@@ -62,7 +62,7 @@
       "base_ref": "main",
       "head_ref": "dependabot/npm_and_yarn/pr-502",
       "base_commit": "0000000000000000000000000000000000000000",
-      "head_commit": "0000000000000000000000000000000000000000",
+      "head_commit": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
       "user": "dependabot[bot]",
       "files": [
         {
@@ -114,7 +114,7 @@
       "base_ref": "main",
       "head_ref": "dependabot/npm_and_yarn/pr-503",
       "base_commit": "0000000000000000000000000000000000000000",
-      "head_commit": "0000000000000000000000000000000000000000",
+      "head_commit": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",
       "user": "dependabot[bot]",
       "files": [
         {

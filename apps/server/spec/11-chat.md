@@ -152,7 +152,7 @@ Two toolsets, merged into a single tool list at construction time
 
 ### GitHub (read-only)
 
-Ten functions wired into pi-ai at `src/engine/github/github-tools.ts`:
+The functions wired into pi-ai at `src/engine/github/github-tools.ts`:
 
 | Tool | Purpose |
 |---|---|
@@ -167,6 +167,31 @@ Ten functions wired into pi-ai at `src/engine/github/github-tools.ts`:
 | `github_list_commits` | Commit log |
 | `github_search_issues` | GitHub search API |
 | `github_search_code` | GitHub code search |
+
+**Scope: managed repositories only**, under GitHub App and PAT auth alike — the
+managed-repo allowlist is the boundary, not what the credential can reach.
+`src/server.ts` passes a `ChatRepoScope` whose predicates call
+`isManagedRepo` / `isManagedAccount` (`src/managed-repos.ts`) on every tool
+call, so a dashboard approval or an installation webhook applies to the next
+call without a restart. A runner built with GitHub auth but no scope refuses
+every repository.
+
+- Every `owner`/`repo` tool refuses a repository outside the managed list.
+- A search (`github_search_issues`, `github_search_code`) must be scoped by its
+  own positive qualifiers. Each `repo:owner/name` must be a managed repo.
+  `org:` / `user:` / `owner:` are accepted only while the managed list is the
+  App installation's own grant (`isInstallationScopedRepoList`: approval not
+  required and nothing explicitly approved) **and** only for an account that
+  owns at least one managed repo (`isManagedAccount`). A query with no scoping
+  qualifier is refused, as is a qualifier key not written in lowercase or a
+  malformed value. Negated qualifiers (`-repo:x`, `NOT repo:x`) exclude results
+  and scope nothing. A query must name exactly one positive scoping qualifier
+  (GitHub reads two as an OR), and a query with an unquoted `OR` / `AND` or a
+  parenthesis is refused.
+- Every search result is checked as well: an item whose repository
+  (`repository_url` for issues, `repository.full_name` for code) is not managed
+  is dropped, and the answer then carries `dropped_outside_allowlist` instead
+  of GitHub's `total_count`.
 
 ### Skills (`read_skill`)
 
@@ -224,7 +249,7 @@ Three layers:
 
 - `loadAgentContext()` (`src/engine/github/profiles.ts`) concatenates all
   `.md` files under `agent-context/` in alphabetical order, joined
-  with `\n\n---\n\n` (see [Skills §AGENTS.md](/spec/08-skills)). Boot-stable,
+  with `\n\n---\n\n` (see [Skills §Agent context delivery](/spec/08-skills)). Boot-stable,
   so it is read once and closed over.
 - `chatSystemSuffix()` (`src/engine/chat/chat-prompt.ts`) adds the chat-specific
   constraints — read-only tools, no write actions, hand off to the

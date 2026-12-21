@@ -7,7 +7,8 @@
  * false reassurance in the document.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   makeConstantFixture,
@@ -27,6 +28,10 @@ import {
   parseLcov,
   parseSimpleCov,
   resolveReportKey,
+  coverageWorkForTests,
+  extractCoverage,
+  MAX_COVERAGE_LINE_ENTRIES,
+  MAX_COVERAGE_RANGE_LINES,
 } from "../src/coverage.js";
 import type { CoverageDocument } from "../src/schema.js";
 
@@ -156,8 +161,8 @@ describe("coverage — istanbul, through the extractor", () => {
    * literal form: the file EXISTS, so nothing is missing, and a parser that
    * swallowed the error would emit `files: []` with `coverage: "full"`.
    */
-  it("degrades with the parser's own error when the artifact will not parse", () => {
-    writeIstanbul('{"src/config.ts": {"statementMap": {');
+  it("degrades with a short reason, never the artifact's content, when it will not parse", () => {
+    writeIstanbul('SECRET_TOKEN_abc123 {"statementMap": {');
     const document = run();
     expect(document.report).toBe("coverage/coverage-final.json");
     expect(document.files).toEqual([]);
@@ -165,11 +170,52 @@ describe("coverage — istanbul, through the extractor", () => {
     const entry = document.degraded.find((d) => /could not be parsed/.test(d.reason));
     expect(entry, "an unreadable report must never read as full coverage").toBeDefined();
     expect(entry?.reason).toContain("coverage/coverage-final.json");
+    expect(entry?.reason).not.toMatch(/SECRET|abc123|statementMap/);
     // The changed-line total is still true — it comes from the diff, not the
     // report — so the document says "2 changed lines, coverage unknown".
     expect(document.totals.changedLines).toBe(2);
     expect(document.totals.uncoveredChangedLines).toBe(0);
     rmSync(join(fixture.dir, "coverage"), { recursive: true, force: true });
+  });
+});
+
+describe("coverage — the artifact must be a regular file inside the checkout", () => {
+  let fixture: Fixture;
+  beforeAll(() => {
+    fixture = makeConstantFixture();
+  });
+  afterAll(() => fixture.cleanup());
+
+  it.each(["file", "dir"])("never reads through a symlinked artifact (%s link)", (kind) => {
+    const outside = mkdtempSync(join(tmpdir(), "ll-facts-cov-outside-"));
+    try {
+      const report = JSON.stringify({ [join(fixture.dir, "src/config.ts")]: {
+        path: join(fixture.dir, "src/config.ts"),
+        statementMap: { "0": { start: { line: 1 }, end: { line: 1 } } },
+        s: { "0": 9 },
+      } });
+      mkdirSync(join(outside, "coverage"), { recursive: true });
+      writeFileSync(join(outside, "coverage", "coverage-final.json"), report);
+      if (kind === "file") {
+        mkdirSync(join(fixture.dir, "coverage"), { recursive: true });
+        symlinkSync(join(outside, "coverage", "coverage-final.json"), join(fixture.dir, "coverage", "coverage-final.json"));
+      } else {
+        symlinkSync(join(outside, "coverage"), join(fixture.dir, "coverage"));
+      }
+      const document = runExtractor({
+        extractor: "coverage",
+        repo: fixture.dir,
+        base: fixture.base,
+        head: fixture.head,
+      }).document as unknown as CoverageDocument;
+      // The report says line 1 is covered; had it been read, `files` would say so.
+      expect(document.files).toEqual([]);
+      expect(document.coverage).toBe("degraded");
+      expect(document.degraded.some((d) => /not a regular file inside the checkout/.test(d.reason))).toBe(true);
+    } finally {
+      rmSync(join(fixture.dir, "coverage"), { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 
@@ -466,5 +512,50 @@ describe("coverage — format detection and the parsers in isolation", () => {
     expect(resolveReportKey(byFile, "util.go")).toBeNull();
     expect(resolveReportKey(byFile, "a/util.go")).toBe("a/util.go");
     expect(resolveReportKey(new Map([["x/y/a.go", { hits: new Map() }]]), "y/a.go")).toBe("x/y/a.go");
+  });
+});
+
+describe("coverage — bounded work on a report the PR supplies", () => {
+  it("does not expand a Go block or istanbul statement past MAX_COVERAGE_RANGE_LINES", () => {
+    coverageWorkForTests(true);
+    const go = parseGoCoverProfile(`mode: set\na.go:1.1,2000000000.1 1 1\nb.go:2.1,4.1 1 1\n`, "/repo");
+    expect(go.get("a.go")?.hits.size ?? 0).toBe(0);
+    expect(go.get("b.go")?.hits.get(3)).toBe(1);
+    const ist = parseIstanbul(
+      JSON.stringify({ "/repo/a.ts": { statementMap: { "0": { start: { line: 1 }, end: { line: MAX_COVERAGE_RANGE_LINES + 1 } } }, s: { "0": 1 } } }),
+      "/repo",
+    );
+    expect(ist.get("a.ts")?.hits.size ?? 0).toBe(0);
+    expect(coverageWorkForTests()).toBe(3);
+  });
+
+  it("refuses a report whose ranges expand past MAX_COVERAGE_LINE_ENTRIES in total", () => {
+    const per = MAX_COVERAGE_RANGE_LINES;
+    const blocks = Math.ceil(MAX_COVERAGE_LINE_ENTRIES / per) + 1;
+    let raw = "mode: set\n";
+    for (let i = 0; i < blocks; i++) raw += `p${i}.go:1.1,${per}.1 1 1\n`;
+    coverageWorkForTests(true);
+    expect(() => parseGoCoverProfile(raw, "/repo")).toThrow(/too many lines/);
+    expect(coverageWorkForTests()).toBeLessThanOrEqual(MAX_COVERAGE_LINE_ENTRIES);
+  });
+
+  it("reads XML element bodies once each, however many unclosed openers there are", () => {
+    coverageWorkForTests(true);
+    const raw = `<coverage>${'<class filename="a.py">'.repeat(20_000)}<lines><line number="2" hits="0"/></lines></class></coverage>`;
+    const parsed = parseCobertura(raw, "/repo");
+    expect(parsed.get("a.py")?.hits.get(2)).toBe(0);
+    expect(coverageWorkForTests()).toBeLessThanOrEqual(raw.length);
+  });
+
+  it("does not read an artifact over the byte cap", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cov-cap-"));
+    try {
+      writeFileSync(join(dir, "coverage.out"), "mode: set\n" + "a.go:1.1,2.1 1 1\n".repeat(100));
+      const result = extractCoverage({ repo: dir, hunkIndex: new Map(), maxReportBytes: 100 });
+      expect(result.payload.report).toBeNull();
+      expect(result.degraded.some((d) => /larger than 100 bytes/.test(d.reason))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

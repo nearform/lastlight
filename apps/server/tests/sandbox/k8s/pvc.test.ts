@@ -9,6 +9,18 @@ describe("pvcNameFor", () => {
     expect(pvcNameFor("acme-web-pr12")).toMatch(/^ws-[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
     expect(pvcNameFor("Acme/Web#PR12").length).toBeLessThanOrEqual(63);
   });
+
+  it("gives distinct workspace keys distinct claims, even when the slug folds or truncates them", () => {
+    // Case and punctuation fold to the same slug.
+    expect(pvcNameFor("My_App-1-fix")).not.toBe(pvcNameFor("my-app-1-fix"));
+    // A long repo key truncates the number off the slug.
+    const long = "a".repeat(70);
+    expect(pvcNameFor(`${long}-1-fix`)).not.toBe(pvcNameFor(`${long}-2-fix`));
+    for (const id of [`${long}-1-fix`, "", "###", "My_App-1-fix"]) {
+      expect(pvcNameFor(id).length).toBeLessThanOrEqual(63);
+      expect(pvcNameFor(id)).toMatch(/^ws-[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+    }
+  });
 });
 
 describe("buildPvcManifest", () => {

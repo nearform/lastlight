@@ -24,7 +24,7 @@ vi.mock("#src/admin/docker.js", () => ({
 import type { PiMcpServerConfig } from "lastlight-shared/pi-config";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import { mcpCallbackHandler } from "#src/admin/mcp-routes.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import type { SessionSource } from "#src/admin/sessions.js";
 import type { StateDb } from "#src/state/db.js";
 import { McpAuthStore } from "#src/engine/mcp-auth-store.js";
@@ -34,7 +34,7 @@ import { makeTestDb } from "../helpers/state-db.js";
 import { startFakeMcp, type FakeMcp } from "../e2e/fake-mcp.js";
 
 const SECRET = "test-secret";
-const TOKEN = createToken(SECRET, "github", "octocat");
+const TOKEN = testToken(SECRET, "github", "octocat");
 
 const emptySessions = {
   listSessionIds: () => [],
@@ -68,7 +68,9 @@ beforeEach(async () => {
       stateDir: dir,
       sessionsDir: join(dir, "sessions"),
       adminSecret: SECRET,
+      authDisabled: true,
       adminPassword: "hunter2",
+      ...GITHUB_OAUTH_TEST_CONFIG,
       mcpOAuth: service,
     } as AdminConfig),
   );
@@ -164,6 +166,15 @@ describe("MCP admin routes", () => {
       ["mcp.logout", "tracker", "ok", "octocat"],
     ]);
     for (const t of fake.accessTokens) for (const b of bodies) expect(b).not.toContain(t);
+  });
+
+  it("a sign-in started by a session revoked since cannot complete on the public callback", async () => {
+    const start = await send("POST", "/admin/api/mcp/tracker/login", { body: {} });
+    const back = await authorize(start.body.authorizationUrl);
+    expect((await send("POST", "/admin/api/auth/revoke-all")).status).toBe(200);
+    const cb = await send("GET", `${back.pathname}${back.search}`, { token: null });
+    expect(cb.status).toBe(400);
+    expect(fake.tokenGrants).toEqual([]);
   });
 
   it("completes a paste sign-in from the pasted redirect URL", async () => {
@@ -272,7 +283,9 @@ describe("MCP admin routes", () => {
       stateDir: dir,
       sessionsDir: dir,
       adminSecret: SECRET,
+      authDisabled: true,
       adminPassword: "hunter2",
+      ...GITHUB_OAUTH_TEST_CONFIG,
     } as AdminConfig);
     const get = await bare.fetch(new Request("http://x/mcp", { headers: { Authorization: `Bearer ${TOKEN}` } }));
     expect(await get.json()).toEqual({ servers: [] });

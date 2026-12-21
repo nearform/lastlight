@@ -1,11 +1,13 @@
 ---
 name: issue-answer
-description: Answer a question directly — a sourced, neutral reply to an information/explanation/comparison request, from a GitHub issue, a Slack thread or a Jira ticket. Research repo docs and the web, output the answer, label `question` (GitHub only), leave open. Never write an agent brief, mark ready-for-agent, or change code.
+description: Answer a question directly — a sourced, neutral reply to an information/explanation/comparison request, from a GitHub issue, a Slack thread or a Jira ticket. Research repo docs and the web, output the answer, leave open (the harness posts it and labels a GitHub issue `question`). Never write an agent brief, mark ready-for-agent, or change code.
 version: 1.2.0
 tags: [github, issues, questions]
 ---
 
 # Issue Answer
+
+`botMention` (the prompt gives it) is this deployment's handle; use it in every command you suggest (written `<botMention>` below), never a hardcoded name.
 
 A user asked a **question** — they want information, an explanation, or a
 comparison, not a code change. The router already decided this is a question;
@@ -32,8 +34,8 @@ Jira-initiated runs, or into the Slack thread for Slack-initiated runs). So:
 This skill answers; it never queues work. Per invocation:
 
 - Produce **one** answer (your final message).
-- The only GitHub write you make is the `question` **label**, and only when
-  answering a GitHub issue.
+- You make **no** GitHub writes: your access is read-only. The harness posts
+  the answer and labels a GitHub issue `question`.
 - **Never** write an agent brief, apply `ready-for-agent` / `ready-for-human`,
   create branches, push code, or open a PR.
 - **Never** close the issue — leave it open for the human to close once the
@@ -42,7 +44,7 @@ This skill answers; it never queues work. Per invocation:
 If, while reading, you conclude the request is actually a bug or feature request
 (not a pure question), do **not** answer it as one. Make your final message a
 short note saying it looks like work rather than a question and asking a
-maintainer to `@last-light build` (or `explore`) it — let triage own work items.
+maintainer to `<botMention> build` (or `explore`) it — let triage own work items.
 
 ## Procedure
 
@@ -71,12 +73,7 @@ maintainer to `@last-light build` (or `explore`) it — let triage own work item
      For broad/open-ended questions (e.g. "what's missing vs tool X"), gather a
      representative sample and answer from it — explicitly noting it's a
      sample, not an exhaustive audit — rather than enumerating everything.
-3. **Label (GitHub issue only).** Ensure `question` exists idempotently with
-   `github_ensure_labels` (`[{name: "question", color: "d876e3"}]` — one call,
-   no 422 to worry about), then apply it with `github_add_labels`. If ensuring
-   or adding the label is denied, skip it — the answer is the deliverable. For a
-   Slack- or Jira-initiated question there is no GitHub issue to label.
-4. **Write the answer as your final message** (the harness delivers it — see
+3. **Write the answer as your final message** (the harness delivers it — see
    above; do not post it yourself):
    - Direct and structured. Lead with the answer; use short sections or a
      comparison table when it helps.
@@ -85,11 +82,11 @@ maintainer to `@last-light build` (or `explore`) it — let triage own work item
      used. Don't invent pricing, capabilities, or roadmap.
    - **Honest about uncertainty.** If something is fast-moving or you couldn't
      verify it, say so rather than stating it as fact.
-5. **Stop.** The answer is the conversation; a human closes the issue when satisfied.
+4. **Stop.** The answer is the conversation; a human closes the issue when satisfied.
 
 ## Tool usage
 
 - GitHub operations via `github_*` MCP tools only — never `gh` CLI, `curl`, or
-  raw HTTP. In chat you have no GitHub write tools beyond labelling; that's
-  expected — the answer is delivered as your final message.
+  raw HTTP. You have no GitHub write tools; that's expected — the answer is
+  delivered as your final message.
 - External research via the `web_search` / `web_fetch` tools only.

@@ -20,7 +20,6 @@
  * `~/.lastlight/config.json` (which remembers every server `login` signed in
  * to; `use` switches) → `http://localhost:8644`.
  */
-import http from "node:http";
 import crypto from "node:crypto";
 import readline from "node:readline";
 import path from "node:path";
@@ -39,12 +38,14 @@ import {
   forgetServer,
   matchServer,
   normalizeServerUrl,
-  tokenExpiry,
   tokenIsExpired,
   DEFAULT_URL,
 } from "./cli-config.js";
-import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, type ServerHealth } from "./cli-format.js";
+import { refreshSavedToken } from "./token-refresh.js";
+import { exchangeLoginCode, listenForLoginCode } from "./login-handoff.js";
+import { table, age, colorStatus, checkmark, execMark, followSSE, serverHealth, renderServerHealth, authStatus, renderAuthStatus, type ServerHealth } from "./cli-format.js";
 import { renderTimeline, renderMessage, renderRaw } from "./cli-timeline.js";
+import { sanitizeDeep, stripControl } from "./terminal-safe.js";
 
 // ── arg parsing ────────────────────────────────────────────────────────────
 
@@ -174,27 +175,23 @@ async function handle(res: Response, path: string): Promise<any> {
   } catch {
     data = { raw: text };
   }
+  // Every string in a response may reach the terminal: clean it once, here.
+  data = sanitizeDeep(data);
   if (!res.ok) {
     die(`Request failed (${res.status}) on ${path}: ${JSON.stringify(data)}`);
   }
   return data;
 }
 
-/**
- * Server token TTL is 30 days; renew once a token is past its half-life so an
- * active user's session slides forward indefinitely and never lapses mid-use.
- */
-const REFRESH_WHEN_UNDER_SECONDS = 60 * 60 * 24 * 15; // 15 days
-
 let refreshChecked = false;
 
 /**
- * Proactively swap a near-expiry (or grace-window-lapsed) saved token for a
- * fresh one before it dies. Only touches the file-persisted token of the server
- * this command targets (which need not be the current one) — never an
- * env/flag-supplied one, which we don't own. Best-effort: a failed refresh
- * leaves the old token in place and the command proceeds (a real 401 is handled
- * downstream). Runs at most once per process.
+ * Renew the saved token for the server this command targets (which need not be
+ * the current one) once fewer than `REFRESH_WHEN_UNDER_SECONDS` remain — never
+ * an env/flag-supplied one, which we don't own (`token-refresh.ts`). A refusal
+ * means the session is over: an expired token dies here with a sign-in hint;
+ * one with time left warns once and the command proceeds. Offline or a server
+ * error leaves the old token in place. Runs at most once per process.
  */
 async function ensureFreshToken(): Promise<void> {
   if (refreshChecked) return;
@@ -202,20 +199,12 @@ async function ensureFreshToken(): Promise<void> {
   if (typeof flags.token === "string" || process.env.LASTLIGHT_TOKEN) return;
   const saved = target();
   if (!saved.remembered || !saved.token) return;
-  const exp = tokenExpiry(saved.token);
-  if (exp === null) return;
-  const remaining = exp - Math.floor(Date.now() / 1000);
-  if (remaining > REFRESH_WHEN_UNDER_SECONDS) return; // still comfortably fresh
-  try {
-    const res = await fetch(`${saved.url}/admin/api/token/refresh`, {
-      method: "POST",
-      headers: authHeaders(saved.token),
-    });
-    if (!res.ok) return; // expired beyond grace, or unreachable — leave it be
-    const { token } = (await res.json()) as { token?: string };
-    if (token) saveConfig({ url: saved.url, token }, { makeCurrent: false });
-  } catch {
-    /* offline / unreachable — proceed with the existing token */
+  const outcome = await refreshSavedToken({ url: saved.url, token: saved.token });
+  if (outcome.kind === "refreshed") {
+    saveConfig({ url: saved.url, token: outcome.token }, { makeCurrent: false });
+  } else if (outcome.kind === "refused") {
+    if (outcome.expired) die(outcome.message);
+    console.error(chalk.yellow(outcome.message));
   }
 }
 
@@ -284,7 +273,7 @@ async function apiRequestStatus(
   } catch {
     data = { raw: text };
   }
-  return { status: res.status, data };
+  return { status: res.status, data: sanitizeDeep(data) };
 }
 
 function num(flag: string | boolean | undefined, fallback: number): number {
@@ -363,6 +352,8 @@ ${chalk.bold("Activity")} (the audit stream — who did what, when)
          managed-repos.approve|remove|require-approval   ${chalk.dim("(Config \u2192 Managed repos)")}
          harness-settings.reset   ${chalk.dim("(a dashboard setting handed back to the config file)")}
          mcp.login|login.complete|logout   ${chalk.dim("(an MCP server signed in or out \u2014 Config \u2192 Connections, lastlight mcp)")}
+         auth.revoke-all   ${chalk.dim("(every admin session signed out \u2014 lastlight auth revoke-all)")}
+         review.intent|post   ${chalk.dim("(not a person's action \u2014 the harness about to post, and posting, a formal PR review)")}
   ${chalk.dim("A row with no actor is a password session — authenticated, but carrying no login.")}`,
 
   logs: `
@@ -567,9 +558,11 @@ ${chalk.bold("Servers")} — the CLI remembers every instance you log in to; one
                                     (e.g. lastlight use drizby)
   lastlight logout [server]         Forget a server's token (default: the current one)
   lastlight status                  The current server: health and token
+  lastlight auth revoke-all         Sign EVERY session on the server out, yours included
 
+  ${chalk.dim("A saved session renews itself while you use it, for up to 30 days; then sign in again.")}
   ${chalk.dim("One command against another server, without switching: --url <server> (brings its saved token).")}
-  ${chalk.dim("Or for a shell: LASTLIGHT_URL=<server>. --token / LASTLIGHT_TOKEN override the token.")}`;
+  ${chalk.dim("Or for a shell: LASTLIGHT_URL=<server>. --token / LASTLIGHT_TOKEN override the token (never renewed; lasts 12 h).")}`;
 HELP_TOPICS.use = HELP_TOPICS.login;
 HELP_TOPICS.logout = HELP_TOPICS.login;
 
@@ -579,6 +572,7 @@ ${chalk.bold("Last Light CLI")} ${chalk.dim("v" + cliVersion())}
 ${chalk.bold("Auth")}
   lastlight login [url] / logout / status      Authenticate, forget, or inspect the instance
   lastlight use [server]                        Switch servers; with none named, pick from a list on a terminal (else list them)
+  lastlight auth revoke-all                     Sign every session on the server out (yours too)
 
 ${chalk.bold("Chat")}
   lastlight chat [message]                      Chat with the bot (REPL if no message)
@@ -654,52 +648,41 @@ async function cmdLogin(): Promise<void> {
     if (!res.ok) die(`Login failed (${res.status}).`);
     const { token } = (await res.json()) as { token: string };
     saveConfig({ url, token });
-    console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (now current; token valid ~30 days)"));
+    console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (now current; renewed while you use it, up to 30 days)"));
     hintOtherServers();
     return;
   }
 
   // Browser handoff: spin up a loopback listener, open the dashboard with a
-  // cli_callback pointing back here, and wait for the dashboard to redirect the
-  // token to /callback once the user authenticates (any method).
+  // cli_callback pointing back here, and wait for the dashboard to redirect a
+  // one-time code to /callback once the user authenticates (any method). The
+  // code is redeemed with `state` (it was bound to it) for the token by POST,
+  // so the token itself never rides a URL.
+  // A callback with a missing or wrong `state` (any web page can GET
+  // 127.0.0.1) is answered 400 and ignored, up to a cap; see listenForLoginCode.
   const state = crypto.randomBytes(16).toString("hex");
-  const token = await new Promise<string>((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (reqUrl.pathname !== "/callback") {
-        res.writeHead(404).end();
-        return;
-      }
-      const gotState = reqUrl.searchParams.get("state");
-      const gotToken = reqUrl.searchParams.get("token");
-      // `Connection: close` so the browser's keep-alive socket doesn't keep
-      // Node's event loop alive after server.close() — otherwise login hangs.
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
-      if (gotState !== state || !gotToken) {
-        res.end("<html><body><h2>Login failed</h2><p>Invalid state — you can close this tab.</p></body></html>");
-        server.close();
-        reject(new Error("state mismatch or missing token"));
-        return;
-      }
-      res.end("<html><body><h2>✓ Logged in</h2><p>You can close this tab and return to the terminal.</p></body></html>");
-      server.close();
-      resolve(gotToken);
-    });
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      const callback = `http://127.0.0.1:${port}/callback`;
-      const loginUrl = `${url}/admin/?cli_callback=${encodeURIComponent(callback)}&cli_state=${state}`;
-      console.log(`Opening browser to authenticate…`);
-      console.log(chalk.dim(`  If it doesn't open, visit:\n  ${loginUrl}`));
-      openBrowser(loginUrl);
-    });
-    setTimeout(() => {
-      server.close();
-      reject(new Error("timed out waiting for browser login (2 min)"));
-    }, 120_000).unref();
-  });
+  let code: string;
+  {
+    const listener = await listenForLoginCode(state, { timeoutMs: 120_000 });
+    const loginUrl = `${url}/admin/?cli_callback=${encodeURIComponent(listener.callbackUrl)}&cli_state=${state}`;
+    console.log(`Opening browser to authenticate…`);
+    console.log(chalk.dim(`  If it doesn't open, visit:\n  ${loginUrl}`));
+    openBrowser(loginUrl);
+    try {
+      code = await listener.code;
+    } catch (err) {
+      await listener.close();
+      die(`Login failed: ${(err as Error).message}`);
+    }
+    await listener.close();
+  }
+
+  let token: string;
+  try {
+    token = await exchangeLoginCode(url, code, state);
+  } catch (err) {
+    die((err as Error).message);
+  }
 
   // Defend against a stale dashboard handing back an already-dead token: refuse
   // to persist it rather than saving a credential that 401s on first use.
@@ -711,7 +694,7 @@ async function cmdLogin(): Promise<void> {
   }
 
   saveConfig({ url, token });
-  console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (now current; token valid ~30 days)"));
+  console.log(chalk.green(`✓ Logged in to ${url}`) + chalk.dim(" (now current; renewed while you use it, up to 30 days)"));
   hintOtherServers();
   // The loopback server's keep-alive socket can keep the event loop alive even
   // after server.close(); exit explicitly now that the token is saved.
@@ -819,7 +802,7 @@ async function cmdStatus(): Promise<void> {
   try {
     const res = await fetch(`${t.url}/health`);
     // The body on a 503 too: a degraded server answers with why.
-    health = await res.json().catch(() => null);
+    health = sanitizeDeep(await res.json().catch(() => null));
     server = serverHealth(res, health);
   } catch {
     server = serverHealth(null, null);
@@ -828,7 +811,7 @@ async function cmdStatus(): Promise<void> {
   let authMethods: unknown = null;
   try {
     const res = await fetch(`${t.url}/admin/api/auth-required`);
-    if (res.ok) authMethods = await res.json();
+    if (res.ok) authMethods = sanitizeDeep(await res.json());
   } catch { /* ignore */ }
 
   // Probe token validity against an authed endpoint.
@@ -856,11 +839,8 @@ async function cmdStatus(): Promise<void> {
   if (servers.length > 1) {
     console.log(`${chalk.bold("Servers")}    ${servers.length} signed in ${chalk.dim("— list or switch: lastlight use")}`);
   }
-  if (authMethods && typeof authMethods === "object") {
-    const m = authMethods as { required?: boolean; slackOAuth?: boolean; githubOAuth?: boolean };
-    const methods = [m.required ? "password" : null, m.slackOAuth ? "slack" : null, m.githubOAuth ? "github" : null].filter(Boolean);
-    console.log(`${chalk.bold("Auth")}       ${m.required ? methods.join(", ") : chalk.dim("disabled")}`);
-  }
+  const auth = authStatus(authMethods);
+  if (auth) console.log(`${chalk.bold("Auth")}       ${renderAuthStatus(auth)}`);
 }
 
 // ── debug: workflows ──────────────────────────────────────────────────────────
@@ -1714,6 +1694,17 @@ async function cmdOAuth(): Promise<void> {
   });
 }
 
+// ── auth revoke-all (admin API) ──────────────────────────────────────────────
+
+/** `lastlight auth revoke-all` — sign every admin session out, this one included. */
+async function cmdRevokeAll(): Promise<void> {
+  const t = target();
+  const data = (await apiPost("/admin/api/auth/revoke-all", {})) as { message?: string };
+  if (flags.json) return out("", data);
+  console.log(chalk.green(`✓ ${data.message ?? "Every session is signed out."}`));
+  console.log(chalk.dim(`  Your own session ended too — sign in again: lastlight login ${t.url}`));
+}
+
 // ── jira (host-local; shells into the container) ─────────────────────────────
 
 async function cmdJira(): Promise<void> {
@@ -1818,8 +1809,12 @@ async function main() {
     case "repo": return cmdRepo();
     case "skills": return cmdSkills();
     case "facts": return cmdFacts();
-    case "oauth":
-    case "auth": return cmdOAuth();
+    case "oauth": return cmdOAuth();
+    case "auth":
+      // `auth revoke-all` is the instance's session switch; the rest of `auth`
+      // stays the alias of `oauth` it always was.
+      if (positionals[1] === "revoke-all") return cmdRevokeAll();
+      return cmdOAuth();
     case "server": return cmdServer();
     case "jira": return cmdJira();
     case "stats": return cmdStats();
@@ -1838,6 +1833,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(chalk.red("Fatal:"), err?.message || err);
+  // An error's text can come from a server or a file: printed without control sequences.
+  console.error(chalk.red("Fatal:"), stripControl(String(err?.message || err)));
   process.exit(1);
 });

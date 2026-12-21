@@ -1512,10 +1512,28 @@ export function worstAxis(
  */
 export function resolveEvent(doc: ReviewFindingsDoc): ReviewEvent {
   const findings = Array.isArray(doc.findings) ? doc.findings : [];
-  const event = doc.event || (findings.length === 0 ? "APPROVE" : "COMMENT");
+  const event = normalizeReviewEvent(doc.event) ?? (findings.length === 0 ? "APPROVE" : "COMMENT");
   if (event === "APPROVE" && worstAxis(doc.verdict) === "fail")
     return "COMMENT";
+  // A must-fix finding is a defect still in the head code, whatever tier it
+  // was filed at: one recorded `internal` because the PR's discussion already
+  // raised it is not posted again, but it is not answered either.
+  if (event === "APPROVE" && findings.some((f) => f?.importance === "must-fix"))
+    return "COMMENT";
   return event;
+}
+
+/**
+ * The agent-written `event` as the one {@link ReviewEvent} it can mean. The
+ * floors below compare against the exact upper-case names, so a value is
+ * upper-cased first; anything that is not then one of the three names is
+ * read as `COMMENT` (never as an approval). Absent or empty is `undefined`,
+ * which leaves the event to the findings-based default.
+ */
+export function normalizeReviewEvent(raw: unknown): ReviewEvent | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const v = typeof raw === "string" ? raw.trim().toUpperCase() : "";
+  return v === "APPROVE" || v === "REQUEST_CHANGES" || v === "COMMENT" ? v : "COMMENT";
 }
 
 /**

@@ -38,7 +38,7 @@ vi.mock("#src/admin/docker.js", () => ({
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { StateDb } from "#src/state/db.js";
 import type { SessionSource } from "#src/admin/sessions.js";
 import {
@@ -50,9 +50,9 @@ import { makeTestDb } from "../helpers/state-db.js";
 
 const SECRET = "test-secret";
 /** A GitHub-OAuth session for `octocat` — carries a verified login. */
-const GITHUB_TOKEN = createToken(SECRET, "github", "octocat");
+const GITHUB_TOKEN = testToken(SECRET, "github", "octocat");
 /** A password session — authenticated, but carries NO login. */
-const PASSWORD_TOKEN = createToken(SECRET, "password");
+const PASSWORD_TOKEN = testToken(SECRET, "password");
 
 let db: StateDb;
 let app: ReturnType<typeof createAdminRoutes>;
@@ -71,7 +71,9 @@ function build(config: Partial<AdminConfig> = {}) {
     stateDir: "/tmp",
     sessionsDir: "/tmp/sessions",
     adminSecret: SECRET,
+    authDisabled: true,
     adminPassword: "hunter2",
+    ...GITHUB_OAUTH_TEST_CONFIG,
     ...config,
   } as AdminConfig);
 }
@@ -242,12 +244,16 @@ describe("activity log — the write side", () => {
       "POST /managed-repos/reset",
       "POST /managed-repos/autonomy",
       "POST /managed-repos/autonomy/reset",
+      "POST /auth/revoke-all",
     ]);
 
     /** Deliberately unlogged, with the reason. */
     const NOT_LOGGED = new Map([
       ["POST /me/repos/resync", "a self-service cache refresh, not an action on the system"],
       ["POST /token/refresh", "a session slide on a timer, not an action; would drown the logins"],
+      ["POST /stream-ticket", "a one-time ticket to open an SSE stream; issued on every (re)connect"],
+      ["POST /auth/login-code", "hands the caller's own session to its CLI; the session's login is already logged"],
+      ["POST /auth/exchange", "redeems a login code minted by a logged sign-in or handoff"],
       ["POST /route-test", "a hermetic router dry-run with no side effects"],
     ]);
 

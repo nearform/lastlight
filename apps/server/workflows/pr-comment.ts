@@ -51,7 +51,9 @@ export async function run(ctx: WorkflowContext<PrCommentOptions>, opts: PrCommen
     context: ["owner", "repo", "prNumber", "botMention", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
-    access: "issues-write",
+    // The PR's text and diff are its author's: the token only reads. The
+    // harness posts the reply.
+    access: "read",
   });
   if (!respond.success || !respond.output.trim()) {
     await ctx.notify("failure-note", FAILURE_NOTE);
@@ -69,7 +71,7 @@ export const definition = defineWorkflow({
   description:
     "Answer a maintainer's question about an open PR with concrete, code-cited evidence. The harness posts the agent's final message as one comment; a failed run posts a short note.",
   options,
-  policy: { gitAccess: "issues-write", workspace: "per-run" },
+  policy: { gitAccess: "read", workspace: "per-run" },
   // Any other mention on a PR: diff-aware Q&A, when nothing else took it.
   on: [{ intent: "*", in: ["pr"], tier: "fallback" }],
   assets: { prompts: [], skills: ["pr-comment"] },

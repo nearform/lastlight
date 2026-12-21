@@ -73,9 +73,11 @@ export const GITHUB_PERMISSION_PROFILES: Record<GitAccessProfile, GitHubTokenPer
   // Same token scope as `issues-write` since #239 — GitHub has no finer grain
   // than `pull_requests: write` for "comment on a PR" vs "submit a review".
   // The two profiles stay distinct because the *tool set* differs:
-  // `REVIEW_WRITE_TOOLS` adds `github_create_pull_request` +
-  // `github_create_pull_request_review`, which the comment workflows must not
-  // be able to call.
+  // `REVIEW_WRITE_TOOLS` adds `github_create_pull_request`. No profile
+  // registers a review-submitting tool: the harness's `post-review` is the only
+  // thing that posts a formal review, and pr-review's agent phases run `read`.
+  // This profile is the scope of the token the harness itself holds for the
+  // run, and stays a valid name for overlays.
   "review-write": {
     contents: "read",
     issues: "write",
@@ -116,35 +118,4 @@ export function loadAgentContext(_dir?: string): string {
  */
 export function agentContextFor(config: Pick<ExecutorConfig, "agentContext" | "agentContextDir">): string {
   return config.agentContext ?? loadAgentContext(config.agentContextDir);
-}
-
-/**
- * A sandbox adapter that DELIVERS the agent context itself instead of reading it
- * off a host-shared workspace.
- *
- * Only the kubernetes backend implements it: its `hostWorkspaceDir` is an in-pod
- * path, so the orchestrator can't write `AGENTS.md` there — the adapter serves
- * the text over its own authenticated init-fetch channel instead. Declared here,
- * beside the agent-context loader, rather than on the `Sandbox` port: it is a
- * capability of one backend, and every other adapter is served by the plain
- * workspace write.
- *
- * The orchestrator constructs one adapter per run (see `withSandbox`), so the
- * value handed over is per-instance run state — never shared between runs.
- */
-export interface AgentContextSink {
-  setAgentContext(text: string): void;
-}
-
-/**
- * Hand `text` to `sandbox` if it implements {@link AgentContextSink}. Returns
- * whether it did, so a caller can tell "delivered" from "this backend doesn't
- * take it" (in which case the adapter keeps its own module-level fallback and
- * the run is exactly as it was before this seam existed).
- */
-export function provideAgentContext(sandbox: unknown, text: string): boolean {
-  const sink = sandbox as Partial<AgentContextSink> | null;
-  if (typeof sink?.setAgentContext !== "function") return false;
-  sink.setAgentContext(text);
-  return true;
 }

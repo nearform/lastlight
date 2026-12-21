@@ -201,6 +201,14 @@ export interface AgentSpanTreeOpts {
   model?: string;
 }
 
+/**
+ * Most tool spans the tree keeps open waiting for their `tool_execution_end`.
+ * The agent writes the event stream, so a run of starts with fresh ids and no
+ * ends would otherwise hold a span each for the whole run. Past the cap the
+ * oldest is ended (marked unclosed) and dropped.
+ */
+export const MAX_OPEN_TOOL_SPANS = 1000;
+
 export class AgentSpanTree {
   private readonly parent?: Span;
   private readonly parentCtx?: Context;
@@ -211,6 +219,11 @@ export class AgentSpanTree {
   private turnIndex = 0;
   private readonly tools = new Map<string, Span>();
   private ended = false;
+
+  /** Tool spans currently open (test seam). */
+  get openToolSpans(): number {
+    return this.tools.size;
+  }
 
   constructor(opts: AgentSpanTreeOpts) {
     this.parent = opts.parent;
@@ -252,10 +265,7 @@ export class AgentSpanTree {
   end(): void {
     if (this.ended) return;
     this.ended = true;
-    for (const span of this.tools.values()) {
-      span.setStatus({ code: SpanStatusCode.ERROR, message: "tool span not closed" });
-      span.end();
-    }
+    for (const span of this.tools.values()) closeUnmatched(span);
     this.tools.clear();
     if (this.turn) {
       this.turn.span.end();
@@ -343,8 +353,21 @@ export class AgentSpanTree {
       });
     }
     // With no id we can't pair a later tool_execution_end — end it now (start-only).
-    if (id) this.tools.set(id, span);
-    else span.end();
+    if (!id) {
+      span.end();
+      return;
+    }
+    const previous = this.tools.get(id);
+    if (previous) {
+      this.tools.delete(id);
+      closeUnmatched(previous);
+    }
+    this.tools.set(id, span);
+    while (this.tools.size > MAX_OPEN_TOOL_SPANS) {
+      const [oldestId, oldest] = this.tools.entries().next().value as [string, Span];
+      this.tools.delete(oldestId);
+      closeUnmatched(oldest);
+    }
   }
 
   private endTool(record: Record<string, unknown>): void {
@@ -373,6 +396,12 @@ export class AgentSpanTree {
     span.end();
     if (id) this.tools.delete(id);
   }
+}
+
+/** End a tool span that never got its `tool_execution_end`. */
+function closeUnmatched(span: Span): void {
+  span.setStatus({ code: SpanStatusCode.ERROR, message: "tool span not closed" });
+  span.end();
 }
 
 export function recordPiEvent(record: Record<string, unknown>, opts: PiEventRecordOptions): void {

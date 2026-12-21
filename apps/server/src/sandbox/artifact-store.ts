@@ -1,4 +1,15 @@
-import { createReadStream, createWriteStream, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  createReadStream,
+  createWriteStream,
+  fstatSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { execFile } from "node:child_process";
@@ -9,10 +20,19 @@ import { createGunzip } from "node:zlib";
 import { getRuntimeConfig } from "../config/config.js";
 import type { ArtifactBackend } from "./artifact-backend.js";
 import { LocalArtifactBackend } from "./artifact-backend.js";
+import { removeAgentTree } from "./agent-fs.js";
+import { logger } from "../logging/logger.js";
+
+const log = logger("artifact-store");
 
 const DEFAULT_TTL_MS = 30 * 60_000;
 const DEFAULT_MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+/** What one token may store across all its uploads (a run uploads once per
+ *  turn, and each turn mints a fresh token). Env-overridable for an operator
+ *  whose bundles really are larger. */
+const DEFAULT_MAX_RUN_BYTES = 256 * 1024 * 1024;
+const DEFAULT_MAX_RUN_ENTRIES = 10_000;
 const LASTLIGHT_PREFIX = `.lastlight${sep}`;
 
 /** Thrown by `unpack` when the uploaded bundle exceeds `maxBundleBytes`
@@ -20,11 +40,39 @@ const LASTLIGHT_PREFIX = `.lastlight${sep}`;
  *  compressed upload expanding far past what a `.lastlight/` bundle needs).
  *  Route handlers should map this to HTTP 413. */
 export class ArtifactTooLarge extends Error {
-  constructor(maxBytes: number, kind: "compressed" | "decompressed" = "compressed") {
-    super(`artifact bundle exceeds the ${maxBytes}-byte ${kind} cap`);
+  constructor(maxBytes: number, kind: "compressed" | "decompressed" | "per-token" | "per-token entry" = "compressed") {
+    super(
+      kind === "per-token entry"
+        ? `artifact uploads exceed the ${maxBytes}-entry per-token cap`
+        : `artifact bundle exceeds the ${maxBytes}-byte ${kind} cap`,
+    );
     this.name = "ArtifactTooLarge";
   }
 }
+
+/**
+ * An upload refused because the token, or the run it belongs to, already has
+ * one unpacking, or the harness already has {@link DEFAULT_MAX_CONCURRENT_UNPACKS}
+ * in flight. Each unpack can hold its decompressed cap twice in scratch space
+ * before the token is charged, so parallel uploads are refused rather than
+ * queued. The per-run share keeps one run (every token it was minted) from
+ * holding every harness slot.
+ */
+export class ArtifactBusy extends Error {
+  constructor(scope: "token" | "run" | "harness") {
+    super(
+      scope === "token"
+        ? "an artifact upload for this token is already in progress"
+        : scope === "run"
+          ? "an artifact upload for this run is already in progress"
+          : "too many artifact uploads in progress; retry later",
+    );
+    this.name = "ArtifactBusy";
+  }
+}
+
+/** Unpacks in flight across every token, by default. */
+export const DEFAULT_MAX_CONCURRENT_UNPACKS = 4;
 
 /**
  * Harness-owned authority over a run's `.lastlight/` artifacts. Sits above the
@@ -42,6 +90,8 @@ export interface ArtifactStore {
    *  enforcing the compressed + decompressed size caps and per-entry traversal
    *  guards. Throws (`ArtifactTooLarge` or a plain `Error`) on cap/traversal. */
   unpack(token: string, body: Readable): Promise<void>;
+  /** True while an upload for `token` is unpacking (one at a time per token). */
+  busy(token: string): boolean;
   /** Drop a run's token (called on dispose) — the bytes are GC'd separately. */
   evict(token: string): void;
   /** GC a run's artifacts (backend.remove) — called on run completion. */
@@ -55,14 +105,29 @@ export interface ArtifactStore {
  * reclaim path.
  */
 class TokenRegistry {
-  private readonly entries = new Map<string, { runKey: string; expires: number }>();
+  private readonly entries = new Map<
+    string,
+    { runKey: string; expires: number; bytes: number; files: number }
+  >();
 
   constructor(private readonly ttlMs: number) {}
 
   register(runKey: string): string {
     const token = randomUUID();
-    this.entries.set(token, { runKey, expires: Date.now() + this.ttlMs });
+    this.entries.set(token, { runKey, expires: Date.now() + this.ttlMs, bytes: 0, files: 0 });
     return token;
+  }
+
+  /** Charge an upload's extracted bytes and files to its token, or throw
+   *  without charging when it would cross either cap. Synchronous, so two
+   *  concurrent uploads on one token can't both pass the check. */
+  charge(token: string, bytes: number, files: number, maxBytes: number, maxFiles: number): void {
+    const entry = this.entries.get(token);
+    if (!entry) throw new Error("unknown artifact token");
+    if (entry.bytes + bytes > maxBytes) throw new ArtifactTooLarge(maxBytes, "per-token");
+    if (entry.files + files > maxFiles) throw new ArtifactTooLarge(maxFiles, "per-token entry");
+    entry.bytes += bytes;
+    entry.files += files;
   }
 
   resolve(token: string): string | undefined {
@@ -95,6 +160,67 @@ function capTransform(maxBytes: number, kind: "compressed" | "decompressed"): Tr
       callback(null, chunk);
     },
   });
+}
+
+/** Tar entry types a bundle may carry: regular files ("0", NUL, "7"),
+ *  directories, hard and symbolic links (a symlink is never read back, see
+ *  `listExtractedFiles`; a hard link is counted at its full size there), and
+ *  the metadata headers (PAX "x"/"g", GNU long names "L"/"K"). Everything else
+ *  is refused, notably GNU sparse ("S") and devices/FIFOs. */
+const ALLOWED_TAR_TYPES = new Set(["0", "\0", "7", "5", "1", "2", "x", "g", "L", "K"]);
+
+/** Parse a tar numeric field: octal text, or GNU base-256 when the high bit is set. */
+function tarNumber(field: Buffer): number {
+  if (field[0]! & 0x80) {
+    let n = 0;
+    for (let i = 1; i < field.length; i++) n = n * 256 + field[i]!;
+    return n;
+  }
+  const text = field.toString("latin1").replace(/\0.*$/s, "").trim();
+  return text ? parseInt(text, 8) : 0;
+}
+
+/**
+ * Walk the decompressed tar's headers before extraction and refuse sparse
+ * members. A sparse member (GNU "S" type, or a PAX header carrying
+ * `GNU.sparse.*` / `SCHILY.sparse*` / `SCHILY.realsize` keys) declares a
+ * logical size far larger than the bytes it stores, so the stream byte caps
+ * never see it, and `tar` would restore it at its full size. The upload script
+ * (`tar -czf - .lastlight`) never writes one, so these are refused outright
+ * rather than counted. Devices and FIFOs are refused for the same reason. The
+ * logical sizes of the files actually extracted are summed again afterwards
+ * (`listExtractedFiles`), which is the backstop for anything this misses.
+ */
+function assertNoSparseMembers(tarFile: string): void {
+  const fd = openSync(tarFile, "r");
+  try {
+    const fileSize = fstatSync(fd).size;
+    const header = Buffer.alloc(512);
+    let offset = 0;
+    while (offset + 512 <= fileSize) {
+      readSync(fd, header, 0, 512, offset);
+      if (header.every((b) => b === 0)) return; // end-of-archive marker
+      const type = String.fromCharCode(header[156]!);
+      const size = tarNumber(header.subarray(124, 136));
+      if (!ALLOWED_TAR_TYPES.has(type)) {
+        throw new Error(
+          type === "S"
+            ? "artifact bundle has a sparse member; refused"
+            : `artifact bundle has an unsupported tar entry type ${JSON.stringify(type)}; refused`,
+        );
+      }
+      if (type === "x" || type === "g") {
+        const data = Buffer.alloc(Math.min(size, fileSize));
+        readSync(fd, data, 0, data.length, offset + 512);
+        if (/(^|\n)\d+ (GNU\.sparse\.|SCHILY\.sparse|SCHILY\.realsize)/.test(data.toString("latin1"))) {
+          throw new Error("artifact bundle has a sparse member; refused");
+        }
+      }
+      offset += 512 + Math.ceil(size / 512) * 512;
+    }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -133,6 +259,7 @@ async function extractTarStream(
       capTransform(maxDecompressedBytes, "decompressed"),
       createWriteStream(tarFile),
     );
+    assertNoSparseMembers(tarFile);
     await new Promise<void>((resolveExit, rejectExit) => {
       execFile("tar", ["-xf", tarFile, "-C", destDir], (err, _stdout, stderr) => {
         if (err) {
@@ -148,18 +275,20 @@ async function extractTarStream(
   }
 }
 
-/** Recursively collect file paths under `dir`, relative to `base`. */
-function listExtractedFiles(base: string, dir: string): string[] {
-  const out: string[] = [];
+/** Recursively collect file paths under `dir`, relative to `base`, with the
+ *  total logical size of those files (each hard-linked name counts in full,
+ *  since `backend.put` writes each one as its own copy). */
+function listExtractedFiles(base: string, dir: string, acc = { files: [] as string[], bytes: 0 }) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const abs = join(dir, entry.name);
     if (entry.isDirectory()) {
-      out.push(...listExtractedFiles(base, abs));
+      listExtractedFiles(base, abs, acc);
     } else if (entry.isFile()) {
-      out.push(relative(base, abs));
+      acc.files.push(relative(base, abs));
+      acc.bytes += lstatSync(abs).size;
     }
   }
-  return out;
+  return acc;
 }
 
 /** Reject any extracted entry that doesn't land under `.lastlight/` — the only
@@ -183,26 +312,67 @@ async function unpackBundle(
   body: Readable,
   maxBundleBytes: number,
   maxDecompressedBytes: number,
+  charge: (bytes: number, files: number) => void,
 ): Promise<void> {
   const extractDir = mkdtempSync(join(tmpdir(), "ll-artifact-"));
   try {
     await extractTarStream(body, extractDir, maxBundleBytes, maxDecompressedBytes);
-    const relPaths = listExtractedFiles(extractDir, extractDir);
+    const { files: relPaths, bytes } = listExtractedFiles(extractDir, extractDir);
     for (const relPath of relPaths) assertUnderLastlight(relPath);
+    // What `put` will write, not what the tar stream carried: hard links and
+    // anything restored past its stored bytes count at their real size.
+    if (bytes > maxDecompressedBytes) throw new ArtifactTooLarge(maxDecompressedBytes, "decompressed");
+    charge(bytes, relPaths.length);
     for (const relPath of relPaths) {
       await backend.put(runKey, relPath, createReadStream(join(extractDir, relPath)));
     }
   } finally {
-    rmSync(extractDir, { recursive: true, force: true });
+    // The archive chose the modes of what it extracted, a directory without
+    // owner write included: removeAgentTree restores owner access before it
+    // removes. A failure here is logged, never thrown over the upload's own error.
+    try {
+      removeAgentTree(extractDir);
+    } catch (err) {
+      log.warn("Could not remove an artifact upload's scratch dir", { extractDir, err });
+    }
   }
+}
+
+/** A positive integer from the environment, or undefined. */
+function envPositiveInt(name: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
 export function createArtifactStore(
   backend: ArtifactBackend,
-  opts?: { maxBundleBytes?: number; maxDecompressedBytes?: number; ttlMs?: number },
+  opts?: {
+    maxBundleBytes?: number;
+    maxDecompressedBytes?: number;
+    /** Total extracted bytes one token may store across uploads
+     *  (default 256 MiB, env `LASTLIGHT_ARTIFACT_MAX_TOKEN_BYTES`). */
+    maxRunBytes?: number;
+    /** Total files one token may store across uploads
+     *  (default 10000, env `LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES`). */
+    maxRunEntries?: number;
+    ttlMs?: number;
+    /** Unpacks in flight across every token (default {@link DEFAULT_MAX_CONCURRENT_UNPACKS}). */
+    maxConcurrentUnpacks?: number;
+  },
 ): ArtifactStore {
+  const maxInFlight = opts?.maxConcurrentUnpacks ?? DEFAULT_MAX_CONCURRENT_UNPACKS;
+  const inFlight = new Set<string>();
+  // runKeys with an unpack in flight. One sandbox runs one pod at a time, so a
+  // run never has two legitimate uploads at once.
+  const inFlightRuns = new Set<string>();
   const maxBundleBytes = opts?.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES;
   const maxDecompressedBytes = opts?.maxDecompressedBytes ?? DEFAULT_MAX_DECOMPRESSED_BYTES;
+  const maxRunBytes =
+    opts?.maxRunBytes ?? envPositiveInt("LASTLIGHT_ARTIFACT_MAX_TOKEN_BYTES") ?? DEFAULT_MAX_RUN_BYTES;
+  const maxRunEntries =
+    opts?.maxRunEntries ?? envPositiveInt("LASTLIGHT_ARTIFACT_MAX_TOKEN_ENTRIES") ?? DEFAULT_MAX_RUN_ENTRIES;
   const registry = new TokenRegistry(opts?.ttlMs ?? DEFAULT_TTL_MS);
 
   return {
@@ -215,10 +385,26 @@ export function createArtifactStore(
     evict(token) {
       registry.evict(token);
     },
+    busy(token) {
+      return inFlight.has(token);
+    },
     async unpack(token, body) {
       const runKey = registry.resolve(token);
       if (!runKey) throw new Error(`unknown artifact token`);
-      await unpackBundle(backend, runKey, body, maxBundleBytes, maxDecompressedBytes);
+      // Checked and taken in one synchronous step, before the first await.
+      if (inFlight.has(token)) throw new ArtifactBusy("token");
+      if (inFlightRuns.has(runKey)) throw new ArtifactBusy("run");
+      if (inFlight.size >= maxInFlight) throw new ArtifactBusy("harness");
+      inFlight.add(token);
+      inFlightRuns.add(runKey);
+      try {
+        await unpackBundle(backend, runKey, body, maxBundleBytes, maxDecompressedBytes, (bytes, files) =>
+          registry.charge(token, bytes, files, maxRunBytes, maxRunEntries),
+        );
+      } finally {
+        inFlight.delete(token);
+        inFlightRuns.delete(runKey);
+      }
     },
     async gc(runKey) {
       await backend.remove(runKey);

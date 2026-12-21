@@ -23,6 +23,9 @@
 export { configureWorkflowAssets } from "lastlight-shared/workflow-loader";
 export type { WorkflowAssetConfig } from "lastlight-shared/workflow-loader";
 export type { ExecutorConfig } from "./engine/github/profiles.js";
+// The agent context (persona + hard rules) a run composes off those layers, for
+// a harness that runs agentic-pi itself and must pass it as `run({ agentContext })`.
+export { agentContextFor, loadAgentContext } from "./engine/github/profiles.js";
 
 // ── the durable engine (#435 Phase 3) ───────────────────────────────────────
 // The same built-in workflows production registers, run to completion in
@@ -174,6 +177,9 @@ export { buildSpecObligations } from "./engine/review-spec.js";
 // The site investigator's `{{prIntent}}` block — the replay's `--pr-context`
 // renders it from the case's PR with the same function the pipeline uses.
 export { renderPrIntent } from "./engine/pr-intent.js";
+// An agent prompt as the pipeline renders it: every untrusted var wrapped
+// (`engine/screen/prompt-vars.ts`), so a replay sends the same bytes.
+export { renderPrompt } from "./engine/screen/prompt-vars.js";
 export type { SpecObligationSet, SpecInputs } from "./engine/review-spec.js";
 
 // The event shim — the stream-json session jsonl every agent phase writes, and

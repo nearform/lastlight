@@ -15,23 +15,32 @@
  *   `checkpoints/LATEST` pointer, last, so a crash mid-save leaves the old
  *   checkpoint current.
  *
+ * - **Never under a live sandbox.** Each provision of this run HOLDS its
+ *   checkout until that sandbox is disposed (`acquire`, wired per turn and per
+ *   session in `services.ts`). A checkpoint of a held checkout is deferred
+ *   (the run stays dirty) and a restore into one fails the step, so host git
+ *   never runs on a tree a sandbox process of this run could still write. A
+ *   session's closing checkpoint is taken after its sandbox is disposed.
+ *
  * A failed restore fails the step loudly (a run must never continue on a
  * workspace it cannot vouch for). A failed checkpoint is logged: the run goes
  * on, and only a later loss of the workspace would cost it.
  *
  * Host-readable backends only. On `kubernetes` the checkout is in a pod and
- * this is a no-op, logged once per run.
+ * this is a no-op, logged once per run. The manifest lives in the workspace's
+ * harness-only state dir (`ProvisionResult.hostStateDir`, never mounted into
+ * a sandbox); a provision without one is not checkpointed.
  */
 
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { LoggerPort } from "lastlight-workflow-engine";
 import type { StepMiddleware } from "lastlight-workflow-engine/durable";
 import type { BlobStore } from "../../storage/blob-store.js";
 import { RunBlobs } from "../../storage/namespaces.js";
 import {
+  CheckpointError,
   loadCheckpoint,
   readManifest,
   restoreCheckpoint,
@@ -40,12 +49,27 @@ import {
   workspaceIsCurrent,
   writeManifest,
 } from "./checkpoint.js";
-
+import { hostGit } from "../../sandbox/host-git.js";
 
 const LATEST = "checkpoints/LATEST";
 
+export interface ProvisionedWorkspace {
+  hostAgentCwd: string;
+  hostStateDir?: string;
+  backend: string;
+}
+
 export interface RunWorkspace {
-  afterProvision(workspace: { hostAgentCwd: string; backend: string }): Promise<void>;
+  afterProvision(workspace: ProvisionedWorkspace): Promise<void>;
+  /**
+   * {@link afterProvision}, then HOLD the checkout until the returned release
+   * is called: while any sandbox of this run that can write the checkout is
+   * live (from its provision until it is disposed), the checkout is never
+   * checkpointed (the checkpoint is deferred: the run stays `dirty`) and never
+   * restored into (a restore fails the step). So host git never runs on a
+   * checkout a sandbox process of this run could still be writing.
+   */
+  acquire(workspace: ProvisionedWorkspace): Promise<() => void>;
   /** Snapshot the run's checkout (the last one provisioned, unless `dir` is given). Returns the id, or null. */
   checkpoint(dir?: string): Promise<string | null>;
   /** The run's latest checkpoint id, or null. */
@@ -57,8 +81,24 @@ export interface RunWorkspace {
 export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPort }): RunWorkspace {
   const blobs = new RunBlobs(o.store, o.runId);
   let lastDir: string | undefined;
+  // The harness-only state dir of each checkout this execution provisioned.
+  const stateDirs = new Map<string, string>();
   let warnedBackend = false;
   let dirty = false;
+  // Live sandboxes of this run on each checkout (see `acquire`).
+  const holds = new Map<string, number>();
+  const held = (dir: string): boolean => (holds.get(dir) ?? 0) > 0;
+  const hold = (dir: string): (() => void) => {
+    holds.set(dir, (holds.get(dir) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const n = (holds.get(dir) ?? 1) - 1;
+      if (n > 0) holds.set(dir, n);
+      else holds.delete(dir);
+    };
+  };
   // Two parallel lanes on one checkout must not restore into it at once.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -70,39 +110,44 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
   const latest = async (): Promise<string | null> =>
     (await blobs.exists(LATEST)) ? (await blobs.read(LATEST)).toString("utf-8").trim() || null : null;
 
-  const isCheckout = (dir: string) => existsSync(join(dir, ".git"));
+  // A real directory (not a link an agent swapped in for the checkout) holding a `.git`.
+  const isCheckout = (dir: string): boolean => {
+    try {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+      lstatSync(join(dir, ".git"));
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   return {
     latest,
     dirty: () => dirty,
 
-    afterProvision: ({ hostAgentCwd: dir, backend }) => serial(async () => {
-      if (backend === "kubernetes") {
-        if (!warnedBackend) o.log.info("workspace checkpoints are off on kubernetes (no host checkout)", { runId: o.runId });
-        warnedBackend = true;
-        return;
-      }
-      // A step with no pre-cloned repo has nothing to keep.
-      if (!isCheckout(dir)) return;
-      lastDir = dir;
-      dirty = true;
-      const cp = await latest();
-      if (workspaceIsCurrent(dir, o.runId, cp)) return;
-      if (cp) {
-        o.log.info("rebuilding the workspace from its checkpoint", { runId: o.runId, checkpoint: cp, dir });
-        await restoreCheckpoint(dir, o.runId, await loadCheckpoint(o.store, o.runId, cp));
-        return;
-      }
-      // First provision of this run (or another run's leftover checkout, which
-      // the pre-clone has already reset): the base is what was cloned.
-      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf-8" }).trim();
-      writeManifest(dir, { runId: o.runId, baseCommit: head, checkpoint: null });
-    }),
+    afterProvision: (w) => serial(() => provision(w)),
+
+    // The hold is taken inside the same serialized body, so no other lane's
+    // restore or checkpoint can run between this provision's check and its hold.
+    acquire: (w) =>
+      serial(async () => {
+        await provision(w);
+        return hold(w.hostAgentCwd);
+      }),
 
     checkpoint: (dir?: string) => serial(async () => {
       dir ??= lastDir;
       if (!dir || !isCheckout(dir)) return null;
-      const m = readManifest(dir);
+      if (held(dir)) {
+        // A sandbox of this run is still live on the checkout: its processes
+        // could rewrite `.git` under host git. The run stays dirty, so the
+        // next checkpoint (the session's close, the next park) takes it.
+        o.log.warn("deferring a workspace checkpoint: a sandbox of this run is still live on the checkout", { runId: o.runId, dir });
+        return null;
+      }
+      const stateDir = stateDirs.get(dir);
+      const m = stateDir ? readManifest(dir, stateDir) : null;
       if (!m || m.runId !== o.runId) {
         o.log.warn("not checkpointing a workspace this run did not provision", { runId: o.runId, dir });
         return null;
@@ -111,7 +156,7 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
       try {
         await saveCheckpoint(o.store, o.runId, await takeCheckpoint(dir, { id, baseCommit: m.baseCommit }));
         await blobs.put(LATEST, Buffer.from(id));
-        writeManifest(dir, { ...m, checkpoint: id });
+        writeManifest(dir, stateDir!, { ...m, checkpoint: id });
         dirty = false;
         return id;
       } catch (err) {
@@ -124,7 +169,42 @@ export function runWorkspace(o: { store: BlobStore; runId: string; log: LoggerPo
       }
     }),
   };
+
+  async function provision({ hostAgentCwd: dir, hostStateDir: stateDir, backend }: ProvisionedWorkspace): Promise<void> {
+    if (backend === "kubernetes") {
+      if (!warnedBackend) o.log.info("workspace checkpoints are off on kubernetes (no host checkout)", { runId: o.runId });
+      warnedBackend = true;
+      return;
+    }
+    if (!stateDir) {
+      if (!warnedBackend) o.log.info("workspace checkpoints are off: no harness state dir for this backend", { runId: o.runId, backend });
+      warnedBackend = true;
+      return;
+    }
+    // A step with no pre-cloned repo has nothing to keep.
+    if (!isCheckout(dir)) return;
+    lastDir = dir;
+    stateDirs.set(dir, stateDir);
+    dirty = true;
+    const cp = await latest();
+    if (workspaceIsCurrent(dir, stateDir, o.runId, cp)) return;
+    if (held(dir)) {
+      // Another lane's sandbox is live on this checkout: restoring under it
+      // would run host git on a tree its processes can write.
+      throw new CheckpointError(`refusing to rebuild ${dir} while another sandbox of run ${o.runId} is live on it`);
+    }
+    if (cp) {
+      o.log.info("rebuilding the workspace from its checkpoint", { runId: o.runId, checkpoint: cp, dir });
+      await restoreCheckpoint(dir, stateDir, o.runId, await loadCheckpoint(o.store, o.runId, cp));
+      return;
+    }
+    // First provision of this run (or another run's leftover checkout, which
+    // the pre-clone has already reset): the base is what was cloned.
+    const head = hostGit(dir, ["rev-parse", "HEAD"]).trim();
+    writeManifest(dir, stateDir, { runId: o.runId, baseCommit: head, checkpoint: null });
+  }
 }
+
 
 /**
  * Checkpoint at every park point (decision 17): before the run parks on a

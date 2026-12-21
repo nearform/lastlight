@@ -21,10 +21,10 @@
  *
  * ## Why not a sibling of the checkout
  *
- * gondolin is the packaged default (`sandbox.backend: gondolin`) and mounts
+ * gondolin (the local-development backend) mounts
  * only cwd, so a workspace-root sibling reached via `../` is unreachable inside
  * the guest — the gate would silently never run and the journal would silently
- * never be written on the default backend. `.git/` is inside cwd, so it is
+ * never be written on that backend. `.git/` is inside cwd, so it is
  * reachable there. (This is also why `artifactIssueDir`'s relocation could not
  * be reused: it is conditional on `buildAssets === "server"` AND a non-gondolin
  * backend, and these two must be placed correctly everywhere.)

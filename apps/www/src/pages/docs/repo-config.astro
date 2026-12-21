@@ -160,7 +160,9 @@ Effective config overrides
 			workflow's prompts and skills into
 			<code>&lt;git repo root&gt;/.lastlight/</code>, so you start from the real
 			built-ins rather than a blank file. <code>lastlight repo fork</code> with
-			no argument lists what's forkable.
+			no argument lists what's forkable. It refuses to write through a symlink under
+			<code>.lastlight/</code> (or a symlinked <code>.lastlight</code> itself); replace the
+			link with a real file or directory and re-run.
 		</div>
 	</div>
 
@@ -242,20 +244,22 @@ notifications:
 
 	<p>
 		This is the one repo-settable key with no <em>more conservative</em>
-		direction — a channel name simply isn't a budget — so unlike the policy
-		blocks below, the repo's answer wins outright. Two things make that safe,
-		and neither is a bound:
+		direction — a channel name simply isn't a budget — so instead of a clamp
+		it has an operator allowlist:
 	</p>
 
 	<ul>
 		<li>
+			The channel is used only if the operator allows it for this repo: the
+			repo's own <code>slack.repoChannels</code> entry, or a channel listed in
+			<code>slack.allowedRepoChannels</code> under the repo, its owner or
+			<code>"*"</code>. Any other channel is ignored with a warning, and the
+			digest goes where the operator's own routing sends it.
+		</li>
+		<li>
 			The <code>.lastlight/</code> layer is <strong>always read from the repo's
 			default branch</strong>, never a pull request head. A PR cannot redirect
 			the output of the agent reviewing it.
-		</li>
-		<li>
-			Slack won't deliver to a channel the bot hasn't been invited to. The worst
-			a bad value achieves is a logged <code>channel_not_found</code>.
 		</li>
 	</ul>
 
@@ -353,6 +357,10 @@ review:
 				<td><strong>nothing</strong> — operator-only. Clamping it upward would weld the escape hatch shut for a repo with no CI at all, which could then only ever <em>raise</em> the number of checks it must show; that case is settled on the facts of the PR instead.</td>
 			</tr>
 			<tr>
+				<td><code>dependencies.botLogins</code></td>
+				<td><strong>nothing</strong> — operator-only. It names the PR authors the merge workflow acts for, so the repository being merged into never gets to choose who may be auto-merged.</td>
+			</tr>
+			<tr>
 				<td><code>dependencies.auditComment</code></td>
 				<td>turn it <strong>on</strong>. It isn't cosmetic: it's the record of a major version we auto-merged into that repo, so the party it would silence is the party being audited. Asking for one you don't require is always fine.</td>
 			</tr>
@@ -370,7 +378,7 @@ review:
 			</tr>
 			<tr>
 				<td><code>review.generatedPaths</code></td>
-				<td><strong>add</strong> patterns — its own generator output, say. A longer list suppresses more re-reviews, which is the conservative direction. Dropping one of yours buys the repo an extra agent run per lock-file bump on your budget, so an omitted pattern is put back.</td>
+				<td><strong>add</strong> patterns — its own generator output, say. A longer list suppresses more re-reviews, which is the conservative direction. Dropping one of yours buys the repo an extra agent run per lock-file bump on your budget, so an omitted pattern is put back. Patterns match the full repo-relative path (write <code>**/yarn.lock</code> to match at any depth). Some paths are never generated, whatever a repo lists: anything under <code>.github/</code>, shell, batch and PowerShell scripts, Dockerfiles, Makefiles, other CI or install config, install manifests (<code>package.json</code>, <code>go.mod</code>, <code>Cargo.toml</code>, <code>pyproject.toml</code>, <code>requirements*.txt</code>, <code>Gemfile</code>, …), and any source, markup or compiled file by extension (<code>.ts</code>, <code>.js</code>, <code>.py</code>, <code>.go</code>, …) whatever its name says. A renamed file counts under its old path too. An APPROVE carries over a lockfile change only when a deterministic lockfile check passes.</td>
 			</tr>
 			<tr>
 				<td><code>review.skipUnchangedDiff</code></td>

@@ -1,0 +1,8 @@
+{
+  "name": "lastlight-deploy-tools",
+  "private": true,
+  "description": "The tools the site deploy jobs run, installed from this lockfile with scripts off. Keep wrangler in step with pnpm-lock.yaml.",
+  "dependencies": {
+    "wrangler": "4.171.0"
+  }
+}

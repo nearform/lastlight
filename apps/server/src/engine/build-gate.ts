@@ -24,6 +24,7 @@
  */
 
 import { getAutonomyConfig, getHoldLabel, isAutonomousRepo, stageWorkflow } from "../config/config.js";
+import { repoIdConflict } from "../managed-repos.js";
 import type { AutonomyStageConfig } from "../config/config.js";
 import { issueTriggerId, resolveBuildTrigger } from "./build-decisions.js";
 import { advanceStage } from "./stage-advance.js";
@@ -177,7 +178,9 @@ export async function applyBuildDispatchGate(
       route: args.route,
       senderIsBot,
       ...(sweepLabel ? { sweepLabel } : {}),
-      autonomyEnabled: isAutonomousRepo(args.repo),
+      // The allow-list names repos; a name now showing another repository than
+      // the one pinned to it (a reused owner/repo name) is not autonomous.
+      autonomyEnabled: isAutonomousRepo(args.repo) && !repoIdConflict(args.repo),
       alreadyBuilt,
       runInFlight: !!inFlight,
       holdLabel: getHoldLabel(),

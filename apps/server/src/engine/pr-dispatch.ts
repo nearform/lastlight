@@ -25,7 +25,9 @@ import { makeOpSerializer, type OpSerializer } from "../state/client.js";
 import type { GitHubClient } from "./github/github.js";
 import {
   getRuntimeConfig,
+  getReviewLimits,
   getBotName,
+  getDependencyBotLogins,
   getHoldLabel,
   defaultFixConfig,
   defaultDependenciesConfig,
@@ -54,6 +56,7 @@ import { isPrFixShaped } from "../workflows/target-policy.js";
 import { supersedeRun } from "./supersede.js";
 import { escalatePr, recordIntervention, type EscalationDeps } from "./pr-escalation.js";
 import { logger } from "../logging/logger.js";
+import { runRateLimiter, type RunLimits } from "../workflows/triggers/run-limits.js";
 
 const eventLog = logger("event");
 const dispatchLog = logger("dispatch");
@@ -73,6 +76,8 @@ export interface PrDispatchDeps {
   supersede?: (runId: string, reason: string) => Promise<boolean>;
   /** Test seam: the snapshot resolver (default `resolvePrState`). */
   resolve?: typeof resolvePrState;
+  /** The fork-PR review limits (default the config's `reviewLimits`). */
+  reviewLimits?: RunLimits;
 }
 
 /**
@@ -144,9 +149,14 @@ export function reviewRouteFromContext(
  */
 export function prPolicyConfig(layer?: Partial<PrPolicyConfig>): PrPolicyConfig {
   const rt = getRuntimeConfig();
+  const dependencies = layer?.dependencies ?? rt?.dependencies ?? defaultDependenciesConfig();
   return {
     fix: layer?.fix ?? rt?.fix ?? defaultFixConfig(),
-    dependencies: layer?.dependencies ?? rt?.dependencies ?? defaultDependenciesConfig(),
+    // `botLogins` is pinned to the OPERATOR's list whatever the layer carries.
+    // The repo layer already refuses the key (`key-not-allowed`), so the two
+    // agree today; pinning it here keeps the merge route's provenance gate
+    // independent of any future change to how the layer is merged.
+    dependencies: { ...dependencies, botLogins: [...getDependencyBotLogins()] },
     review: layer?.review ?? rt?.review ?? defaultReviewConfig(),
     // The HOLD label. Read off the OPERATOR's config only — never the `layer` —
     // because it is not in `repoConfig.allowKeys` and there is no direction to
@@ -531,9 +541,60 @@ export async function preparePrDispatch(req: PrDispatchRequest, deps: PrDispatch
   const gated = await gatePrDispatch(req, deps);
   if (gated.decision === "skip") return gated;
   const { prState, explicitRequest, queuedBehind } = gated;
+  const limited = await forkReviewLimit(req.workflowName, prState, explicitRequest, deps);
+  if (limited) return { decision: "skip", disposition: limited };
   const projection = prState ? await projectPrDispatch(req.workflowName, prState, explicitRequest, req.repoConfig, deps) : {};
   const checkout = await resolvePrCheckout(req, prState, deps);
   return { decision: "run", prState, explicitRequest, projection, checkout, ...(queuedBehind ? { queuedBehind } : {}) };
+}
+
+/**
+ * The rate limit on reviews of fork PRs (`reviewLimits`): anyone who can fork a
+ * public repo can open PRs and push to them, and each new head is a review run
+ * on the operator's budget and a slot in the one admission queue. So, after the
+ * gate has said `run` (a head already reviewed, a draft or a mode skip never
+ * reaches here and costs nothing), a `pr-review` of a fork PR is counted per PR
+ * author per repo and per repo over the last hour, on every route (the event
+ * route, the check-settle route and the sweep alike). A same-repo PR (its
+ * author can push to the repo) and an explicit request (a maintainer's
+ * `@bot review`, an operator's `/api/run`) are not counted. An engaged limit is
+ * logged, never commented; the sweep offers the PR again once the hour allows.
+ *
+ * The author is the snapshot's `authorLogin` (GitHub's PR author, not a commit
+ * name), and the run row's `triggered_by` is whoever sent the event, so the
+ * per-author count is this process's own reservations; the per-repo count
+ * reads every `pr-review` row on the repo as well.
+ */
+async function forkReviewLimit(
+  workflowName: string,
+  prState: PrState | null,
+  explicitRequest: boolean,
+  deps: PrDispatchDeps,
+): Promise<Decision<FixDisposition> | null> {
+  if (workflowName !== REVIEW_WORKFLOW || !prState || !prState.isFork || explicitRequest) return null;
+  const limits = deps.reviewLimits ?? getReviewLimits();
+  const limited = await runRateLimiter().reserve(
+    deps.db,
+    workflowName,
+    prState.repo,
+    prState.authorLogin || undefined,
+    limits,
+    "reviewLimits",
+    (err) => dispatchLog.warn("Could not count review runs; limiting on this process's own count", { repo: prState.repo, err }),
+    false,
+  );
+  if (!limited) return null;
+  dispatchLog.warn("Fork PR review rate-limited", {
+    repo: prState.repo,
+    prNumber: prState.prNumber,
+    author: prState.authorLogin,
+    limit: limited,
+  });
+  return {
+    decision: "skip",
+    reason: `rate-limited: ${limited}`,
+    inputs: { isFork: true, authorLogin: prState.authorLogin },
+  };
 }
 
 /**

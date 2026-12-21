@@ -29,28 +29,52 @@ beforeEach(() => {
 import { execFileSync } from "child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 import {
-  __prePopulateWorkspaceForTest as prePopulateWorkspace,
+  __prePopulateWorkspaceForTest as prePopulateWorkspaceRaw,
   WorkspaceBusyError,
   cleanupOrphanedSandboxes,
 } from "#src/sandbox/index.js";
 import { markRunLive, __resetLiveRunsForTest } from "#src/workflows/live-runs.js";
+import { HOST_GIT_SAFE_ARGS } from "#src/sandbox/host-git.js";
 
 const mockExec = vi.mocked(execFileSync);
+const { execFileSync: execFileSyncReal } = await vi.importActual<typeof import("child_process")>("child_process");
+
+/** Harness-only state dirs for the test workspaces, outside every one of them. */
+const HARNESS_ROOT = mkdtempSync(join(tmpdir(), "ll-prepop-harness-"));
+const harnessOf = (workDir: string): string => join(HARNESS_ROOT, basename(workDir));
+const markerOf = (workDir: string): string => join(harnessOf(workDir), "run");
+const prePopulateWorkspace = (workDir: string, pre: Parameters<typeof prePopulateWorkspaceRaw>[1]): void =>
+  prePopulateWorkspaceRaw(workDir, pre, harnessOf(workDir));
 
 const TOKEN = "ghs_secret123ABC_xyz";
 
-/** Flatten every execFileSync invocation's argv (args[1]) for assertions. */
+/**
+ * Every execFileSync invocation's argv (args[1]), minus the safe prefix
+ * `hostGit` puts on every host git call (asserted separately below).
+ */
 function calledArgs(): string[][] {
-  return mockExec.mock.calls.map((c) => (c[1] as string[]) ?? []);
+  return mockExec.mock.calls.map((c) => {
+    const argv = (c[1] as string[]) ?? [];
+    const n = HOST_GIT_SAFE_ARGS.length;
+    return argv.slice(0, n).join("\0") === HOST_GIT_SAFE_ARGS.join("\0") ? argv.slice(n) : argv;
+  });
+}
+
+/** The working directory of the call whose (unprefixed) argv matches. */
+function cwdOf(match: (argv: string[]) => boolean): string | undefined {
+  const i = calledArgs().findIndex(match);
+  return i < 0 ? undefined : ((mockExec.mock.calls[i][2] as { cwd?: string }) ?? {}).cwd;
 }
 
 /**
@@ -114,10 +138,32 @@ describe("prePopulateWorkspace token-leak protection", () => {
       owner: "cliftonc", repo: "lastlight", branch: "opencode-fork", token: TOKEN,
     });
     const setUrl = calledArgs().find((a) => a.includes("set-url"))!;
-    expect(setUrl).toEqual([
-      "-C", "/tmp/work/lastlight", "remote", "set-url", "origin",
-      "https://github.com/cliftonc/lastlight.git",
-    ]);
+    expect(setUrl).toEqual(["remote", "set-url", "origin", "https://github.com/cliftonc/lastlight.git"]);
+    expect(cwdOf((a) => a.includes("set-url"))).toBe("/tmp/work/lastlight");
+  });
+
+  it("runs every host git call through the safe prefix with a minimal environment", () => {
+    mockExec.mockReturnValue(Buffer.from(""));
+    process.env.LL_TEST_HARNESS_SECRET = "must-not-reach-git";
+    try {
+      prePopulateWorkspace("/tmp/work", {
+        owner: "cliftonc", repo: "lastlight", branch: "opencode-fork", baseBranch: "main", token: TOKEN,
+      });
+    } finally {
+      delete process.env.LL_TEST_HARNESS_SECRET;
+    }
+    expect(mockExec.mock.calls.length).toBeGreaterThan(0);
+    for (const [cmd, argv, opts] of mockExec.mock.calls) {
+      expect(cmd).toBe("git");
+      expect((argv as string[]).slice(0, HOST_GIT_SAFE_ARGS.length)).toEqual([...HOST_GIT_SAFE_ARGS]);
+      const env = (opts as { env: NodeJS.ProcessEnv }).env;
+      expect(env.LL_TEST_HARNESS_SECRET).toBeUndefined();
+      expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+      expect(env.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(env.GIT_ASKPASS).toBe("");
+    }
+    // The clone never runs inside the (agent-writable) workspace.
+    expect(cwdOf((a) => a.includes("clone"))).toBe("/tmp");
   });
 
   it("does not leak the token into the success log line", () => {
@@ -198,7 +244,10 @@ describe("prePopulateWorkspace clone depth + per-PR reuse (issue #107)", () => {
   /** Pretend the workspace already has a clone, with `marker` as last run. */
   function seedExistingClone(marker?: string): void {
     mkdirSync(join(workDir, REPO, ".git"), { recursive: true });
-    if (marker !== undefined) writeFileSync(join(workDir, ".lastlight-run"), marker);
+    if (marker !== undefined) {
+      mkdirSync(harnessOf(workDir), { recursive: true });
+      writeFileSync(markerOf(workDir), marker);
+    }
   }
 
   it("clones read-only workflows shallow (--depth 1 --single-branch)", () => {
@@ -211,7 +260,7 @@ describe("prePopulateWorkspace clone depth + per-PR reuse (issue #107)", () => {
     expect(clone[clone.indexOf("--depth") + 1]).toBe("1");
     expect(clone).toContain("--single-branch");
     // Marker stamped so a later same-run phase preserves the workspace.
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("run-1");
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("run-1");
   });
 
   it("clones code-writing workflows deep (--depth 50, no --single-branch)", () => {
@@ -259,7 +308,7 @@ describe("prePopulateWorkspace clone depth + per-PR reuse (issue #107)", () => {
     const setUrl = calledArgs().find((a) => a.includes("set-url"))!;
     expect(setUrl[setUrl.length - 1]).toBe("https://github.com/cliftonc/lastlight.git");
     // Marker advanced to the new run.
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("new-run");
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("new-run");
   });
 
   it("refuses to reset a workspace whose owning run is still executing", () => {
@@ -276,7 +325,7 @@ describe("prePopulateWorkspace clone depth + per-PR reuse (issue #107)", () => {
         }),
       ).toThrow(WorkspaceBusyError);
       expect(mockExec).not.toHaveBeenCalled();
-      expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("old-run");
+      expect(readFileSync(markerOf(workDir), "utf-8")).toBe("old-run");
     } finally {
       release();
       __resetLiveRunsForTest();
@@ -294,7 +343,75 @@ describe("prePopulateWorkspace clone depth + per-PR reuse (issue #107)", () => {
       runId: "new-run", shallow: true,
     });
     // Stale marker retained → the next run retries the refresh.
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("old-run");
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("old-run");
+  });
+});
+
+describe("prePopulateWorkspace keeps its run marker outside the workspace", () => {
+  let workDir: string;
+  let outside: string;
+  const REPO = "lastlight";
+  const LEGACY = ".lastlight-run";
+
+  beforeEach(() => {
+    workDir = mkdtempSync(join(tmpdir(), "ll-marker-"));
+    outside = mkdtempSync(join(tmpdir(), "ll-marker-host-"));
+    mockExec.mockReturnValue(Buffer.from(""));
+  });
+  afterEach(() => {
+    mockExec.mockReset();
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+    rmSync(harnessOf(workDir), { recursive: true, force: true });
+  });
+  const gone = (p: string) => expect(() => lstatSync(p)).toThrow(/ENOENT/);
+
+  it("never writes through a link planted at the old marker path", () => {
+    mkdirSync(join(workDir, REPO, ".git"), { recursive: true });
+    const victim = join(outside, "lastlight.db");
+    writeFileSync(victim, "precious");
+    symlinkSync(victim, join(workDir, LEGACY));
+    prePopulateWorkspace(workDir, {
+      owner: "cliftonc", repo: REPO, branch: "pr-head", token: TOKEN, runId: "new-run", shallow: true,
+    });
+    expect(readFileSync(victim, "utf-8")).toBe("precious");
+    gone(join(workDir, LEGACY));
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("new-run");
+  });
+
+  it("never opens a FIFO planted at the old marker path", () => {
+    mkdirSync(join(workDir, REPO, ".git"), { recursive: true });
+    execFileSyncReal("mkfifo", [join(workDir, LEGACY)]);
+    expect(lstatSync(join(workDir, LEGACY)).isFIFO()).toBe(true);
+    prePopulateWorkspace(workDir, {
+      owner: "cliftonc", repo: REPO, branch: "pr-head", token: TOKEN, runId: "new-run", shallow: true,
+    });
+    gone(join(workDir, LEGACY));
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("new-run");
+  });
+
+  it("carries a pre-upgrade marker over once, so a same-run revisit still preserves the checkout", () => {
+    mkdirSync(join(workDir, REPO, ".git"), { recursive: true });
+    writeFileSync(join(workDir, LEGACY), "run-1");
+    prePopulateWorkspace(workDir, { owner: "cliftonc", repo: REPO, branch: "main", token: TOKEN, runId: "run-1" });
+    expect(mockExec).not.toHaveBeenCalled();
+    gone(join(workDir, LEGACY));
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("run-1");
+  });
+
+  it("never runs host git through a checkout path the agent swapped for a link to another workspace", () => {
+    const victimRepo = join(outside, "other-task", REPO);
+    mkdirSync(join(victimRepo, ".git"), { recursive: true });
+    writeFileSync(join(victimRepo, "keep.txt"), "victim");
+    symlinkSync(victimRepo, join(workDir, REPO));
+    mkdirSync(harnessOf(workDir), { recursive: true });
+    writeFileSync(markerOf(workDir), "run-1");
+    // Same run, no base refresh: the old path preserved the link and returned.
+    prePopulateWorkspace(workDir, { owner: "cliftonc", repo: REPO, branch: "main", token: TOKEN, runId: "run-1" });
+    // The link (never its target) is gone and the checkout is cloned afresh.
+    gone(join(workDir, REPO));
+    expect(readFileSync(join(victimRepo, "keep.txt"), "utf-8")).toBe("victim");
+    expect(findClone()).toContain(join(workDir, REPO));
   });
 });
 
@@ -386,7 +503,7 @@ describe("prePopulateWorkspace base merge-base availability (pr-review diff)", (
       }),
     ).not.toThrow();
     // The clone still succeeded → marker stamped so the run proceeds.
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("run-1");
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("run-1");
   });
 });
 
@@ -409,7 +526,10 @@ describe("prePopulateWorkspace same-run base refresh (stuck-PR recovery)", () =>
 
   function seedExistingClone(marker?: string): void {
     mkdirSync(join(workDir, REPO, ".git"), { recursive: true });
-    if (marker !== undefined) writeFileSync(join(workDir, ".lastlight-run"), marker);
+    if (marker !== undefined) {
+      mkdirSync(harnessOf(workDir), { recursive: true });
+      writeFileSync(markerOf(workDir), marker);
+    }
   }
 
   /** Every fetch invocation's argv. */
@@ -427,11 +547,15 @@ describe("prePopulateWorkspace same-run base refresh (stuck-PR recovery)", () =>
     // otherwise frozen at whatever the run's FIRST phase saw, and the fix phase
     // merges it tens of minutes later.
     expect(fetches().some((a) => a.includes(BASE_DEST))).toBe(true);
-    // …and NOTHING that touches HEAD, the index or the working tree. That is
-    // the whole safety argument for doing this on the preserve path.
-    expect(gitVerbs()).toEqual(["config", "remote", "fetch", "fetch", "merge-base"]);
+    // …and NOTHING that touches HEAD or the working tree. That is the whole
+    // safety argument for doing this on the preserve path. The one index write
+    // is `read-tree HEAD`, rebuilding the index the sanitizer deleted (the
+    // agent's own is never read by host git).
+    expect(gitVerbs()).toEqual(["read-tree", "config", "remote", "fetch", "fetch", "merge-base"]);
+    expect(calledArgs().find((a) => gitVerb(a) === "read-tree")).toEqual(["read-tree", "HEAD"]);
     const setBranches = calledArgs().find((a) => a.includes("set-branches"))!;
-    expect(setBranches).toEqual(["-C", join(workDir, REPO), "remote", "set-branches", "--add", "origin", "main"]);
+    expect(setBranches).toEqual(["remote", "set-branches", "--add", "--", "origin", "main"]);
+    expect(cwdOf((a) => a.includes("set-branches"))).toBe(join(workDir, REPO));
   });
 
   it("stays a pure no-op on a same-run revisit when base equals the head branch", () => {
@@ -471,7 +595,10 @@ describe("prePopulateWorkspace recreate-from-base (build, issue #153)", () => {
 
   function seedExistingClone(marker?: string): void {
     mkdirSync(join(workDir, REPO, ".git"), { recursive: true });
-    if (marker !== undefined) writeFileSync(join(workDir, ".lastlight-run"), marker);
+    if (marker !== undefined) {
+      mkdirSync(harnessOf(workDir), { recursive: true });
+      writeFileSync(markerOf(workDir), marker);
+    }
   }
 
   it("deletes a stale checkout from a DIFFERENT run and re-clones from the default branch", () => {
@@ -489,9 +616,10 @@ describe("prePopulateWorkspace recreate-from-base (build, issue #153)", () => {
     const clone = findClone();
     expect(clone).not.toContain("--branch");
     const checkout = calledArgs().find((a) => a.includes("checkout"))!;
-    expect(checkout).toEqual(["-C", join(workDir, REPO), "checkout", "-B", FEATURE]);
+    expect(checkout).toEqual(["checkout", "-B", FEATURE]);
+    expect(cwdOf((a) => a.includes("checkout"))).toBe(join(workDir, REPO));
     // Marker advanced to the new run.
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("new-run");
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("new-run");
   });
 
   it("cuts the branch from the default branch on a fresh clone (never clone --branch)", () => {
@@ -505,7 +633,7 @@ describe("prePopulateWorkspace recreate-from-base (build, issue #153)", () => {
     expect(clones[0]).not.toContain("--branch");
     const checkout = calledArgs().find((a) => a.includes("checkout"))!;
     expect(checkout[checkout.indexOf("checkout") + 1]).toBe("-B");
-    expect(readFileSync(join(workDir, ".lastlight-run"), "utf-8")).toBe("run-1");
+    expect(readFileSync(markerOf(workDir), "utf-8")).toBe("run-1");
   });
 
   it("preserves the workspace on a SAME-run revisit even with recreateFromBase", () => {

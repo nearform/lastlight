@@ -24,6 +24,7 @@ export * from "./cron-schema.js";
 export * from "./config-types.js";
 export * from "./database-url.js";
 export * from "./repo-config-schema.js";
+export * from "./untrusted-yaml.js";
 export * from "./sandbox-services.js";
 export * from "./sandbox-profiles.js";
 export * from "./pi-config.js";

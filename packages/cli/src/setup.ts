@@ -14,12 +14,16 @@ import {
   writeFileSync,
   mkdirSync,
   chmodSync,
-  copyFileSync,
+  openSync,
+  fchmodSync,
+  ftruncateSync,
+  closeSync,
+  constants as fsConstants,
   symlinkSync,
   lstatSync,
   unlinkSync,
 } from "node:fs";
-import { resolve, join } from "node:path";
+import { resolve, join, dirname } from "node:path";
 import { Socket } from "node:net";
 import { execSync } from "node:child_process";
 import * as p from "@clack/prompts";
@@ -171,7 +175,7 @@ export function buildEnvContent(config: SetupConfig): string {
     lines.push(
       "# ── GitHub App (required) ────────────────────────────────",
       `GITHUB_APP_ID=${config.GITHUB_APP_ID}`,
-      // PEM lives at instance/secrets/app.pem; the entrypoint symlinks it to /app/app.pem.
+      // PEM lives at instance/secrets/app.pem; the entrypoint copies it to /app/app.pem.
       `GITHUB_APP_PRIVATE_KEY_PATH=./app.pem`,
       // Optional. Installations are discovered from the App JWT and resolved
       // per repository owner, so an App installed on several accounts needs
@@ -209,6 +213,8 @@ export function buildEnvContent(config: SetupConfig): string {
     "# openrouter, google, mistral, groq, cerebras, xai, huggingface,",
     "# moonshotai, nvidia, fireworks, together, deepseek, zai, opencode,",
     "# kimi-coding, minimax).",
+    "# On the docker backend the key never enters a sandbox: the model-gateway",
+    "# sidecar holds it (on by default; sandbox.modelGateway: false opts out).",
   );
   if (config.providerApiKey) {
     lines.push(`${config.providerApiKey.envKey}=${config.providerApiKey.value}`);
@@ -238,6 +244,12 @@ export function buildEnvContent(config: SetupConfig): string {
 
   if (config.ADMIN_PASSWORD) {
     lines.push(`ADMIN_PASSWORD=${config.ADMIN_PASSWORD}`);
+  } else {
+    lines.push(
+      "# No login method is set, so the dashboard and API refuse every request.",
+      "# Set ADMIN_PASSWORD (or Slack/GitHub OAuth) and restart the agent.",
+      "# ADMIN_PASSWORD=",
+    );
   }
 
   if (config.SLACK_BOT_TOKEN) {
@@ -278,7 +290,9 @@ export function buildOverlayConfig(config: SetupConfig): string {
     "managedRepos:",
   ];
   if (config.managedRepos.length === 0) {
-    lines.push("  []  # add owner/repo entries — the bot ignores repos not listed here");
+    lines.push("  []  # add owner/repo entries to restrict the bot to exactly those repos");
+    lines.push("# Left empty, the repositories the GitHub App is installed on are the");
+    lines.push("# allowlist — so choose \"Only select repositories\" when installing the App.");
   } else {
     for (const repo of config.managedRepos) lines.push(`  - ${repo}`);
   }
@@ -1055,28 +1069,56 @@ async function collectGatewayProvider(): Promise<{
       `secret, so it is safe to commit. The key stays in ${teal("instance/secrets/.env")}.\n\n` +
       dim("The sandbox egress firewall follows the URL automatically. A gateway on\n") +
       dim("localhost or a private IP is only reachable from the in-process sandbox\n") +
-      dim("backends (gondolin / none), where the model call runs on the host."),
+      dim("backends (gondolin / none — local development only), where the model call runs on the host."),
     "Gateway endpoint",
   );
   return { model, providerApiKey: { envKey, value: key }, providers: { [prefix]: override } };
 }
 
+/**
+ * The shortest admin password the server boots with — the server's
+ * `MIN_ADMIN_PASSWORD_LENGTH` (apps/server/src/admin/admin-secret.ts); the CLI
+ * has no edge to core, so the number is repeated here.
+ */
+export const MIN_ADMIN_PASSWORD_LENGTH = 16;
+
+/** The wizard's check on an entered admin password: an error message, or undefined. */
+export function adminPasswordError(value: string | undefined): string | undefined {
+  return value && value.length >= MIN_ADMIN_PASSWORD_LENGTH
+    ? undefined
+    : `Must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters.`;
+}
+
 async function collectAdminPassword(): Promise<string | undefined> {
   p.log.step(gold("Admin Dashboard"));
 
+  // The server refuses every admin and /api request while no login method is
+  // configured, and this wizard sets up no OAuth — so a password is the only
+  // login it can give the dashboard, and skipping it needs a second yes.
   const wantPassword = required(
     await p.confirm({
       message: "Set an admin dashboard password?",
-      initialValue: false,
+      initialValue: true,
     }),
   );
-  if (!wantPassword) return undefined;
+  if (!wantPassword) {
+    p.log.warn(
+      "With no login method, the dashboard and API refuse every request until you set\n" +
+        `${teal("ADMIN_PASSWORD")} or Slack/GitHub OAuth in ${teal("instance/secrets/.env")} and restart the agent.`,
+    );
+    const skip = required(
+      await p.confirm({
+        message: "Continue without a password?",
+        initialValue: false,
+      }),
+    );
+    if (skip) return undefined;
+  }
 
   const password = required(
     await p.password({
       message: "Admin password",
-      validate: (v) =>
-        v && v.length >= 8 ? undefined : "Must be at least 8 characters.",
+      validate: adminPasswordError,
     }),
   );
 
@@ -1141,12 +1183,47 @@ async function collectSlack(): Promise<{
   };
 }
 
+/**
+ * Create the secrets directory 0700 (its parents keep the default mode, as the
+ * rest of the overlay is not secret), or tighten an existing one to 0700.
+ */
+export function ensureSecretsDir(dir: string): void {
+  mkdirSync(dirname(dir), { recursive: true });
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  chmodSync(dir, 0o700);
+}
+
+/**
+ * Write a secret file that is 0600 before any content reaches it: a new file
+ * is created 0600 (the umask can only remove bits), an existing one is
+ * tightened through its descriptor before it is truncated and rewritten. A
+ * symlink at the path is refused rather than followed.
+ */
+export function writeSecretFile(path: string, content: string | Buffer): void {
+  const fd = openSync(
+    path,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    fchmodSync(fd, 0o600);
+    ftruncateSync(fd, 0);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function writeConfig(config: SetupConfig): void {
   p.log.step(gold("Writing config"));
 
   const secretsDir = join("instance", "secrets");
   try {
-    mkdirSync(secretsDir, { recursive: true });
+    ensureSecretsDir(secretsDir);
   } catch (err: unknown) {
     const e = err as NodeJS.ErrnoException;
     if (e.code === "EACCES") {
@@ -1160,13 +1237,10 @@ function writeConfig(config: SetupConfig): void {
   // Only `app` mode has a PEM to copy.
   const hasPem = !!config.pemSourcePath;
   if (config.pemSourcePath) {
-    copyFileSync(config.pemSourcePath, join(secretsDir, "app.pem"));
-    chmodSync(join(secretsDir, "app.pem"), 0o600);
+    writeSecretFile(join(secretsDir, "app.pem"), readFileSync(config.pemSourcePath));
   }
 
-  const envContent = buildEnvContent(config);
-  writeFileSync(join(secretsDir, ".env"), envContent, { encoding: "utf8" });
-  chmodSync(join(secretsDir, ".env"), 0o600);
+  writeSecretFile(join(secretsDir, ".env"), buildEnvContent(config));
 
   // Overlay config + .gitignore so instance/ can become a private repo.
   writeFileSync(join("instance", "config.yaml"), buildOverlayConfig(config), { encoding: "utf8" });

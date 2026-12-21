@@ -7,9 +7,9 @@
       "file": "workflows/issue-comment.ts",
       "span": {
         "file": "workflows/issue-comment.ts",
-        "line": 74,
+        "line": 98,
         "column": 27,
-        "endLine": 89,
+        "endLine": 113,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "issue-comment",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 88,
+              "line": 112,
               "column": 8,
-              "endLine": 88,
+              "endLine": 112,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 55,
+              "line": 71,
               "column": 25,
-              "endLine": 63,
+              "endLine": 81,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,10 +54,10 @@
             "label": "if",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 64,
+              "line": 83,
               "column": 7,
-              "endLine": 64,
-              "endColumn": 49
+              "endLine": 83,
+              "endColumn": 33
             },
             "subgraph": "s1"
           },
@@ -76,15 +76,50 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 65,
+              "line": 84,
               "column": 11,
-              "endLine": 65,
+              "endLine": 84,
               "endColumn": 51
             },
             "subgraph": "s1"
           },
           {
             "id": "n5",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/issue-comment.ts",
+              "line": 88,
+              "column": 7,
+              "endLine": 88,
+              "endColumn": 127
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n6",
+            "type": "step",
+            "kind": "step",
+            "label": "apply",
+            "name": {
+              "type": "literal",
+              "text": "apply",
+              "patterns": [
+                "apply"
+              ]
+            },
+            "callee": "ctx.effect",
+            "span": {
+              "file": "workflows/issue-comment.ts",
+              "line": 89,
+              "column": 28,
+              "endLine": 89,
+              "endColumn": 96
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n7",
             "type": "step",
             "kind": "notify",
             "label": "notify:post-reply",
@@ -98,22 +133,22 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 70,
+              "line": 94,
               "column": 9,
-              "endLine": 70,
-              "endColumn": 80
+              "endLine": 94,
+              "endColumn": 57
             },
             "subgraph": "s1"
           },
           {
-            "id": "n6",
+            "id": "n8",
             "type": "return",
             "label": "return",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 88,
+              "line": 112,
               "column": 17,
-              "endLine": 88,
+              "endLine": 112,
               "endColumn": 25
             }
           }
@@ -133,22 +168,39 @@
             "from": "n3",
             "to": "n4",
             "kind": "branch",
-            "label": "!respond.success || !respond.output.trim()"
+            "label": "!respond.success || !reply"
           },
           {
             "from": "n3",
             "to": "n5",
             "kind": "branch",
-            "label": "!(!respond.success || !respond.output.trim())"
-          },
-          {
-            "from": "n4",
-            "to": "n6",
-            "kind": "next"
+            "label": "!(!respond.success || !reply)"
           },
           {
             "from": "n5",
             "to": "n6",
+            "kind": "branch",
+            "label": "hasIssueActions(actions) && !isJiraRun(ctx.vars) && typeof ctx.vars.issueNumber === \"number\" && ctx.vars.issueNumber > 0"
+          },
+          {
+            "from": "n6",
+            "to": "n7",
+            "kind": "next"
+          },
+          {
+            "from": "n5",
+            "to": "n7",
+            "kind": "branch",
+            "label": "!(hasIssueActions(actions) && !isJiraRun(ctx.vars) && typeof ctx.vars.issueNumber === \"number\" && ctx.vars.issueNumber > 0)"
+          },
+          {
+            "from": "n4",
+            "to": "n8",
+            "kind": "next"
+          },
+          {
+            "from": "n7",
+            "to": "n8",
             "kind": "next"
           }
         ],
@@ -159,25 +211,25 @@
             "label": "run()",
             "span": {
               "file": "workflows/issue-comment.ts",
-              "line": 88,
+              "line": 112,
               "column": 17,
-              "endLine": 88,
+              "endLine": 112,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/issue-comment.ts",
-              "line": 54,
+              "line": 70,
               "column": 1,
-              "endLine": 72,
+              "endLine": 96,
               "endColumn": 2
             }
           }
         ]
       },
       "stats": {
-        "nodes": 6,
-        "edges": 6,
-        "steps": 3,
+        "nodes": 8,
+        "edges": 9,
+        "steps": 4,
         "opaque": 0,
         "opaqueNames": 0
       }

@@ -1,6 +1,7 @@
 import type { ResumeOutcome } from "./lib/resume-outcome";
 import type { GraphDocument } from "openworkflow-graph/schema";
 import type { RunGraphAttempt } from "./lib/run-graph";
+import { streamUrl } from "./lib/session-auth";
 
 const TOKEN_KEY = "lastlight-token";
 const BASE = "/admin/api";
@@ -431,6 +432,8 @@ export interface ReviewLedger {
   units: LedgerUnit[];
   /** Per file, line hashes of what the last review covered — the convergence gate's evidence. Absent on older ledgers. */
   lines?: Record<string, string>;
+  /** Which line-hash format `lines` holds; absent on older ledgers, whose lines the gate no longer reads. */
+  linesFormat?: number;
   findings: LedgerFinding[];
   truncated?: boolean;
 }
@@ -759,7 +762,6 @@ export interface FeedbackDailyRow {
 
 export interface Health {
   status: string;
-  stateDir: string;
 }
 
 /** A Jira credential failure counted since the server started (#501 §11). */
@@ -932,6 +934,15 @@ export const auth = {
 };
 
 /**
+ * The URL to open an SSE stream at: `path?params` plus a one-time `ticket`
+ * (never the session token; see lib/session-auth.ts). Throws when no ticket
+ * can be had, so the stream hook retries.
+ */
+export function openStreamUrl(path: string, params: URLSearchParams = new URLSearchParams()): Promise<string> {
+  return streamUrl(path, params, { getToken: auth.getToken, fetch: (input, init) => fetch(input, init) });
+}
+
+/**
  * Listeners notified whenever any API call returns 401 (e.g. an expired
  * token while the dashboard is already mounted). Lets the app drop back to
  * the login screen without a manual hard refresh.
@@ -1092,7 +1103,7 @@ async function reqBlob(path: string, init?: RequestInit): Promise<Blob> {
  * server's `binaryMimeForArtifact` image extensions.
  */
 export function isImageArtifact(name: string): boolean {
-  return /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
 }
 
 /**
@@ -1317,7 +1328,16 @@ export interface BoardResponse {
 
 export const api = {
   authRequired: () =>
-    req<{ required: boolean; password: boolean; slackOAuth: boolean; githubOAuth: boolean }>("/auth-required"),
+    req<{
+      required: boolean;
+      password: boolean;
+      slackOAuth: boolean;
+      githubOAuth: boolean;
+      /** `refuse`: no login method is configured, so nothing can sign in (older servers omit it). */
+      mode?: "on" | "disabled" | "refuse";
+      /** Set with `mode: "refuse"` — names the settings that enable a login. */
+      error?: string;
+    }>("/auth-required"),
   login: (password: string) =>
     req<{ token: string }>("/login", {
       method: "POST",

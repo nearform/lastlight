@@ -16,6 +16,7 @@ and how your answer is delivered.
 {{/if}}
 
 Target repo: **{{owner}}/{{repo}}**
+botMention (this deployment's handle): `{{botMention}}`
 {{#if issueNumber}}Originating GitHub issue: **#{{issueNumber}}**{{/if}}
 
 ## Workspace
@@ -53,16 +54,6 @@ first. A reply truncated mid-research is worse than one that omits a minor
 detail; flag anything unverified as unverified rather than chasing it with your
 last turn.
 
-**Do NOT post the answer yourself** (no `github_add_issue_comment`) — that would
-double-post. The only GitHub write you make is the label:
-
-{{#if issueNumber}}
-- Apply the `question` label to issue #{{issueNumber}} with `github_add_labels`
-  (ensure it exists first with one `github_ensure_labels` call —
-  `[{name: "question", color: "d876e3"}]`; it's idempotent, no 422 to handle).
-  Leave the issue open.
-{{/if}}
-{{#if !issueNumber}}
-- This is a Slack-initiated question — there is no issue to label. Just produce
-  the answer.
-{{/if}}
+**Do NOT post the answer yourself** — your GitHub access is read-only, and
+the harness posts your final message and labels the issue `question`. Make no
+GitHub writes.

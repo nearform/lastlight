@@ -18,17 +18,17 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>repo-write</code> — needed for
-			the <code>github_enable_auto_merge</code> and <code>github_merge_pull_request</code>
-			tools. It never pushes code or rebases branches itself. It prefers to
-			enable auto-merge, which handles the race between the decision and a
-			late-created check, and merges directly only in the one case where GitHub
-			refuses auto-merge because there is nothing left to wait for. Both are
-			gated on the same fact — see <em>The merge gate</em> below. When a PR is
-			merely <em>behind</em> the base branch or has a lockfile conflict, it asks
-			the bot that opened the PR to rebase or recreate its own branch (via
-			<code>github_add_issue_comment</code> / <code>github_add_labels</code>)
-			rather than pushing a merge itself.
+			<strong>Permission profile:</strong> <code>read</code>. The assess turn
+			reads release notes and changelogs an upstream publisher wrote, so it holds
+			a read-only token and no merge or write tool. It reports a verdict and an
+			impact tier; the harness then applies the labels, posts the turn's comment,
+			asks the bot that opened the PR to rebase or recreate its own branch
+			(<code>@dependabot rebase</code> / <code>recreate</code>, or Renovate's
+			<code>rebase</code> label) when the turn asks, and enables auto-merge
+			(squash, pinned to the head it judged). It merges directly only in the one
+			case where GitHub refuses auto-merge because there is nothing left to wait
+			for. Both happen only when the merge gate below is open, the verdict is
+			trivial and the impact tier is within <code>dependencies.autoMergeMaxImpact</code>.
 		</div>
 	</div>
 
@@ -167,8 +167,17 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<h2>Triggers</h2>
 
+	<p>
+		Whatever the trigger, the run only goes ahead for a PR whose GitHub-assigned
+		author is in <a href="/docs/configuration#workflow-policy"><code>dependencies.botLogins</code></a>
+		(<code>dependabot[bot]</code> and <code>renovate[bot]</code> by default) and whose head
+		branch lives on the repository itself. Any other PR — including one from a fork, and
+		including an explicit request — is skipped silently before an agent runs. The PR's
+		title and branch name are never what makes it a dependency PR.
+	</p>
+
 	<ul>
-		<li><strong>GitHub webhook:</strong> a <code>check_suite.completed</code> event with a <code>success</code> conclusion on a dependency-update PR (surfaced internally as <code>pr.checks_passed</code>). The connector pre-filters to Dependabot / Renovate — by the head commit author or the <code>dependabot/</code> / <code>renovate/</code> branch prefix — so ordinary green PRs fire nothing. The router routes it deterministically to this workflow. Requires the GitHub App to subscribe to <strong>Check suite</strong> events (Checks: read).</li>
+		<li><strong>GitHub webhook:</strong> a <code>check_suite.completed</code> event with a <code>success</code> conclusion on a dependency-update PR (surfaced internally as <code>pr.checks_passed</code>). The connector pre-filters to Dependabot / Renovate — by the head commit author or the <code>dependabot/</code> / <code>renovate/</code> branch prefix — so ordinary green PRs fire nothing; that pre-filter only picks the workflow, and the author check above decides. The router routes it deterministically to this workflow. Requires the GitHub App to subscribe to <strong>Check suite</strong> events (Checks: read).</li>
 		<li><strong>Cron backstop:</strong> a daily job whose runner finds the green Dependabot / Renovate PRs across managed repos <em>in code</em> (no LLM) and fans out <strong>one bounded run per PR</strong> — the same single-PR shape as the webhook. "Green" means the head commit's checks have settled passing, not just that GitHub calls the PR <code>clean</code>: on a repo with no <em>required</em> checks a red PR is still mergeable, so the sweep asks the checks directly and drops the candidate if it can't read them. Runs queue against the global concurrency cap. Unlike the review scan, it runs <em>alongside</em> webhooks — a safety net for PRs that went green before boot or during a missed delivery. Auto-merge is idempotent and per-PR runs dedup by (repo, PR), so the overlap is harmless. (This replaced an agent <code>mode: scan</code> sweep that assessed a whole repo in one session and overflowed its context on busy repos.)</li>
 		<li><strong>Maintainer mention:</strong> an <code>@last-light</code> comment on a green Dependabot / Renovate PR (e.g. "can you look at this?"). The router hands the PR author + check state to the classifier, which routes a green dependency PR here — the on-demand version of the webhook. (A red one routes to <a href="/docs/workflows/dependabot-ci-fix">dependabot-ci-fix</a> instead; an explicit "review this" still gets a normal review.)</li>
 	</ul>

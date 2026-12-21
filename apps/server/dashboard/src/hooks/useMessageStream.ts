@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { auth, type Message } from "../api";
+import { openStreamUrl, type Message } from "../api";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "closed";
 
@@ -34,15 +34,22 @@ export function useMessageStream(
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let backfilled = false;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
       setStatus(backfilled ? "reconnecting" : "connecting");
-      const token = auth.getToken();
       const qs = new URLSearchParams();
-      if (token) qs.set("token", token);
       const since = latestStreamedIdRef.current ?? -1;
       qs.set("since", String(since));
-      const url = `${sourcePath}/${encodeURIComponent(sessionId)}/stream?${qs}`;
+      let url: string;
+      try {
+        url = await openStreamUrl(`${sourcePath}/${encodeURIComponent(sessionId)}/stream`, qs);
+      } catch {
+        if (cancelled) return;
+        setStatus("reconnecting");
+        reconnectTimer = setTimeout(connect, 2000);
+        return;
+      }
+      if (cancelled) return;
 
       es = new EventSource(url);
 
@@ -88,7 +95,7 @@ export function useMessageStream(
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;

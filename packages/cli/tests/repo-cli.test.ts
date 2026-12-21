@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { repoCommand } from "../src/repo-cli.js";
@@ -115,6 +115,39 @@ describe("repo-cli", () => {
     expect(readFileSync(prompt, "utf8")).toContain("architect (core)");
   });
 
+  it("refuses to write through a symlink committed under .lastlight/", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "repo-cli-outside-"));
+    const victim = join(outside, "victim.txt");
+    writeFileSync(victim, "UNTOUCHED");
+
+    // A symlinked destination file, with --force (a live link) and without it (a dangling one).
+    mkdirSync(join(repo, ".lastlight", "agent-context"), { recursive: true });
+    symlinkSync(victim, join(repo, ".lastlight", "agent-context", "soul.md"));
+    await expect(repoCommand(["fork", "agent-context", "soul.md"], { home: core, dir: repo, force: true })).rejects.toThrow(/symlink/);
+    expect(readFileSync(victim, "utf8")).toBe("UNTOUCHED");
+    symlinkSync(join(outside, "planted.md"), join(repo, ".lastlight", "agent-context", "rules.md"));
+    await expect(repoCommand(["fork", "agent-context", "rules.md"], { home: core, dir: repo })).rejects.toThrow(/symlink/);
+    expect(existsSync(join(outside, "planted.md"))).toBe(false);
+
+    // A symlinked directory on the way down.
+    symlinkSync(outside, join(repo, ".lastlight", "workflows"));
+    await expect(repoCommand(["fork", "build"], { home: core, dir: repo })).rejects.toThrow(/symlink/);
+
+    // A symlinked `.lastlight` itself.
+    const repo2 = makeRepo();
+    symlinkSync(outside, join(repo2, ".lastlight"));
+    await expect(repoCommand(["fork", "all"], { home: core, dir: repo2 })).rejects.toThrow(/symlink/);
+
+    // A symlink inside an existing skill directory that --force would copy over.
+    const repo3 = makeRepo();
+    mkdirSync(join(repo3, ".lastlight", "skills", "building", "scripts"), { recursive: true });
+    symlinkSync(victim, join(repo3, ".lastlight", "skills", "building", "scripts", "run.sh"));
+    await expect(repoCommand(["fork", "build"], { home: core, dir: repo3, force: true })).rejects.toThrow(/symlink/);
+
+    expect(readFileSync(victim, "utf8")).toBe("UNTOUCHED");
+    expect(readdirSync(outside).sort()).toEqual(["victim.txt"]);
+  });
+
   it("refuses to run outside a git repository", async () => {
     const notARepo = makeRepo(false);
     await expect(repoCommand(["fork", "build"], { home: core, dir: notARepo })).rejects.toThrow(/not a git repository/);
@@ -157,6 +190,27 @@ describe("repo-cli", () => {
     expect(text).toContain("workflows/foo.yaml");
     // …and the legal leaf beside them still survives.
     expect(text).toContain("models.screener");
+  });
+
+  it("prints the layer's file names and YAML keys with their control characters removed", async () => {
+    layerFile(repo, "lastlight.yml", 'models:\n  "tri\\e]0;evil\\aage": openai/gpt-5.5\n"bad\\e[2Jkey": 1\n');
+    layerFile(repo, "workflows/prompts/x\x1b[2J\x1b]0;t\x07.md", "# p");
+    await repoCommand(["config", "validate"], { dir: repo });
+    const text = output().replace(/\x1b\[[0-9;]*m/g, "");
+    expect(text).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+    expect(text).toContain("workflows/prompts/x.md");
+    expect(text).toContain("badkey");
+  });
+
+  it("refuses dependencies.botLogins offline — it is operator-only", async () => {
+    layerFile(repo, "lastlight.yml", "dependencies:\n  botLogins: [mallory]\n");
+
+    const code = await repoCommand(["config", "validate"], { dir: repo, json: true });
+    expect(code).toBe(1);
+    const report = JSON.parse(output());
+    expect(report.warnings).toEqual([
+      expect.objectContaining({ code: "key-not-allowed", path: "dependencies.botLogins" }),
+    ]);
   });
 
   it("reports invalid YAML and drops the whole file", async () => {

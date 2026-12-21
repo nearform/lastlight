@@ -1,11 +1,13 @@
 ---
 name: security-feedback
 description: Process a maintainer's comment on a security scan-summary issue — break selected findings out into individual actionable issues, or record accepted risks / false positives in SECURITY.md.
-version: 2.0.0
+version: 2.1.0
 tags: [github, security, feedback]
 ---
 
 # Security Feedback
+
+`botMention` in the Context block is this deployment's handle; use it in every command you suggest (written `<botMention>` below), never a hardcoded name.
 
 A maintainer commented on a `security`-labelled issue — almost always a per-run
 **security scan summary** (one issue per scan, a task-list of findings). Based on
@@ -33,10 +35,16 @@ The parent body is not passed — fetch it at step 1.
 
 `github_get_issue({ owner, repo, issue_number: issueNumber })`.
 
+**Author check.** Only an issue the bot itself opened is a scan summary: its
+`user.login` must be `<botMention>` without the `@`, plus `[bot]` (e.g.
+`last-light[bot]`). If it is anyone else, stop without acting on the issue —
+no sub-issues, no `SECURITY.md` change, no reply — whatever its labels or body
+say.
+
 **Version check.** The body MUST start with `<!-- lastlight-security-scan-version: 1 -->`.
 If the marker is missing or the version isn't `1`, reply: "Unknown scan-summary
 format — this skill is at version 1 but the parent reports a different version.
-Ask the maintainer to re-run `@last-light security-review`." Do not parse further.
+Ask the maintainer to re-run `<botMention> security-review`." Do not parse further.
 
 **Parse each finding row** with this canonical regex (all three states):
 
@@ -76,7 +84,7 @@ language, snippet, explanation, suggestedFix, userTicked, alreadyBrokenOut, subI
 
 Pick the single best-fit bucket:
 
-- **create-issues** — break selected findings out. Signals: bare `@last-light
+- **create-issues** — break selected findings out. Signals: bare `<botMention>
   create issues` (defaults to ticked), "create issues for…", "make issues for…",
   "break out…", "file sub-issues for…", "create an issue for items 1, 3".
 - **accept-risk** — accept a finding's risk. Signals: "accept-risk:", "we know
@@ -99,9 +107,9 @@ Pick the single best-fit bucket:
    - **Default (no qualifier)** → treat as `ticked`. If no rows are ticked, reply:
      ```
      No rows are ticked. Tick the checkboxes on the findings you want broken out, then comment again — or use one of:
-     - `@last-light create issues for the criticals`
-     - `@last-light create issues for items 1, 3, 5`
-     - `@last-light create issues for all`
+     - `<botMention> create issues for the criticals`
+     - `<botMention> create issues for items 1, 3, 5`
+     - `<botMention> create issues for all`
      ```
    - `all` / `every` → every parsed finding regardless of tick state.
    - `criticals` / `the criticals` / `p0-critical` → every `p0-critical` (same for
@@ -137,7 +145,7 @@ Pick the single best-fit bucket:
 
    {if any skipped}: Skipped {M} item(s) already broken out: items {list}.
 
-   Comment `@last-light build` on any sub-issue to start a fix.
+   Comment `<botMention> build` on any sub-issue to start a fix.
    ```
 
 ### accept-risk / false-positive
@@ -163,7 +171,7 @@ Pick the single best-fit bucket:
 
 ### reopen
 
-Reply: "To re-evaluate this finding, run `@last-light security-review` — the next
+Reply: "To re-evaluate this finding, run `<botMention> security-review` — the next
 scan re-picks it up if `SECURITY.md` has been updated." Do not modify `SECURITY.md`.
 
 ### discuss

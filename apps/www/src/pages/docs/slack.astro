@@ -57,7 +57,6 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 				<li><code>chat:write</code></li>
 				<li><code>im:history</code>, <code>im:read</code>, <code>im:write</code></li>
 				<li><code>channels:history</code>, <code>groups:history</code></li>
-				<li><code>commands</code> (if you want <code>/approve</code>, <code>/reject</code> slash commands)</li>
 			</ul>
 		</li>
 		<li><strong>Install to Workspace</strong>. After install, copy the Bot User OAuth Token (<code>xoxb-...</code>) — that's <code>SLACK_BOT_TOKEN</code>.</li>
@@ -75,7 +74,10 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<code>app_mention</code>; Last Light answers it once.)
 		</li>
 		<li>
-			<strong>Slash Commands</strong> (optional) → create <code>/approve</code>, <code>/reject</code>, <code>/status</code>, <code>/reset</code> pointing at <code>https://your-host/...</code>.
+			<strong>Interactivity &amp; Shortcuts</strong> (optional) → enable, and set the <strong>Request URL</strong> to
+			<code>https://your-host/webhooks/slack/interactions</code>. This turns on the Approve / Reject
+			buttons on approval prompts. Without it, approve or reject a paused run by typing
+			<code>approve</code> or <code>reject [reason]</code> in its thread.
 		</li>
 	</ol>
 
@@ -97,6 +99,19 @@ SLACK_SIGNING_SECRET=...        # enables webhook mode (the default)`} />
 
 	<CodeBlock lang="bash" code={`SLACK_ALLOWED_USERS=U01ABC,U02DEF  # Comma-separated user IDs allowed to interact
 SLACK_DELIVERY_CHANNEL=C01XYZ      # Channel for cron health reports`} />
+
+	<p>
+		<code>SLACK_ALLOWED_USERS</code> covers both messages and approval button clicks. A click from
+		someone outside the list gets a private "not authorized" notice, and the buttons stay in place
+		for someone who is allowed to press them. Leave it empty to allow everyone in the workspace.
+	</p>
+
+	<p>
+		"The workspace" means the bot's own, or the team id you set in <code>SLACK_ALLOWED_WORKSPACE</code>.
+		Messages, clicks and reactions from people in other organisations, such as guests in a Slack Connect
+		channel, are ignored unless <code>SLACK_ALLOWED_USERS</code> lists them by ID, or
+		<code>SLACK_ALLOWED_WORKSPACE</code> is <code>*</code>.
+	</p>
 
 	<p>
 		Restart the harness. You should see a <code>[slack] Connected</code> log line,
@@ -199,6 +214,19 @@ Last Light
     channel: C01ENGINEERING`} />
 
 	<p>
+		The repo only gets that channel if you allow it. List the channels repos may
+		pick in your overlay's <code>config.yaml</code>, under the repo, its owner,
+		or <code>"*"</code> for every repo (a repo may always pick its own
+		<code>repoChannels</code> entry below). Any other channel is ignored with a
+		warning, and the repo is routed as if it had said nothing:
+	</p>
+
+	<CodeBlock lang="yaml" code={`slack:
+  allowedRepoChannels:
+    acme: [C01ENGINEERING, C02PLATFORM]
+    acme/widgets: [C03WIDGETS]`} />
+
+	<p>
 		<strong>2. You route it.</strong> Map repos to channels in your overlay's
 		<code>config.yaml</code>:
 	</p>
@@ -256,12 +284,15 @@ Last Light
 	<CodeBlock lang="bash" code={`SLACK_OAUTH_CLIENT_ID=...
 SLACK_OAUTH_CLIENT_SECRET=...
 SLACK_OAUTH_REDIRECT_URI=https://your-host/admin/api/oauth/slack/callback
-SLACK_ALLOWED_WORKSPACE=T01ABCDEF   # Optional: restrict to one team_id or domain`} />
+SLACK_ALLOWED_WORKSPACE=T01ABCDEF   # Required: your team_id or domain, or * for any workspace`} />
 
 	<p>
 		With these set, the dashboard login page shows a "Login with Slack" button
 		alongside the password login (or instead of it, if you don't set
-		<code>ADMIN_PASSWORD</code>).
+		<code>ADMIN_PASSWORD</code>). Slack login stays off until
+		<code>SLACK_ALLOWED_WORKSPACE</code> is set, and only the workspace it names can
+		sign in. A Slack login is its own identity: it is never matched to a GitHub
+		user by email, so actions taken from it are recorded against the Slack user.
 	</p>
 
 	<div class="docs-next">

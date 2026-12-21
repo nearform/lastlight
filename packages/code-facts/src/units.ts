@@ -70,6 +70,8 @@ import { scanDeclarations, scanImportLines } from "./syntactic.js";
 import { unitResponseJsonSchema } from "./unit-response.js";
 import {
   ALWAYS_ASKED,
+  lineTagsDigest,
+  modelLineTags,
   renderUnitRequest,
   UNITS_PROMPT_VERSION,
   UNITS_SHARED_PREFIX,
@@ -151,7 +153,9 @@ const PR_EXCERPT_CONTEXT = 2;
 
 /**
  * Generated files a reviewer never reads line by line — "not findings" by the
- * survey skill's own table. Skipped by NAME, and listed in `skipped[]`.
+ * survey skill's own table. Skipped by NAME, and listed in `skipped[]` and
+ * `uncovered[]`: a lockfile decides what an install fetches, so leaving it
+ * unread is a coverage gap.
  */
 const GENERATED_FILES = new Set([
   "package-lock.json",
@@ -185,6 +189,12 @@ export const UnitSchema = z.object({
   obligationIds: z.array(z.string()),
   request: z.string(),
   requestSha256: z.string(),
+  /**
+   * `lineTagsDigest` of the line tags the renderer emitted, built from the
+   * request's model. Ingest reads a request's tags only when they hash to this,
+   * so a tag that did not come from the renderer never becomes a quote.
+   */
+  tagsSha256: z.string().optional(),
   truncated: z.boolean(),
   /**
    * Set only on a unit split by family (`FAMILY_SPLIT_CHANGED_LINES`): the ONE
@@ -269,6 +279,15 @@ export const FullUnitsDocumentSchema = z.object({
   /** Changed files no unit covers, and why — deliberate skips, not failures. */
   skipped: z.array(z.object({ file: z.string(), reason: z.string() })),
   /**
+   * Changed files with changed head lines that no unit covers — a coverage
+   * GAP, whatever the language: read as binary or minified, over the size
+   * cap, unreadable at head, dropped over the unit ceiling, or simply left out
+   * of every unit. Each is also a `degraded[]` reason. `sites --finalize`
+   * never approves while this is non-empty. Optional only so a document
+   * written before the field existed still parses.
+   */
+  uncovered: z.array(z.object({ file: z.string(), reason: z.string() })).optional(),
+  /**
    * The spec obligations the requests carry, as printed — so ingest resolves an
    * `S-n` against exactly what the model was asked, as it reads line tags back
    * out of `request`. Absent on a document written before spec obligations
@@ -304,6 +323,7 @@ export const FallbackUnitsDocumentSchema = z.object({
   degraded: z.array(DegradedEntrySchema),
   responseSchema: z.record(z.string(), z.unknown()).nullable(),
   skipped: z.array(z.object({ file: z.string(), reason: z.string() })).optional(),
+  uncovered: z.array(z.object({ file: z.string(), reason: z.string() })).optional(),
   specObligations: z.array(UnitSpecObligationSchema).optional(),
   units: z.array(UnitSchema).max(0),
 });
@@ -1276,6 +1296,7 @@ export function emptyUnitsDocument(reason: string, shas: { baseSha?: string; hea
     degraded: [{ extractor: "units", reason }],
     responseSchema: unitResponseJsonSchema(),
     skipped: [],
+    uncovered: [],
     units: [],
   };
 }
@@ -1434,37 +1455,54 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
   const head = new HeadReader(repo, headSha);
 
   const skipped: UnitsDocument["skipped"] = [];
+  // A changed file skipped on its content — which the PR author controls — is
+  // a coverage gap, never a quiet skip, in ANY language: a shell script, a CI
+  // workflow or a Dockerfile kept out of the survey is as unreviewed as a
+  // TypeScript file. Its changed lines are in no unit, so it is named in
+  // `uncovered` (which holds back an approval) and in `degraded[]`.
+  const uncoveredFiles: { file: string; reason: string }[] = [];
+  const uncovered = (path: string, why: string): void => {
+    if (!uncoveredFiles.some((u) => u.file === path)) uncoveredFiles.push({ file: path, reason: why });
+    note(`${path} changed but no unit covers it: ${why} — its changed lines were NOT surveyed`);
+  };
   const deleted: string[] = [];
   const contexts: FileCtx[] = [];
   const allFunctions = new Map<string, FunctionLike[]>();
   for (const change of changed) {
     const { path } = change;
+    // A deletion and a lockfile have no head line any unit shows, but each
+    // changes what the PR does (a removed CI check, a re-pinned dependency),
+    // so each is a coverage gap: never a reason to approve on nothing seen.
     if (change.status === "deleted") {
       deleted.push(path);
+      uncovered(path, "it was deleted, so no unit shows its removal");
       continue;
     }
     const base = path.split("/").pop() ?? path;
     if (GENERATED_FILES.has(base)) {
       skipped.push({ file: path, reason: "generated lockfile — not a review site" });
+      uncovered(path, "it is a lockfile, whose content the survey does not read");
       continue;
     }
     const text = showFile(repo, headSha, path);
     if (text === null) {
       skipped.push({ file: path, reason: "not readable at head" });
-      note(`${path} changed but could not be read at ${headSha.slice(0, 8)} — no unit covers it`);
+      uncovered(path, `it could not be read at ${headSha.slice(0, 8)}`);
       continue;
     }
     if (text.includes("\0")) {
       skipped.push({ file: path, reason: "binary" });
+      uncovered(path, "it holds a NUL byte, so it was read as binary");
       continue;
     }
     if (Buffer.byteLength(text, "utf8") > MAX_SCANNED_FILE_BYTES) {
       skipped.push({ file: path, reason: `larger than ${MAX_SCANNED_FILE_BYTES} bytes` });
-      note(`${path} is larger than ${MAX_SCANNED_FILE_BYTES} bytes and was not surveyed — its changed lines are in no unit`);
+      uncovered(path, `it is larger than ${MAX_SCANNED_FILE_BYTES} bytes`);
       continue;
     }
     if (looksMinified(text)) {
       skipped.push({ file: path, reason: "minified / bundled" });
+      uncovered(path, "it has a line too long for hand-written source, so it was read as minified");
       continue;
     }
     const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
@@ -1472,7 +1510,12 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     const touched = new Set<number>([...diff.changed].filter((l) => l >= 1 && l <= lines.length));
     for (const at of diff.removed.keys()) touched.add(Math.min(Math.max(1, at), Math.max(1, lines.length)));
     if (touched.size === 0) {
-      skipped.push({ file: path, reason: change.status === "renamed" ? "renamed without a content change" : "no textual change" });
+      // A pure rename, a mode change, or a path the patch map does not hold:
+      // what changed is where the file sits or whether it runs, and no unit
+      // shows that.
+      const why = change.status === "renamed" ? "renamed without a content change" : "no textual change";
+      skipped.push({ file: path, reason: why });
+      uncovered(path, `${why}, so no unit shows what changed`);
       continue;
     }
     const fns = functionLikes(path, text);
@@ -1534,6 +1577,12 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     note(
       `${dropped.length} unit(s) over the ceiling of ${maxUnits} were not surveyed — the lowest-priority ones (no obligation, fewest changed lines), in ${[...new Set(dropped.map((d) => d.ctx!.path))].slice(0, 10).join(", ")}${dropped.length > 10 ? ", …" : ""}. Their obligations moved to the pr unit`,
     );
+    // Changed lines over the ceiling are lines nobody surveyed: a gap.
+    for (const path of new Set(dropped.map((d) => d.ctx!.path))) {
+      if (!uncoveredFiles.some((u) => u.file === path)) {
+        uncoveredFiles.push({ file: path, reason: `changed lines over the unit ceiling of ${maxUnits}` });
+      }
+    }
     drafts = drafts.filter((d) => keep.has(d));
   }
 
@@ -1570,7 +1619,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
       return {
         key: keys[i]!,
         contentSha: contentShaOf(d.ctx!.lines, cores(d)),
-        lineHashes: lineHashesOf(d.ctx!.lines, cores(d)),
+        lineHashes: lineHashesOf(d.ctx!.path, d.ctx!.lines, cores(d)),
         touched: touchedIn(d.ctx!, d.regions),
         risk: risk.tier,
         riskWhy: risk.why,
@@ -1675,6 +1724,42 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     });
   });
 
+  // The spend bound again, over what is actually surveyed: the passes and the
+  // family siblings above are each one model call, and one oversized symbol
+  // can split into many. Lowest priority out, one slot kept for the pr unit;
+  // a dropped unit's obligations move there, so none is lost.
+  const surveyed = groups.flat();
+  if (surveyed.length + (unattributed.length > 0 || unattributedSpec.length > 0 ? 1 : 0) > maxUnits) {
+    const room = Math.max(0, maxUnits - 1);
+    const ranked = [...surveyed].sort(
+      (a, b) =>
+        Number(b.obligations.length > 0 || (b.spec?.length ?? 0) > 0) - Number(a.obligations.length > 0 || (a.spec?.length ?? 0) > 0) ||
+        b.weight - a.weight ||
+        a.ctx!.path.localeCompare(b.ctx!.path) ||
+        a.lines![0] - b.lines![0] ||
+        (a.part?.index ?? 0) - (b.part?.index ?? 0) ||
+        (a.split?.family ?? "").localeCompare(b.split?.family ?? ""),
+    );
+    const keep = new Set(ranked.slice(0, room));
+    const dropped = surveyed.filter((d) => !keep.has(d));
+    for (const d of dropped) {
+      unattributed.push(...d.obligations);
+      unattributedSpec.push(...(d.spec ?? []));
+    }
+    note(
+      `${dropped.length} unit(s) over the ceiling of ${maxUnits} after splitting were not surveyed — the lowest-priority ones, in ${[...new Set(dropped.map((d) => d.ctx!.path))].slice(0, 10).join(", ")}${dropped.length > 10 ? ", …" : ""}. Their obligations moved to the pr unit`,
+    );
+    for (const path of new Set(dropped.map((d) => d.ctx!.path))) {
+      if (!uncoveredFiles.some((u) => u.file === path)) {
+        uncoveredFiles.push({ file: path, reason: `changed lines over the unit ceiling of ${maxUnits}` });
+      }
+    }
+    for (let i = groups.length - 1; i >= 0; i--) {
+      groups[i] = groups[i]!.filter((d) => keep.has(d));
+      if (groups[i]!.length === 0) groups.splice(i, 1);
+    }
+  }
+
   const prDraft: Draft | null =
     unattributed.length > 0 || unattributedSpec.length > 0
       ? {
@@ -1748,7 +1833,8 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     const neighbours = d.kind === "pr" ? { callers: [], callees: [] } : neighboursFor(d);
     const input = { unitId: id, draft: d, neighbours, head, overview: d.kind === "pr" ? overview() : [] };
     const fit = fitLevel(input, budget);
-    const request = render({ ...input, level: fit.level });
+    const model = modelFor({ ...input, level: fit.level });
+    const request = renderUnitRequest(model);
     let truncated = d.truncated || fit.level > 0;
     const where = d.ctx ? `${d.ctx.path}:${d.lines![0]}-${d.lines![1]}` : "the pr unit";
     if (fit.level === 1) note(`${id} (${where}): neighbours trimmed to fit ${budget} chars`);
@@ -1769,11 +1855,19 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
       obligationIds: [...d.obligations.map((o) => o.id), ...(d.spec ?? []).map((o) => o.id)],
       request,
       requestSha256: sha256(request),
+      tagsSha256: lineTagsDigest(modelLineTags(model)),
       truncated,
       ...(d.split ? { family: d.split.family, splitOf: splitOf[i]! } : {}),
       ...identityFields(d, identityOf.get(d), prior !== null),
     };
   });
+
+  // The changed-file list is git's; every file with a changed head line must
+  // have landed in some unit, whatever happened on the way.
+  const unitFiles = new Set(units.map((u) => u.file));
+  for (const ctx of contexts) {
+    if (!unitFiles.has(ctx.path)) uncovered(ctx.path, "no unit was assembled for its changed lines");
+  }
 
   if (units.length === 0) {
     note(
@@ -1795,6 +1889,7 @@ export function buildUnits(options: BuildUnitsOptions): BuildUnitsResult {
     degraded,
     responseSchema: unitResponseJsonSchema(),
     skipped,
+    uncovered: uncoveredFiles,
     ...(spec.obligations !== null ? { specObligations: spec.obligations } : {}),
     ...(prior ? { prior: { head: prior.head, units: prior.units.length } } : {}),
     units,

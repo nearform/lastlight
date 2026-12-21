@@ -1,21 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  MDXEditor,
-  type MDXEditorMethods,
-  headingsPlugin,
-  listsPlugin,
-  quotePlugin,
-  thematicBreakPlugin,
-  markdownShortcutPlugin,
-  linkPlugin,
-  toolbarPlugin,
-  UndoRedo,
-  BoldItalicUnderlineToggles,
-  BlockTypeSelect,
-  ListsToggle,
-  CreateLink,
-} from "@mdxeditor/editor";
-import "@mdxeditor/editor/style.css";
+import type { MDXEditorMethods } from "@mdxeditor/editor";
+import { ArtifactMarkdownEditor } from "./ArtifactMarkdownEditor";
 import { api, ArtifactLockedError, type ArtifactMetadata, type ArtifactLock } from "../api";
 import { useTheme } from "../hooks/useTheme";
 import { Markdown } from "./timeline/Markdown";
@@ -49,6 +34,8 @@ export function ArtifactEditor({ owner, repo, docKey, doc }: ArtifactEditorProps
   const [metadata, setMetadata] = useState<ArtifactMetadata | null>(null);
   const [metadataError, setMetadataError] = useState<string | null>(null);
   const [metadataLoading, setMetadataLoading] = useState(false);
+  // The doc holds raw HTML the editor will not load: shown read-only instead.
+  const [editorUnsupported, setEditorUnsupported] = useState(false);
 
   const editorRef = useRef<MDXEditorMethods>(null);
   const { isDark } = useTheme();
@@ -73,7 +60,7 @@ export function ArtifactEditor({ owner, repo, docKey, doc }: ArtifactEditorProps
     return null;
   }, [ready, metadataLoading, canEdit, dirty, savedAt, metadata]);
 
-  const showEditor = canEdit && !loadingDoc;
+  const showEditor = canEdit && !loadingDoc && !editorUnsupported;
   const lockDescription = useMemo(
     () => (metadata?.lock ? describeLock(metadata.lock, doc) : null),
     [metadata, doc],
@@ -101,6 +88,7 @@ export function ArtifactEditor({ owner, repo, docKey, doc }: ArtifactEditorProps
       return;
     }
     setLoadingDoc(true);
+    setEditorUnsupported(false);
     setError(null);
     setSaveError(null);
     setSavedAt(null);
@@ -247,35 +235,21 @@ export function ArtifactEditor({ owner, repo, docKey, doc }: ArtifactEditorProps
         ) : loadingDoc ? (
           <div className="p-6 text-sm text-muted">Loading…</div>
         ) : showEditor ? (
-          <MDXEditor
+          <ArtifactMarkdownEditor
             ref={editorRef}
             key={`${owner}/${repo}/${docKey}/${doc}`}
             markdown={content}
             onChange={(md) => setContent(md)}
+            onUnsupported={() => setEditorUnsupported(true)}
             className={isDark ? "dark-theme" : undefined}
-            contentEditableClassName="ll-prose ll-prose-editor"
-            plugins={[
-              headingsPlugin(),
-              listsPlugin(),
-              quotePlugin(),
-              thematicBreakPlugin(),
-              linkPlugin(),
-              markdownShortcutPlugin(),
-              toolbarPlugin({
-                toolbarContents: () => (
-                  <>
-                    <UndoRedo />
-                    <BoldItalicUnderlineToggles />
-                    <BlockTypeSelect />
-                    <ListsToggle />
-                    <CreateLink />
-                  </>
-                ),
-              }),
-            ]}
           />
         ) : (
           <div className="h-full overflow-auto p-4">
+            {canEdit && editorUnsupported && (
+              <p className="mb-3 text-[11px] text-muted">
+                This doc contains raw HTML, which the editor does not load. Shown read-only.
+              </p>
+            )}
             <Markdown source={content} className="ll-prose-editor" />
           </div>
         )}

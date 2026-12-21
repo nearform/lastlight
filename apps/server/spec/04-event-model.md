@@ -153,7 +153,7 @@ the workflow context where dispatched code may pull fields from it.
 | `issueAuthor` | issues + PRs + comments (parent author) | never |
 | `labels` | issues + PRs (snapshot at event time) | never |
 | `authorAssociation` | always (see below) | never |
-| `senderIsBot` | `false` for every event except `issue.labeled`, where it is the real answer and is **read** (see the invariant below) | always `false` |
+| `senderIsBot` | the connector's own sender classification (`isBotSenderOf`: `sender.type === "Bot"`, the App's login, or a `[bot]` login) on every event; it can be `true` only on the deliveries the bot filter exempts (`issue.labeled`, PR pushes, check suites), and is **read** on `issue.labeled` / `pr.labeled` (see the invariant below) | always `false` |
 | `raw.sessionId` / `channelId` / `threadId` | n/a | always (Slack — session routing) |
 
 For Slack, channel id, thread id, and platform user id live in
@@ -235,15 +235,15 @@ never inspects `raw` — all routing decisions use top-level fields.
 - **`labels` is a snapshot, not a delta.** If a label is added after the
   event, the original envelope still reflects the old set. This is
   intentional — events are immutable.
-- **`senderIsBot: true` reaches the router on exactly one event type.**
-  The connector's bot-sender filter drops bot-sent deliveries, with a
-  deliberate narrow hole for `issues.labeled` — our own `issue-triage`
-  applies `ready-for-agent` *as the bot*, and that chain has to fire. So on
-  `issue.labeled` the field carries the real answer and is **load-bearing**:
-  the build dispatch gate reads it for the already-built asymmetry (a bot
-  re-applying the entry label is a hard skip; a human re-applying it is an
-  explicit retry). On every other type it is still `false`, and code
-  branching on `senderIsBot === true` elsewhere is still dead. See
+- **`senderIsBot` is the connector's sender classification, carried.**
+  The connector's bot-sender filter drops bot-sent deliveries, with
+  deliberate narrow holes: `issues.labeled` (our own `issue-triage` applies
+  `ready-for-agent` *as the bot*, and that chain has to fire), PR pushes and
+  check suites. The envelope carries the same classification the filter used,
+  so on `issue.labeled` it is **load-bearing**: the build dispatch gate reads
+  it for the already-built asymmetry (a bot re-applying the entry label is a
+  hard skip; a human re-applying it is an explicit retry), and the router
+  keeps a bot's label write away from unguarded label matchers. See
   [Router](/spec/05-router) and [Integrations](/spec/03-integrations).
 - **`type === "message"` is the only chat-platform type.** No Slack-
   specific subtypes (`message.app_mention`, `message.dm`). Disambiguation

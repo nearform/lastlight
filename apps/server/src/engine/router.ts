@@ -2,7 +2,7 @@ import type { EventEnvelope } from "../connectors/types.js";
 import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from "./screen/classifier.js";
 import { screenForInjection, flagPrefix } from "./screen/screen.js";
 import { listWorkflows } from "../workflows/catalog.js";
-import { getBotName, getHoldLabel } from "../config/config.js";
+import { getBotName, getDependencyBotLogins, getHoldLabel } from "../config/config.js";
 import { jiraThreadRootOf } from "../notify/run-subject.js";
 import type { StateDb } from "../state/db.js";
 import type { GitHubClient } from "./github/github.js";
@@ -195,11 +195,10 @@ async function dependencyPrSignals(
 ): Promise<{ prAuthor?: string; checksState?: string }> {
   if (!github || !envelope.prNumber || !envelope.repo) return {};
   if (
-    !isDependencyPr({
-      authorLogin: envelope.issueAuthor ?? "",
-      title: envelope.title ?? "",
-      draft: false,
-    })
+    !isDependencyPr(
+      { authorLogin: envelope.issueAuthor ?? "", draft: false },
+      getDependencyBotLogins(),
+    )
   ) {
     return {};
   }
@@ -480,10 +479,15 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
   const { event: envelope, deps, defs } = scope;
 
   // Reply-gate short-circuit: if a paused socratic explore run is waiting for
-  // any free-form message on this issue, feed the comment body through without
-  // requiring an @mention or maintainer check, so plain replies resume the
-  // conversation naturally.
-  if (deps.db && envelope.issueNumber) {
+  // a free-form message on this issue, feed the comment body through without
+  // requiring an @mention, so plain replies resume the conversation
+  // naturally. Only the issue's author or a maintainer answers it, as only a
+  // maintainer could start the run; anyone else's comment routes as usual and
+  // leaves the gate waiting.
+  const mayAnswerGate =
+    MAINTAINER_ROLES.has(envelope.authorAssociation || "") ||
+    (!!envelope.issueAuthor && envelope.sender.toLowerCase() === envelope.issueAuthor.toLowerCase());
+  if (deps.db && envelope.issueNumber && mayAnswerGate) {
     const triggerId = `${envelope.repo}#${envelope.issueNumber}`;
     const pendingReply = await deps.db.approvals.getPendingReplyGateByTrigger(triggerId);
     if (pendingReply) {
@@ -597,7 +601,9 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
       isPullRequest: !!envelope.prNumber,
       ...depSignals,
     }),
-    screenForInjection(envelope.body),
+    // The title is the issue/PR author's text and reaches the classifier, so
+    // the screener reads it too.
+    screenForInjection(envelope.title ? `${envelope.title}\n\n${envelope.body}` : envelope.body),
   ]);
   const { intent } = classification;
   log.info("Comment classified", {

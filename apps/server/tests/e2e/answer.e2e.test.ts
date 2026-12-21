@@ -1,15 +1,16 @@
 /**
  * A question issue, on the durable engine (#435 Phase 2): a newly opened issue the
  * classifier calls QUESTION runs `answer`. The harness posts the start note,
- * the agent labels the issue `question`, and the harness posts its final
- * message as the answer. The scripted turn checks the prompt rendered the
+ * the agent researches with a read-only token (its label call is refused: no
+ * write tool is registered), and the harness posts its final message as the
+ * answer and labels the issue `question`. The scripted turn checks the prompt rendered the
  * issue's title and body, which a durable run gets only through dispatch's
  * template names (`issueTitle` / `issueBody`).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition as answer, START_NOTE } from "#workflows/answer.js";
-import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
+import { BOT_NAME, defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { issueOpened } from "./payloads.js";
 import { twins } from "./twins.js";
 
@@ -37,10 +38,19 @@ for (const twin of twins("answer", answer)) {
       });
       script = registerScript("answer", [
         {
+          // Not registered under the turn's read profile: the call fails and
+          // writes nothing; the label comes from the harness.
           toolCalls: [{ name: "github_add_labels", args: { owner: h.owner, repo: h.repo, issue_number: ISSUE.number, labels: ["question"] } }],
           usage: { input: 2000, output: 40 },
           expect: (ctx) => {
-            for (const want of [`**Issue title:** ${ISSUE.title}`, ISSUE.body, `as a comment on issue #${ISSUE.number}`]) {
+            for (const want of [
+              // The issue text arrives wrapped in the untrusted-content markers.
+              `**Issue title:** <<<USER_CONTENT_UNTRUSTED source="var:issueTitle">>>\n${ISSUE.title}\n<<<END_USER_CONTENT_UNTRUSTED>>>`,
+              ISSUE.body,
+              `as a comment on issue #${ISSUE.number}`,
+              // The server's own handle, for the skill's suggested commands.
+              `botMention (this deployment's handle): \`@${BOT_NAME}\``,
+            ]) {
               if (!ctx.prompt.includes(want)) throw new Error(`prompt is missing ${JSON.stringify(want)}`);
             }
           },
@@ -54,7 +64,7 @@ for (const twin of twins("answer", answer)) {
       await h?.stop();
     });
 
-    it("posts the start note, then the agent's final message as the answer, and labels the issue", async () => {
+    it("posts the start note, then the agent's final message as the answer, and the harness labels the issue", async () => {
       expect((await h.deliverWebhook("issues", issueOpened({ owner: h.owner, repo: h.repo }, ISSUE))).status).toBe(202);
       const run = await h.waitForRun(
         (runs) => runs.find((r) => r.workflowName === "answer" && ["succeeded", "failed"].includes(r.status)),

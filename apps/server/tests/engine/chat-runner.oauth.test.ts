@@ -108,4 +108,15 @@ describe("ChatRunner OAuth wiring", () => {
     expect(res.errors[0]).toContain("OAuth token refresh failed");
     expect(completeSimpleSpy).not.toHaveBeenCalled();
   });
+
+  it("names a failed refresh by error name and status, never by its message", async () => {
+    const token = `provider-reply-token-${"x".repeat(24)}`;
+    resolveOAuthApiKeySpy.mockRejectedValue(
+      Object.assign(new Error(`{"refresh_token":"${token}"}`), { status: 401 }),
+    );
+    const res = await runnerFor("openai-codex/gpt-5.4").turn("sess-6", "hello");
+    expect(res.finish).toBe("error");
+    expect(res.errors.join(" ")).not.toContain(token);
+    expect(res.errors[0]).toContain("Error, HTTP 401");
+  });
 });

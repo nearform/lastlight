@@ -10,9 +10,11 @@
  * Every message goes through `ctx.notify`, which core delivers through
  * `transportFor` (#501 §10): a Slack run's answer lands in its thread with its
  * feedback anchor, and a Jira subject needs no change here once the resolver
- * knows it. An empty answer gets the failure note (#501 1c-0a). On a Jira
- * run (the trigger label) its GitHub access is read-only (`githubAccess`):
- * the answer reaches the ticket through the harness.
+ * knows it. An empty answer gets the failure note (#501 1c-0a). The turn's
+ * GitHub access is read-only on every run (anyone can open the issue, and the
+ * turn has open egress): the answer reaches the issue, thread or ticket
+ * through the harness, which also labels a GitHub issue `question`
+ * (`ISSUE_LABEL_EFFECT`).
  *
  * No park point, so a step rename never needs a version bump (decision 21).
  */
@@ -20,7 +22,7 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { githubAccess, issueIsQuestion, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import { ISSUE_LABEL_EFFECT, isJiraRun, issueIsQuestion, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `answer` turn's model; empty = the executor's default. */
@@ -53,7 +55,9 @@ export async function run(ctx: WorkflowContext<AnswerOptions>, opts: AnswerOptio
     skills: ["issue-answer"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
-    access: githubAccess(ctx, "issues-write"),
+    // The issue text is anyone's, and the turn has open egress: its token
+    // only reads. The harness posts the answer and applies the label.
+    access: "read",
     webSearch: true,
     unrestrictedEgress: true,
   });
@@ -63,6 +67,9 @@ export async function run(ctx: WorkflowContext<AnswerOptions>, opts: AnswerOptio
   }
   // Passed as a var, never as the template: `{{…}}` in the answer must be posted as written.
   await ctx.notify("post-answer", "{{answer}}", { answer: answer.output.trim() });
+  if (typeof ctx.vars.issueNumber === "number" && !isJiraRun(ctx.vars)) {
+    await ctx.effect("label-question", ISSUE_LABEL_EFFECT, { label: "question" });
+  }
   return { success: true, summary: "Answered" };
 }
 

@@ -15,21 +15,25 @@
 #   RISK_RULES_FILE      the configured risk rules (the repo's, then the operator's)
 #   SPEC_OBLIGATIONS_FILE  the PR's spec obligations, one line of JSON (review-spec.ts)
 #
-# Output contract: always exits 0. Writes .lastlight/pr-review/units.json and
-# the copies prior-review.json / risk-rules.json / spec-obligations.json (each
-# the input plus a trailing newline); stdout is the `units: …` lines.
+# Output contract: always exits 0. Removes any findings.json. Writes
+# .lastlight/pr-review/units.json and the copies prior-review.json /
+# risk-rules.json / spec-obligations.json (each the input plus a trailing
+# newline); stdout is the `units: …` lines.
 set -u
 FACTS="${LASTLIGHT_FACTS_BIN:-$(command -v lastlight-facts || echo /opt/lastlight/bin/lastlight-facts)}"
 OUT=.lastlight/pr-review/units.json
 SPEC=.lastlight/pr-review/spec-obligations.json
 PRIOR=.lastlight/pr-review/prior-review.json
 RISK=.lastlight/pr-review/risk-rules.json
+FINDINGS=.lastlight/pr-review/findings.json
 mkdir -p .lastlight/pr-review
 # A reused per-PR workspace still holds the LAST head's document. Remove
 # it first, so a process that dies before writing leaves no stale units
 # for `survey-units` to spend money on — and no stale prior review or
-# risk rules for this run to scope by.
-rm -f "$OUT" "$SPEC" "$PRIOR" "$RISK"
+# risk rules for this run to scope by. findings.json goes too: only this
+# run's `site-finalize` may write it, so a finalize that fails leaves no
+# review document rather than an older one (post-review then fails loudly).
+rm -f "$OUT" "$SPEC" "$PRIOR" "$RISK" "$FINDINGS"
 
 # An input file, copied with a trailing newline (the shape the heredoc the
 # inline command used wrote). Absent: no file.

@@ -62,6 +62,11 @@ describe("GitHub tool registration", () => {
     }
   });
 
+  test("no tool submits a formal pull request review", () => {
+    const registered = buildGitHubTools(staticAuth).map((t) => t.name);
+    assert.ok(!registered.includes("github_create_pull_request_review"));
+  });
+
   test("the three Actions read tools are registered", () => {
     const registered = new Set(buildGitHubTools(staticAuth).map((t) => t.name));
     for (const name of [

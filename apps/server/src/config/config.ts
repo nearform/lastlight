@@ -6,11 +6,16 @@ import {
   normalizeAllowlistHost,
   parseOperatorAllowHosts,
   resetOperatorAllowHosts,
+  resetClaudeCodeHosts,
   resetPiMcpHosts,
+  setClaudeCodeHosts,
   setOperatorAllowHosts,
   setPiMcpHosts,
+  CLAUDE_CODE_API_HOST,
 } from "../sandbox/egress-allowlist.js";
+import { withDefaultSandboxGateway } from "../sandbox/model-gateway.js";
 import { HOLD_LABEL } from "../cron/dependabot-discovery.js";
+import { parseEgressOpenResolverUrl, setEgressOpenResolverUrl } from "../sandbox/egress-firewall-config.js";
 import { resolveConfigLayers } from "./config-resolve.js";
 import {
   DEFAULT_REPO_CONFIG_ALLOW_KEYS,
@@ -39,6 +44,7 @@ import { S3_CREDENTIAL_ENV } from "../storage/s3-blob-store.js";
 import { HOST_READABLE_WORKSPACE } from "../workflows/handlers/host-repo-dir.js";
 import type { SandboxBackend, BuildAssetsLocation, OtelConfig } from "lastlight-workflow-engine";
 import { logger } from "../logging/logger.js";
+import { jiraWebhookSecretProblem } from "../admin/admin-secret.js";
 import {
   emptySandboxProfiles,
   parseSandboxProfiles,
@@ -115,6 +121,13 @@ export interface SlackConfig {
    * this is deployment config rather than a secret.
    */
   repoChannels: Record<string, string>;
+  /**
+   * The channels a repo's own `.lastlight` `notifications.slack.channel` may
+   * name, keyed by `"owner/repo"`, `"owner"` or `"*"`. A repo channel that is
+   * neither listed here nor the repo's `repoChannels` entry is ignored with a
+   * warning. From the overlay's `slack.allowedRepoChannels`.
+   */
+  allowedRepoChannels: Record<string, string[]>;
 }
 
 /** A Jira project's mapping to a GitHub repo, with optional per-component overrides. */
@@ -202,6 +215,7 @@ export type { DisabledConfig } from "lastlight-shared/config-types";
 // in-file use and re-exported so `../config/config.js` stays the one import
 // surface for the runtime config shape.
 import {
+  DEFAULT_DEPENDENCY_BOT_LOGINS,
   DIAGNOSIS_CLASSES,
   coerceProbeMode,
   coerceReviewRiskRules,
@@ -416,11 +430,23 @@ export interface LastLightConfig {
   /** The sandbox's default wall-clock budgets (issue #385), from `sandbox:`. */
   sandboxTimeouts: SandboxTimeoutsConfig;
   /**
+   * `sandbox.modelGateway` (env `LASTLIGHT_MODEL_GATEWAY`, default true): on
+   * docker, route every provider whose key is set through the model gateway.
+   * `false` is the opt-out; boot warns about every key it leaves in reach of
+   * the sandbox. Optional so a hand-built config (tests) needs none.
+   */
+  sandboxModelGateway?: boolean;
+  /**
    * `sandbox.egress` — operator-only additions to the strict egress allowlist.
    * `allowHosts` is validated and normalised at load and installed into
    * `src/sandbox/egress-allowlist.ts`, which every backend reads.
    */
-  sandboxEgress: { allowHosts: string[] };
+  sandboxEgress: {
+    allowHosts: string[];
+    /** DoH endpoint the docker open firewall resolves client SNIs through
+     *  (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`). */
+    openResolverUrl: string;
+  };
   /**
    * `sandbox.profiles` / `defaultProfile` / `repoProfiles` (issue #179): the
    * named sandbox images a run is resolved onto at dispatch
@@ -451,6 +477,24 @@ export interface LastLightConfig {
    */
   fix: FixConfig;
   dependencies: DependenciesConfig;
+  /**
+   * Rate limits on `answer` runs started by a newly-opened issue (anyone who
+   * can open an issue can start one): runs per issue author per repo, and per
+   * repo, in the last hour. 0 turns a limit off.
+   */
+  answerLimits: AnswerLimitsConfig;
+  /**
+   * The same caps on `issue-triage` runs anyone can start (an issue opened or
+   * reopened, a reporter's re-triage comment). 0 turns a limit off.
+   */
+  triageLimits: AnswerLimitsConfig;
+  /**
+   * The same caps on `pr-review` runs of FORK pull requests (anyone who can
+   * fork a public repo can open one and push to it): runs per PR author per
+   * repo, and per repo, in the last hour. Same-repo PRs and explicit requests
+   * are not counted. 0 turns a limit off.
+   */
+  reviewLimits: AnswerLimitsConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   /**
    * Sandbox-workspace reaping (issue #106). The harness owns cleanup of the
@@ -574,6 +618,17 @@ export interface KubernetesConfig {
    * `repoConfig.allowedImages`, because a repo does not choose it.
    */
   forwarderImage: string;
+  /** Agent-container requests and limits (Kubernetes quantities). Init
+   *  containers and service sidecars get the same limits. */
+  resources: KubernetesResources;
+}
+
+/** A sandbox pod's resource requests and limits, as Kubernetes quantity
+ *  strings. `limits.cpu` is optional: like the docker backend, no CPU cap by
+ *  default. */
+export interface KubernetesResources {
+  requests: { cpu: string; memory: string; ephemeralStorage: string };
+  limits: { cpu?: string; memory: string; ephemeralStorage: string };
 }
 
 export interface SandboxCleanupConfig {
@@ -736,6 +791,7 @@ export function resetRuntimeConfigForTests(): void {
   autonomyReposOverride = null;
   resetOperatorAllowHosts();
   resetPiMcpHosts();
+  resetClaudeCodeHosts();
 }
 
 export function getPublicConfig(): PublicConfigBundle {
@@ -1207,6 +1263,42 @@ function applySiteConcurrencyAlias(layer: Record<string, unknown> | null, label:
  * Nothing else may branch on it — a hold that some routes honour and others do
  * not is worse than no hold at all.
  */
+/**
+ * The OPERATOR's `dependencies.botLogins` — the PR authors whose PRs count as
+ * dependency-update PRs — with the shipped list when config isn't loaded yet.
+ * Operator-only: a repo's `.lastlight/` layer cannot set it, so this is the
+ * whole answer for every repo.
+ */
+/** `answerLimits` (see {@link LastLightConfig.answerLimits}). */
+export interface AnswerLimitsConfig {
+  perAuthorPerHour: number;
+  perRepoPerHour: number;
+}
+
+export const DEFAULT_ANSWER_LIMITS: AnswerLimitsConfig = { perAuthorPerHour: 3, perRepoPerHour: 20 };
+
+export function getAnswerLimits(): AnswerLimitsConfig {
+  return currentConfig?.answerLimits ?? DEFAULT_ANSWER_LIMITS;
+}
+
+export const DEFAULT_TRIAGE_LIMITS: AnswerLimitsConfig = { perAuthorPerHour: 5, perRepoPerHour: 30 };
+
+/** `triageLimits` (see {@link LastLightConfig.triageLimits}). */
+export function getTriageLimits(): AnswerLimitsConfig {
+  return currentConfig?.triageLimits ?? DEFAULT_TRIAGE_LIMITS;
+}
+
+export const DEFAULT_REVIEW_LIMITS: AnswerLimitsConfig = { perAuthorPerHour: 10, perRepoPerHour: 60 };
+
+/** `reviewLimits` (see {@link LastLightConfig.reviewLimits}). */
+export function getReviewLimits(): AnswerLimitsConfig {
+  return currentConfig?.reviewLimits ?? DEFAULT_REVIEW_LIMITS;
+}
+
+export function getDependencyBotLogins(): readonly string[] {
+  return currentConfig?.dependencies?.botLogins ?? DEFAULT_DEPENDENCY_BOT_LOGINS;
+}
+
 export function getHoldLabel(): string {
   return currentConfig?.holdLabel || HOLD_LABEL;
 }
@@ -1435,9 +1527,31 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // resolved registry rather than the shipped constants, so a deployment can
   // point any provider at its own gateway. Throws on a malformed override:
   // booting anyway would quietly send the traffic to the vendor instead.
-  const registry = installProviderOverrides(fileCfg.providers, {
+  //
+  // On docker the model gateway is the default for every provider whose key is
+  // set (`withDefaultSandboxGateway`): no provider key enters a sandbox's
+  // environment unless the operator opts out, which is warned about below.
+  const gatewayDefault = withDefaultSandboxGateway(fileCfg.providers, {
+    backend: fileCfg.sandbox.backend,
+    env: process.env,
+    enabled: fileCfg.sandbox.modelGateway,
+  });
+  const registry = installProviderOverrides(gatewayDefault.overrides, {
     allowInsecure: parseBool(process.env.LASTLIGHT_ALLOW_INSECURE_PROVIDER_URLS),
   });
+  if (gatewayDefault.direct.length > 0 && opts.requireSecrets !== false) {
+    log.warn(
+      "Provider keys outside the model gateway: on docker each is handed to the agent process of every turn on that " +
+        "provider, where it is readable by the model's shell and anything it runs",
+      {
+        providers: gatewayDefault.direct,
+        modelGateway: fileCfg.sandbox.modelGateway,
+        fix: fileCfg.sandbox.modelGateway
+          ? "remove `sandboxGateway: false` from these providers, or move them to an https endpoint in a dialect the gateway forwards"
+          : "remove `sandbox.modelGateway: false` (LASTLIGHT_MODEL_GATEWAY)",
+      },
+    );
+  }
   // Every model credential this deployment holds is masked in logs and
   // transcripts from boot, not only once a run first uses it.
   registerSecretsFromEnv(process.env, [
@@ -1453,10 +1567,17 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
   // here like the provider registry above, so `defaultAllowlist()` — and with
   // it every sandbox backend — includes them.
   setOperatorAllowHosts(fileCfg.sandboxEgress.allowHosts);
+  // The open firewall's DoH resolver, installed the same way: both guard
+  // writers (the harness at boot, compose's egress-init) render it from here.
+  setEgressOpenResolverUrl(fileCfg.sandboxEgress.openResolverUrl);
   // The MCP servers' hosts join the allowlist the same way — globally, since
   // the docker firewall is generated at boot — and every `${VAR}` they
   // reference is masked from boot, like a provider key.
   setPiMcpHosts(piMcpEgressHosts(fileCfg.pi, fileCfg.sandbox.backend));
+  // The claude-code runtime calls the Anthropic API directly with its own
+  // token, so that host stays on the strict list when the runtime is set up,
+  // even with the anthropic provider behind the gateway.
+  setClaudeCodeHosts(process.env[fileCfg.claudeCode.tokenEnv] ? [CLAUDE_CODE_API_HOST] : []);
   registerSecretsFromEnv(process.env, piEnvVarNames(fileCfg.pi));
   const unsetPiVars = unsetPiEnvVars(fileCfg.pi, process.env);
   if (unsetPiVars.length > 0 && opts.requireSecrets !== false) {
@@ -1564,6 +1685,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
           // The one Slack key that is NOT a credential, so it comes from the
           // layered YAML rather than env — see `SlackConfig.repoChannels`.
           repoChannels: fileCfg.slack.repoChannels,
+          allowedRepoChannels: fileCfg.slack.allowedRepoChannels,
         };
       })()
     : undefined;
@@ -1582,8 +1704,15 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
           throw new Error("jira.enabled requires JIRA_EMAIL and JIRA_API_TOKEN");
         }
         // Checked trimmed but used as given: an all-whitespace secret is a mistake,
-        // and `sync` would set it on the webhook.
-        if (!webhookSecret?.trim()) throw new Error("jira.enabled requires JIRA_WEBHOOK_SECRET");
+        // and `sync` would set it on the webhook. A placeholder or short value is
+        // refused like the other shared secrets: it authenticates nothing.
+        // (Without secrets — the overlay's CI check — the value is a stub, so only
+        // its presence is checked.)
+        const secretProblem =
+          opts.requireSecrets === false
+            ? webhookSecret?.trim() ? null : "jira.enabled requires JIRA_WEBHOOK_SECRET"
+            : jiraWebhookSecretProblem(webhookSecret);
+        if (secretProblem) throw new Error(secretProblem);
         // A url needs a name (what sync creates it as) — fail here rather than at
         // the first sync. No url at all is fine: no managed webhook.
         const { url: webhookUrl, name: webhookName } = fileCfg.jira.webhook;
@@ -1613,7 +1742,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
           cloudId: process.env.JIRA_CLOUD_ID?.trim() || undefined,
           email,
           apiToken,
-          webhookSecret,
+          webhookSecret: webhookSecret!,
           triggerLabel: fileCfg.jira.triggerLabel,
           allowedAccountIds: fileCfg.jira.allowedAccountIds,
           projects: fileCfg.jira.projects,
@@ -1673,11 +1802,15 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
     gate: fileCfg.gate,
     sandboxTimeouts: fileCfg.sandboxTimeouts,
     sandboxEgress: fileCfg.sandboxEgress,
+    sandboxModelGateway: fileCfg.sandbox.modelGateway,
     sandboxProfiles: fileCfg.sandboxProfiles,
     pi: fileCfg.pi,
     piExtensionFiles: piOverlay.extensionFiles,
     fix: fileCfg.fix,
     dependencies: fileCfg.dependencies,
+    answerLimits: fileCfg.answerLimits,
+    triageLimits: fileCfg.triageLimits,
+    reviewLimits: fileCfg.reviewLimits,
     concurrency: fileCfg.concurrency,
     cleanup: fileCfg.cleanup,
     feedback: fileCfg.feedback,
@@ -1708,7 +1841,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   models: ModelConfig;
   providers: ProviderOverrides;
   variants: VariantConfig;
-  sandbox: { backend: SandboxBackend; maxTurns: number };
+  sandbox: { backend: SandboxBackend; maxTurns: number; modelGateway: boolean };
   kubernetes?: Partial<KubernetesConfig>;
   buildAssets: BuildAssetsLocation;
   claudeCode: ClaudeCodeConfig;
@@ -1723,11 +1856,19 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   autonomy: AutonomyConfig;
   gate: GateConfig;
   sandboxTimeouts: SandboxTimeoutsConfig;
-  sandboxEgress: { allowHosts: string[] };
+  sandboxEgress: {
+    allowHosts: string[];
+    /** DoH endpoint the docker open firewall resolves client SNIs through
+     *  (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`). */
+    openResolverUrl: string;
+  };
   sandboxProfiles: SandboxProfilesConfig;
   pi: PiConfig;
   fix: FixConfig;
   dependencies: DependenciesConfig;
+  answerLimits: AnswerLimitsConfig;
+  triageLimits: AnswerLimitsConfig;
+  reviewLimits: AnswerLimitsConfig;
   otel: OtelConfig;
   concurrency: { maxWorkflows: number; maxQueueWaitMs: number };
   cleanup: { sandbox: SandboxCleanupConfig };
@@ -1738,7 +1879,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
    * credential and stays env-only; this map is deployment routing, and a map is
    * impractical to express in an env var.
    */
-  slack: { repoChannels: Record<string, string> };
+  slack: { repoChannels: Record<string, string>; allowedRepoChannels: Record<string, string[]> };
   /** The non-secret half of the Jira config (issue #501); the `JIRA_*` secrets are env-only. */
   jira: {
     enabled: boolean;
@@ -1795,6 +1936,10 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
 
   const backend = sandboxBackend(sandboxRaw.backend, "sandbox.backend");
   const maxTurns = typeof sandboxRaw.maxTurns === "number" ? sandboxRaw.maxTurns : 200;
+  const modelGateway = sandboxRaw.modelGateway ?? true;
+  if (typeof modelGateway !== "boolean") {
+    throw new Error(`Invalid config: sandbox.modelGateway must be true or false (got ${JSON.stringify(modelGateway)}).`);
+  }
   // ── Timeouts (issue #385): required, no fallback. Strict where the policy
   // leaves above are lenient, on purpose: a timeout with a silent fallback is
   // exactly how `1800` ended up buried in three backends with no config key.
@@ -1809,6 +1954,9 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   }
   const sandboxEgress = {
     allowHosts: parseOperatorAllowHosts(isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.allowHosts : undefined),
+    openResolverUrl: parseEgressOpenResolverUrl(
+      isPlainObject(sandboxEgressRaw) ? sandboxEgressRaw.openResolverUrl : undefined,
+    ),
   };
   const sandboxProfiles = parseSandboxProfiles(sandboxRaw);
   assertSandboxProfilesSupported(sandboxProfiles, backend);
@@ -1907,6 +2055,9 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
       typeof dependenciesRaw.auditComment === "boolean"
         ? dependenciesRaw.auditComment
         : dependenciesDefaults.auditComment,
+    // An explicit `[]` stays empty: no PR author qualifies, so the dependency
+    // routes act on nothing. Absent / not a list → the shipped bot logins.
+    botLogins: nonEmptyStringList(dependenciesRaw.botLogins) ?? dependenciesDefaults.botLogins,
   };
 
   const reviewDefaults = defaultReviewPolicy();
@@ -2064,6 +2215,22 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     budget: normalizeAutonomyBudget(autonomyRaw.budget),
   };
 
+  const answerLimitsRaw = isPlainObject(raw.answerLimits) ? raw.answerLimits : {};
+  const answerLimits: AnswerLimitsConfig = {
+    perAuthorPerHour: nonNegativeNumber(answerLimitsRaw.perAuthorPerHour) ?? DEFAULT_ANSWER_LIMITS.perAuthorPerHour,
+    perRepoPerHour: nonNegativeNumber(answerLimitsRaw.perRepoPerHour) ?? DEFAULT_ANSWER_LIMITS.perRepoPerHour,
+  };
+  const triageLimitsRaw = isPlainObject(raw.triageLimits) ? raw.triageLimits : {};
+  const triageLimits: AnswerLimitsConfig = {
+    perAuthorPerHour: nonNegativeNumber(triageLimitsRaw.perAuthorPerHour) ?? DEFAULT_TRIAGE_LIMITS.perAuthorPerHour,
+    perRepoPerHour: nonNegativeNumber(triageLimitsRaw.perRepoPerHour) ?? DEFAULT_TRIAGE_LIMITS.perRepoPerHour,
+  };
+  const reviewLimitsRaw = isPlainObject(raw.reviewLimits) ? raw.reviewLimits : {};
+  const reviewLimits: AnswerLimitsConfig = {
+    perAuthorPerHour: nonNegativeNumber(reviewLimitsRaw.perAuthorPerHour) ?? DEFAULT_REVIEW_LIMITS.perAuthorPerHour,
+    perRepoPerHour: nonNegativeNumber(reviewLimitsRaw.perRepoPerHour) ?? DEFAULT_REVIEW_LIMITS.perRepoPerHour,
+  };
+
   const maxWorkflows =
     typeof concurrencyRaw.maxWorkflows === "number" && concurrencyRaw.maxWorkflows > 0
       ? concurrencyRaw.maxWorkflows
@@ -2129,6 +2296,16 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
   const slackRepoChannels: Record<string, string> = {};
   for (const [repo, channel] of Object.entries(repoChannelsRaw)) {
     if (typeof channel === "string" && channel.trim()) slackRepoChannels[repo.trim()] = channel.trim();
+  }
+  // The channels a repo's own `.lastlight` may route to: key ("owner/repo",
+  // "owner" or "*") -> channel ids. Lenient the same way; an entry that is not
+  // a list of strings is dropped, which only narrows what repos may choose.
+  const allowedRepoChannelsRaw = isPlainObject(slackRaw.allowedRepoChannels) ? slackRaw.allowedRepoChannels : {};
+  const slackAllowedRepoChannels: Record<string, string[]> = Object.create(null);
+  for (const [key, list] of Object.entries(allowedRepoChannelsRaw)) {
+    if (!Array.isArray(list) || !key.trim()) continue;
+    const channels = list.filter((c): c is string => typeof c === "string" && c.trim().length > 0).map((c) => c.trim());
+    if (channels.length) slackAllowedRepoChannels[key.trim()] = channels;
   }
 
   // The non-secret half of the Jira config (issue #501). Lenient like every
@@ -2263,7 +2440,7 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     models,
     providers,
     variants,
-    sandbox: { backend, maxTurns },
+    sandbox: { backend, maxTurns, modelGateway },
     kubernetes,
     buildAssets,
     claudeCode: parseClaudeCodeConfig(raw.claudeCode),
@@ -2283,12 +2460,15 @@ function normalizeFileConfig(raw: Record<string, unknown>, piFiles: PiConfigFile
     pi,
     fix,
     dependencies,
+    answerLimits,
+    triageLimits,
+    reviewLimits,
     otel: normalizeOtelFileConfig(otelRaw),
     concurrency: { maxWorkflows, maxQueueWaitMs },
     cleanup: { sandbox: sandboxCleanup },
     feedback,
     digest,
-    slack: { repoChannels: slackRepoChannels },
+    slack: { repoChannels: slackRepoChannels, allowedRepoChannels: slackAllowedRepoChannels },
     jira: {
       enabled: jiraRaw.enabled === true,
       triggerLabel: jiraTriggerLabel,
@@ -2492,7 +2672,33 @@ function normalizeKubernetesFileConfig(raw: Record<string, unknown>): Partial<Ku
   if (isPlainObject(raw.harnessPodLabels)) {
     out.harnessPodLabels = stringRecord(raw.harnessPodLabels, "kubernetes.harnessPodLabels");
   }
+  if (raw.resources !== undefined) out.resources = normalizeKubernetesResources(raw.resources);
   return out;
+}
+
+/** `sandbox.kubernetes.resources`: each present quantity validated at load;
+ *  absent ones fall through to env/defaults in {@link resolveKubernetesConfig}. */
+function normalizeKubernetesResources(raw: unknown): KubernetesResources {
+  const base = "sandbox.kubernetes.resources";
+  if (!isPlainObject(raw)) throw new Error(`Invalid config: ${base} must be a mapping`);
+  const section = (name: "requests" | "limits"): Record<string, string> => {
+    const v = raw[name];
+    if (v === undefined) return {};
+    if (!isPlainObject(v)) throw new Error(`Invalid config: ${base}.${name} must be a mapping`);
+    const out: Record<string, string> = {};
+    for (const [key, q] of Object.entries(v)) {
+      if (key !== "cpu" && key !== "memory" && key !== "ephemeralStorage") {
+        throw new Error(`Invalid config: ${base}.${name}.${key} is not one of cpu, memory, ephemeralStorage`);
+      }
+      const text = typeof q === "number" ? String(q) : q;
+      if (typeof text !== "string") throw new Error(`Invalid config: ${base}.${name}.${key} must be a quantity`);
+      parseK8sQuantity(text, `${base}.${name}.${key}`);
+      out[key] = text.trim();
+    }
+    return out;
+  };
+  // Partial at this stage: the resolver fills the gaps.
+  return { requests: section("requests"), limits: section("limits") } as unknown as KubernetesResources;
 }
 
 function stringRecord(raw: Record<string, unknown>, path: string): Record<string, string> {
@@ -2721,6 +2927,8 @@ function buildEnvConfigLayer(env: NodeJS.ProcessEnv): Record<string, unknown> {
     log.warn("Unknown LASTLIGHT_SANDBOX value — using the file/default backend", { value: backend });
   }
   if (env.MAX_TURNS) sandbox.maxTurns = parseInt(env.MAX_TURNS, 10);
+  const modelGateway = (env.LASTLIGHT_MODEL_GATEWAY || "").trim();
+  if (modelGateway) sandbox.modelGateway = parseBool(modelGateway);
   if (Object.keys(sandbox).length) layer.sandbox = sandbox;
 
   const buildAssetsLoc = (env.LASTLIGHT_BUILD_ASSETS || "").trim().toLowerCase();
@@ -2932,7 +3140,52 @@ const K8S_DEFAULTS: KubernetesConfig = {
   harnessNamespace: "lastlight",
   harnessPodLabels: { "app.kubernetes.io/name": "lastlight" },
   forwarderImage: "alpine/socat:latest",
+  // Memory matches the docker backend's default `--memory 8g`; ephemeral
+  // storage bounds what one run can write to the node's disk (container
+  // layer, logs, emptyDir volumes).
+  resources: {
+    requests: { cpu: "250m", memory: "512Mi", ephemeralStorage: "1Gi" },
+    limits: { memory: "8Gi", ephemeralStorage: "10Gi" },
+  },
 };
+
+const K8S_QUANTITY_RE = /^([0-9]+(?:\.[0-9]+)?)(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$/;
+const K8S_QUANTITY_SCALE: Record<string, number> = {
+  "": 1, m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18,
+  Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40, Pi: 2 ** 50, Ei: 2 ** 60,
+};
+
+/** Parse a Kubernetes quantity ("250m", "8Gi", "2") to a number, or throw naming `path`. */
+function parseK8sQuantity(raw: string, path: string): number {
+  const m = K8S_QUANTITY_RE.exec(raw.trim());
+  if (!m) throw new Error(`Invalid config: ${path} must be a Kubernetes quantity (e.g. "500m", "8Gi"), got "${raw}"`);
+  return Number(m[1]) * K8S_QUANTITY_SCALE[m[2] ?? ""]!;
+}
+
+/** Check every quantity parses and no limit sits below its request (the API
+ *  server would refuse every pod). */
+function assertKubernetesResources(r: KubernetesResources): void {
+  for (const key of ["cpu", "memory", "ephemeralStorage"] as const) {
+    const request = parseK8sQuantity(r.requests[key], `sandbox.kubernetes.resources.requests.${key}`);
+    const limitRaw = r.limits[key];
+    if (limitRaw === undefined) continue;
+    const limit = parseK8sQuantity(limitRaw, `sandbox.kubernetes.resources.limits.${key}`);
+    if (limit < request) {
+      throw new Error(
+        `Invalid config: sandbox.kubernetes.resources ${key === "ephemeralStorage" ? "ephemeral-storage" : key} ` +
+          `limit ${limitRaw} is below its request ${r.requests[key]}`,
+      );
+    }
+  }
+}
+
+/** A quantity from the environment, validated, or undefined when unset. */
+function envQuantity(name: string): string | undefined {
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  parseK8sQuantity(raw, name);
+  return raw;
+}
 
 /** Parse a `k=v,k=v` env string into a label map; empty/malformed → `undefined`
  *  so callers fall through to the runtime block, then {@link K8S_DEFAULTS}. */
@@ -2978,7 +3231,27 @@ export function resolveKubernetesConfig(): KubernetesConfig {
       parseLabels(process.env.LASTLIGHT_K8S_HARNESS_POD_LABELS) ??
       k.harnessPodLabels ??
       K8S_DEFAULTS.harnessPodLabels,
+    resources: resolveKubernetesResources(k.resources),
   };
+}
+
+/** Merge the resources field-by-field: env (limits only) → YAML → defaults. */
+function resolveKubernetesResources(file: Partial<KubernetesResources> | undefined): KubernetesResources {
+  const d = K8S_DEFAULTS.resources;
+  const cpuLimit = envQuantity("LASTLIGHT_K8S_CPU_LIMIT") ?? file?.limits?.cpu ?? d.limits.cpu;
+  const resources: KubernetesResources = {
+    requests: { ...d.requests, ...file?.requests },
+    limits: {
+      ...(cpuLimit !== undefined ? { cpu: cpuLimit } : {}),
+      memory: envQuantity("LASTLIGHT_K8S_MEMORY_LIMIT") ?? file?.limits?.memory ?? d.limits.memory,
+      ephemeralStorage:
+        envQuantity("LASTLIGHT_K8S_EPHEMERAL_STORAGE_LIMIT") ??
+        file?.limits?.ephemeralStorage ??
+        d.limits.ephemeralStorage,
+    },
+  };
+  assertKubernetesResources(resources);
+  return resources;
 }
 
 /**

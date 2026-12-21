@@ -8,6 +8,7 @@ import {
   defaultGateConfig,
   defaultReviewConfig,
   defaultSandboxTimeouts,
+  getDependencyBotLogins,
   resetRuntimeConfigForTests,
 } from "#src/config/config.js";
 import { DIAGNOSIS_CLASSES } from "#src/engine/fix-markers.js";
@@ -524,5 +525,49 @@ describe("loadConfig — timeouts and the gate block (#385)", () => {
   it("says nothing when the alias is not used", () => {
     loadConfig();
     expect(warned("gateTimeoutSeconds")).toBe(false);
+  });
+});
+
+/**
+ * `dependencies.botLogins` — the operator's list of PR authors the dependency
+ * routes act for (operator-only; the repo layer refuses it).
+ */
+describe("loadConfig — dependencies.botLogins", () => {
+  beforeEach(() => {
+    for (const k of ["GITHUB_APP_ID", "SLACK_BOT_TOKEN", "LASTLIGHT_MODEL", "LASTLIGHT_MODELS"]) {
+      vi.stubEnv(k, "");
+    }
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetRuntimeConfigForTests();
+  });
+
+  it("ships dependabot and renovate", () => {
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("dependencies:\n  minSettledChecks: 1\n"));
+
+    const config = loadConfig();
+    expect(config.dependencies.botLogins).toEqual(["dependabot[bot]", "renovate[bot]"]);
+    expect(getDependencyBotLogins()).toEqual(["dependabot[bot]", "renovate[bot]"]);
+  });
+
+  it("replaces the list with the operator's, and keeps an explicit empty list", () => {
+    vi.stubEnv(
+      "LASTLIGHT_OVERLAY_DIR",
+      overlayWith('dependencies:\n  botLogins: ["dependabot[bot]", "acme-renovate[bot]", ""]\n'),
+    );
+    expect(loadConfig().dependencies.botLogins).toEqual(["dependabot[bot]", "acme-renovate[bot]"]);
+    expect(getDependencyBotLogins()).toEqual(["dependabot[bot]", "acme-renovate[bot]"]);
+
+    resetRuntimeConfigForTests();
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("dependencies:\n  botLogins: []\n"));
+    expect(loadConfig().dependencies.botLogins).toEqual([]);
+  });
+
+  it("falls back to the shipped list when the value is not a list", () => {
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("dependencies:\n  botLogins: mallory\n"));
+
+    expect(loadConfig().dependencies.botLogins).toEqual(["dependabot[bot]", "renovate[bot]"]);
   });
 });

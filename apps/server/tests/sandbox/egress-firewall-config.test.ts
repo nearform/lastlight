@@ -5,26 +5,43 @@ import {
   COREDNS_STRICT_IP,
   NGINX_OPEN_IP,
   NGINX_STRICT_IP,
-  OTEL_COLLECTOR_IP,
   OTEL_COLLECTOR_OTLP_GRPC_PORT,
   OTEL_COLLECTOR_OTLP_HTTP_PORT,
-  OTEL_COLLECTOR_SANDBOX_ENDPOINT,
+  otelCollectorIp,
+  otelCollectorSandboxEndpoint,
+  EGRESS_OPEN_GUARD_FILE,
   renderCorefileOpen,
   renderCorefileStrict,
+  renderEgressOpenGuardJs,
   renderNginxOpenConf,
   renderNginxStrictConf,
   renderOtelCollectorConfig,
-  SANDBOX_EGRESS_SUBNET,
+  SANDBOX_OPEN_SUBNET,
+  SANDBOX_STRICT_SUBNET,
+  writeEgressFirewallConfigs,
 } from "#src/sandbox/egress-firewall-config.js";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { connect as tlsConnect } from "node:tls";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defaultAllowlist } from "#src/sandbox/egress-allowlist.js";
 import { parse as parseYaml } from "yaml";
 
+const prefixOf = (subnet: string) => subnet.split("/")[0].split(".").slice(0, 3).join(".") + ".";
+
 describe("static IP constants", () => {
-  it("all four service IPs sit inside the sandbox-egress subnet", () => {
-    const prefix = SANDBOX_EGRESS_SUBNET.split("/")[0].split(".").slice(0, 3).join(".");
-    for (const ip of [COREDNS_STRICT_IP, COREDNS_OPEN_IP, NGINX_STRICT_IP, NGINX_OPEN_IP]) {
-      expect(ip.startsWith(prefix + ".")).toBe(true);
+  it("each firewall pair sits inside its own network's subnet", () => {
+    for (const ip of [COREDNS_STRICT_IP, NGINX_STRICT_IP, otelCollectorIp("strict")]) {
+      expect(ip.startsWith(prefixOf(SANDBOX_STRICT_SUBNET))).toBe(true);
     }
+    for (const ip of [COREDNS_OPEN_IP, NGINX_OPEN_IP, otelCollectorIp("open")]) {
+      expect(ip.startsWith(prefixOf(SANDBOX_OPEN_SUBNET))).toBe(true);
+    }
+  });
+
+  it("strict and open sit on different subnets", () => {
+    expect(prefixOf(SANDBOX_STRICT_SUBNET)).not.toBe(prefixOf(SANDBOX_OPEN_SUBNET));
   });
 
   it("strict and open IPs are distinct in both pairs", () => {
@@ -69,14 +86,173 @@ describe("nginx strict config", () => {
 describe("nginx open config", () => {
   const conf = renderNginxOpenConf();
 
-  it("tunnels whatever SNI was sent — no allowlist map", () => {
-    expect(conf).toMatch(/proxy_pass\s+\$ssl_preread_server_name:443;/);
-    expect(conf).not.toMatch(/map\s+\$ssl_preread_server_name/);
+  it("never proxies to the client's SNI name: the upstream is the guard's checked address", () => {
+    expect(conf).not.toMatch(/proxy_pass\s+\$ssl_preread_server_name/);
+    expect(conf).toMatch(/proxy_pass\s+\$egress_open_target;/);
+    // Until the guard sets it, the upstream is the black hole.
+    expect(conf).toMatch(/js_var\s+\$egress_open_target\s+127\.0\.0\.1:1;/);
   });
 
-  it("still listens on 443 with ssl_preread enabled", () => {
+  it("runs the njs guard in the preread phase", () => {
+    expect(conf).toContain("load_module /usr/lib/nginx/modules/ngx_stream_js_module.so;");
+    expect(conf).toContain(`js_import guard from /app/data/proxy/${EGRESS_OPEN_GUARD_FILE};`);
+    expect(conf).toMatch(/js_preread\s+guard\.preread;/);
     expect(conf).toMatch(/listen\s+443;/);
-    expect(conf).toMatch(/ssl_preread\s+on;/);
+  });
+
+  it("is written beside its guard", () => {
+    const dir = mkdtempSync(join(tmpdir(), "egress-cfg-"));
+    try {
+      const out = writeEgressFirewallConfigs(dir);
+      expect(readFileSync(join(out, "nginx-open.conf"), "utf8")).toBe(conf);
+      expect(existsSync(join(out, EGRESS_OPEN_GUARD_FILE))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * The open firewall's guard, run for real: the rendered njs module is
+ * evaluated here with a stand-in `ngx.fetch` (DNS-over-HTTPS) and a stand-in
+ * stream session, and fed real TLS ClientHello bytes.
+ */
+describe("nginx open guard", () => {
+  type Guard = {
+    preread(s: unknown): void;
+    isPublicV4(ip: string): boolean;
+    sniFrom(buf: Buffer): string | null | undefined;
+  };
+  function loadGuard(answers: Record<string, string[]>): { guard: Guard; queried: string[] } {
+    const queried: string[] = [];
+    const ngx = {
+      fetch: async (url: string) => {
+        const name = new URL(url).searchParams.get("name") ?? "";
+        queried.push(name);
+        const ips = answers[name] ?? [];
+        return {
+          ok: true,
+          json: async () => ({ Status: 0, Answer: ips.map((data) => ({ type: 1, data })) }),
+        };
+      },
+    };
+    const body = renderEgressOpenGuardJs().replace(/^export default /m, "return ");
+    const guard = new Function("ngx", body)(ngx) as Guard;
+    return { guard, queried };
+  }
+
+  /** A minimal TLS 1.2 ClientHello carrying `sni` (any string). */
+  function clientHello(sni: string): Buffer {
+    const name = Buffer.from(sni, "latin1");
+    const sniExt = Buffer.concat([
+      Buffer.from([0x00, 0x00]),
+      u16(name.length + 5),
+      u16(name.length + 3),
+      Buffer.from([0x00]),
+      u16(name.length),
+      name,
+    ]);
+    const body = Buffer.concat([
+      Buffer.from([0x03, 0x03]),
+      Buffer.alloc(32, 7),
+      Buffer.from([0x00]),
+      u16(2), Buffer.from([0x13, 0x01]),
+      Buffer.from([0x01, 0x00]),
+      u16(sniExt.length), sniExt,
+    ]);
+    const hs = Buffer.concat([Buffer.from([0x01, 0, (body.length >> 8) & 0xff, body.length & 0xff]), body]);
+    return Buffer.concat([Buffer.from([0x16, 0x03, 0x01]), u16(hs.length), hs]);
+  }
+  function u16(n: number): Buffer {
+    return Buffer.from([(n >> 8) & 0xff, n & 0xff]);
+  }
+
+  /** Drive one connection through the guard; resolves with the upstream it chose. */
+  async function route(guard: Guard, hello: Buffer, chunks = 1): Promise<string> {
+    const variables: Record<string, string> = { egress_open_target: "127.0.0.1:1" };
+    let onData: ((data: Buffer, flags: { last: boolean }) => void) | undefined;
+    const done = new Promise<void>((resolve) => {
+      const s = {
+        variables,
+        on: (_ev: string, cb: typeof onData) => (onData = cb),
+        off: () => (onData = undefined),
+        done: () => resolve(),
+        warn: () => {},
+        error: () => {},
+        log: () => {},
+      };
+      guard.preread(s);
+    });
+    const step = Math.ceil(hello.length / chunks);
+    for (let i = 0; i < hello.length && onData; i += step) {
+      onData(hello.subarray(i, i + step), { last: i + step >= hello.length });
+    }
+    await done;
+    return variables.egress_open_target;
+  }
+
+  it("pins a public name to the public address it resolved", async () => {
+    const { guard } = loadGuard({ "example.com": ["93.184.215.14"] });
+    expect(await route(guard, clientHello("example.com"))).toBe("93.184.215.14:443");
+  });
+
+  it("parses a ClientHello split across several reads", async () => {
+    const { guard } = loadGuard({ "example.com": ["93.184.215.14"] });
+    expect(await route(guard, clientHello("example.com"), 4)).toBe("93.184.215.14:443");
+  });
+
+  it.each([
+    ["10.0.0.1.nip.io", ["10.0.0.1"]],
+    ["internal.example", ["172.20.1.5"]],
+    ["loop.example", ["127.0.0.1"]],
+    ["meta.example", ["169.254.169.254"]],
+    ["cgnat.example", ["100.64.3.4"]],
+    ["bench.example", ["198.18.0.9"]],
+    ["mixed.example", ["93.184.215.14", "192.168.1.1"]],
+    ["nothing.example", []],
+  ])("refuses %s when it resolves to %j", async (name, ips) => {
+    const { guard } = loadGuard({ [name]: ips });
+    expect(await route(guard, clientHello(name))).toBe("127.0.0.1:1");
+  });
+
+  it.each(["169.254.169.254", "10.1.2.3", "100.100.100.200", "0.0.0.0", "240.1.1.1"])(
+    "refuses the IP-literal SNI %s without resolving anything",
+    async (ip) => {
+      const { guard, queried } = loadGuard({});
+      expect(await route(guard, clientHello(ip))).toBe("127.0.0.1:1");
+      expect(queried).toEqual([]);
+    },
+  );
+
+  it("accepts a public IP-literal SNI as-is", async () => {
+    const { guard, queried } = loadGuard({});
+    expect(await route(guard, clientHello("1.1.1.1"))).toBe("1.1.1.1:443");
+    expect(queried).toEqual([]);
+  });
+
+  it("refuses an SNI that is not a plain hostname, and a hello with no SNI", async () => {
+    const { guard, queried } = loadGuard({});
+    expect(await route(guard, clientHello("evil.com:22"))).toBe("127.0.0.1:1");
+    expect(await route(guard, Buffer.from("GET / HTTP/1.1\r\n\r\n"))).toBe("127.0.0.1:1");
+    expect(queried).toEqual([]);
+  });
+
+  it("reads the server name from a real Node TLS ClientHello", async () => {
+    const { guard } = loadGuard({});
+    const hello = await new Promise<Buffer>((resolve, reject) => {
+      const server = createServer((sock) => {
+        sock.once("data", (d: Buffer) => {
+          resolve(d);
+          sock.destroy();
+          server.close();
+        });
+      }).listen(0, "127.0.0.1", () => {
+        const { port } = server.address() as AddressInfo;
+        tlsConnect({ host: "127.0.0.1", port, servername: "api.example.org" }).on("error", () => {});
+      });
+      server.on("error", reject);
+    });
+    expect(guard.sniFrom(hello)).toBe("api.example.org");
   });
 });
 
@@ -129,8 +305,10 @@ describe("otel collector config", () => {
   // Most tests run with forwarding active; the gating tests below cover inactive.
   const renderActive = (env: NodeJS.ProcessEnv) => parseYaml(renderOtelCollectorConfig({ active: true, env })) as any;
 
-  it("sandbox endpoint points at the collector's static IP + OTLP/HTTP port", () => {
-    expect(OTEL_COLLECTOR_SANDBOX_ENDPOINT).toBe(`http://${OTEL_COLLECTOR_IP}:${OTEL_COLLECTOR_OTLP_HTTP_PORT}`);
+  it("sandbox endpoint points at the collector's static IP on the sandbox's own network", () => {
+    expect(otelCollectorSandboxEndpoint("strict")).toBe(`http://${otelCollectorIp("strict")}:${OTEL_COLLECTOR_OTLP_HTTP_PORT}`);
+    expect(otelCollectorSandboxEndpoint("open")).toBe(`http://${otelCollectorIp("open")}:${OTEL_COLLECTOR_OTLP_HTTP_PORT}`);
+    expect(otelCollectorIp("strict")).not.toBe(otelCollectorIp("open"));
   });
 
   it("receives OTLP on both http and grpc, on all interfaces", () => {
@@ -275,6 +453,51 @@ describe("otel collector config", () => {
       // Receiver still listens so sandboxes don't get connection errors.
       expect(cfg.receivers.otlp.protocols.http.endpoint).toBe(`0.0.0.0:${OTEL_COLLECTOR_OTLP_HTTP_PORT}`);
     });
+  });
+});
+
+describe("shared sidecars bound what one sandbox can take", () => {
+  /** The `server { … }` block of a stream config (one per firewall). */
+  const serverBlock = (conf: string) => conf.slice(conf.indexOf("  server {"));
+
+  it.each([
+    ["strict", renderNginxStrictConf],
+    ["open", renderNginxOpenConf],
+  ])("the %s firewall caps connections per sandbox address and sizes the worker above it", (_mode, render) => {
+    const conf = render();
+    expect(conf).toContain("worker_processes auto;");
+    const connections = Number(conf.match(/worker_connections (\d+);/)![1]);
+    expect(connections).toBeGreaterThanOrEqual(4096);
+    expect(Number(conf.match(/worker_rlimit_nofile (\d+);/)![1])).toBeGreaterThanOrEqual(2 * connections);
+    const zone = conf.match(/limit_conn_zone \$binary_remote_addr zone=(\w+):\d+[km];/);
+    expect(zone).not.toBeNull();
+    const server = serverBlock(conf);
+    const perClient = Number(server.match(new RegExp(`limit_conn ${zone![1]} (\\d+);`))![1]);
+    expect(perClient).toBeGreaterThan(0);
+    // Room for many sandboxes at their cap on one worker.
+    expect(connections / perClient).toBeGreaterThanOrEqual(16);
+    const preread = Number(server.match(/preread_timeout (\d+)s;/)![1]);
+    expect(preread).toBeLessThanOrEqual(10);
+  });
+
+  it("the collector refuses data under memory pressure and bounds each request", () => {
+    for (const active of [true, false]) {
+      const cfg = parseYaml(
+        renderOtelCollectorConfig({ active, env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.com" } }),
+      ) as any;
+      const limiter = cfg.processors.memory_limiter;
+      expect(limiter.check_interval).toBeTruthy();
+      expect(limiter.limit_mib).toBeGreaterThan(0);
+      expect(limiter.spike_limit_mib).toBeGreaterThan(0);
+      for (const pipeline of Object.values(cfg.service.pipelines) as Array<{ processors: string[] }>) {
+        expect(pipeline.processors[0]).toBe("memory_limiter");
+      }
+      const http = cfg.receivers.otlp.protocols.http;
+      const grpc = cfg.receivers.otlp.protocols.grpc;
+      expect(http.max_request_body_size).toBeGreaterThan(0);
+      expect(grpc.max_recv_msg_size_mib).toBeGreaterThan(0);
+      expect(grpc.max_concurrent_streams).toBeGreaterThan(0);
+    }
   });
 });
 

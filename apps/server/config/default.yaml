@@ -136,7 +136,11 @@ otel:
   collectorHosts: []
 
 sandbox:
-  backend: gondolin
+  # docker is the production backend: boot refuses when the Docker daemon or the
+  # lastlight-sandbox image is missing. gondolin (QEMU micro-VM) and none run
+  # agent tooling on the harness host and are for local development and evals
+  # only: set LASTLIGHT_SANDBOX=gondolin (or none) to use one.
+  backend: docker
   maxTurns: 200
   # Wall-clock budgets (issue #385). This file is the ONLY place a timeout
   # default lives — code carries no numeric fallback, and a missing or invalid
@@ -144,6 +148,12 @@ sandbox:
   agentTimeoutSeconds: 1800     # one agent phase run, when the phase sets no timeout_seconds
   commandTimeoutSeconds: 300    # a type: bash / type: script phase with no timeout_seconds
   untilBashTimeoutSeconds: 30   # a generic_loop until_bash check with no timeout_seconds
+  # Docker: every provider whose key is set reaches the sandbox only through
+  # the model-gateway sidecar, which holds the key; a sandbox holds a per-phase
+  # token scoped to the providers that phase uses. `false` hands each turn's
+  # agent process its provider key instead (readable by the model's shell);
+  # boot warns. A provider's own `sandboxGateway` wins. Env: LASTLIGHT_MODEL_GATEWAY.
+  modelGateway: true
   # Extra hosts the strict sandbox egress allowlist admits, on top of the
   # built-in list (GitHub, the configured model providers, public package
   # registries) — e.g. a registry mirror or an internal artifact host. Each
@@ -153,6 +163,13 @@ sandbox:
   # listed is somewhere the agent can send data, so add them deliberately.
   egress:
     allowHosts: []
+    # The DNS-over-HTTPS resolver (JSON API) the docker OPEN-mode firewall
+    # resolves every hostname through before it connects. Default Cloudflare.
+    # Privacy: in open mode every hostname an agent connects to is also sent
+    # to this resolver; point it at one you control if that matters. https
+    # only, no credentials/query, never a private address. Env override:
+    # LASTLIGHT_EGRESS_DOH_URL.
+    # openResolverUrl: https://cloudflare-dns.com/dns-query
   # Sandbox PROFILES (issue #179): named images with the toolchains your repos
   # need, so a Rust/JVM/.NET repo doesn't install them on every phase. Docker
   # (and kubernetes, image: profiles only) — other backends warn and run stock.
@@ -344,6 +361,33 @@ durable:
 # workflow_runs and admitted when a slot frees. Resumes/orphan restarts bypass
 # the cap (finish in-flight work first). Queued runs older than
 # maxQueueWaitMs are cancelled with a "waited too long" notice.
+# Rate limits on `answer` runs started by a newly-opened issue. Anyone who can
+# open an issue on a managed repo can start one (a classifier call, a paid model
+# turn, web searches), so they are capped per issue author per repo and per repo,
+# over the last hour. An engaged limit is logged, never commented. 0 = no limit.
+answerLimits:
+  perAuthorPerHour: 3
+  perRepoPerHour: 20
+
+# The same caps on `issue-triage` runs anyone can start: an issue opened or
+# reopened, and a reporter's re-triage comment (a maintainer's is not capped).
+# Each admitted run is counted the moment the guard lets it through, so a burst
+# of issues cannot all pass one count. 0 = no limit.
+triageLimits:
+  perAuthorPerHour: 5
+  perRepoPerHour: 30
+
+# The same caps on `pr-review` runs of FORK pull requests: anyone who can fork a
+# public repo can open PRs and push to them, and each new head is a review. Counted
+# per PR author per repo and per repo, after the dispatch gate (a head already
+# reviewed costs nothing), on every route (events, check settles, the sweep).
+# Same-repo PRs and explicit requests (`@bot review`, `/api/run`) are not counted.
+# An engaged limit is logged, never commented; the sweep offers the PR again
+# later. 0 = no limit.
+reviewLimits:
+  perAuthorPerHour: 10
+  perRepoPerHour: 60
+
 concurrency:
   maxWorkflows: 4          # env override: MAX_CONCURRENT_WORKFLOWS
   maxQueueWaitMs: 3600000  # 1 hr; env override: MAX_QUEUE_WAIT_MS
@@ -499,10 +543,10 @@ repoConfig:
   # `autonomy.gates` is the ONE repo-settable autonomy key — see `autonomy:`.
   # `notifications` is the other exception — it is ROUTING (which Slack
   # channel this repo's digest goes to), and a channel has no more/less
-  # conservative direction, so the repo's value simply wins. What bounds it is
-  # the default-branch trust rule above plus Slack itself: the bot can only post
-  # where it has been invited. Drop `notifications` from this list to take
-  # channel choice back.
+  # conservative direction. What bounds it is the default-branch trust rule
+  # above plus the operator allowlist `slack.allowedRepoChannels` (a repo may
+  # only name a channel listed there for it, or its own `slack.repoChannels`
+  # entry). Drop `notifications` from this list to take channel choice back.
   # `services` is a third shape again: a CAPABILITY GRANT. A repo declaring a test
   # postgres is not asking to be looser than an operator value, it is making a request
   # measured against `allowedImages` below. Drop it from this list to refuse the whole
@@ -579,23 +623,30 @@ review:
   #
   # Never suppresses a FIRST review, an explicit `@bot review`/request label, or
   # a push that also touched a hand-written file. Set to `[]` to turn the gate
-  # off. Patterns: `*` stops at a `/`, `**` crosses one, and a pattern with no
-  # `/` matches a basename anywhere in the tree.
+  # off. Patterns match the FULL repo-relative path: `*` stops at a `/`, and a
+  # whole `**` segment matches any number of directories, so a pattern meant
+  # to match at any depth starts with `**/`. Some paths are never generated,
+  # whatever is listed: anything under `.github/`, shell/batch/PowerShell
+  # scripts, Dockerfiles, Makefiles, other CI or install config, and any
+  # source, markup or compiled file by extension (`.ts`, `.js`, `.py`, `.go`,
+  # `.html`, `.wasm`, …) whatever its name says, since only the name marks a
+  # path as generated (`isNeverGeneratedPath`,
+  # src/engine/generated-paths.ts). The defaults are lockfiles and minified
+  # CSS only. An APPROVE carries
+  # over a lockfile change only when a deterministic check of the lockfile
+  # passes (src/engine/lockfile-delta.ts); other verdicts always carry over.
   #
   # Repo-settable, SUPERSET-only — a repo may add its own generator output, but
   # dropping one of these entries buys it more review runs and is restored.
   generatedPaths:
-    - "*.lock"
-    - package-lock.json
-    - npm-shrinkwrap.json
-    - pnpm-lock.yaml
-    - yarn.lock
-    - bun.lockb
-    - go.sum
-    - "*.min.js"
-    - "*.min.css"
-    - "*.generated.*"
-    - "**/__generated__/**"
+    - "**/*.lock"
+    - "**/package-lock.json"
+    - "**/npm-shrinkwrap.json"
+    - "**/pnpm-lock.yaml"
+    - "**/yarn.lock"
+    - "**/bun.lockb"
+    - "**/go.sum"
+    - "**/*.min.css"
   # Skip a re-review whose EFFECTIVE DIFF is unchanged (issue #378).
   #
   # `generatedPaths` above asks "is the delta since our last review all derived
@@ -746,9 +797,8 @@ review:
     # How many `site-review` investigators run AT ONCE.
     #
     # A CEILING the run clamps again per backend, never the effective value. On
-    # the shipped default backend (gondolin) each agent session is a QEMU
-    # micro-VM inside the harness process, so it pins to 1 and this key changes
-    # nothing at all until that is measured; `none` takes it up to 16 (a
+    # gondolin each agent session is a QEMU micro-VM inside the harness
+    # process, so it pins to 1 there until that is measured; `none` takes it up to 16 (a
     # paired top-8 fan-out) and `docker` up to 6. Lower it to bound provider rate-limit pressure or memory, NOT to
     # bound spend: the investigators cost the same in tokens either way.
     # `surveyConcurrency` is still read as its old name.
@@ -934,7 +984,7 @@ review:
   # called symbol. Built-in rules always apply after these (prose, tests and
   # generated files `low`; migrations, schema, auth, CI `high`; everything else
   # `medium`), so list only exceptions. A glob with no `/` matches a basename
-  # anywhere, like `generatedPaths`.
+  # anywhere (unlike `generatedPaths`, which matches full paths only).
   #
   # The tier weighs which sites get an investigator, how strict a re-review is
   # on code the last review already had (a `low` unit never re-opens there),
@@ -1080,11 +1130,20 @@ fix:
 #   auditComment          free — cosmetic
 # `minSettledChecks` is OPERATOR-ONLY: clamping it `max(repo, operator)` would
 # weld the escape hatch shut for a repo with no CI at all.
+#
+# `botLogins` is OPERATOR-ONLY too. It is the list of PR authors (the
+# GitHub-assigned `user.login`, matched case-insensitively) whose PRs count as
+# dependency updates. The green/red dependency sweeps only pick up PRs by these
+# authors, and the merge route refuses any other author — and any fork PR —
+# before an agent runs, whatever the PR's title or branch name says. Setting it
+# REPLACES the list, so keep the two defaults when adding e.g. a self-hosted
+# Renovate account. `[]` turns dependency auto-merge off everywhere.
 dependencies:
   autoMergeMaxImpact: medium   # none | low | medium | high — ceiling for auto-merging a MAJOR
   requireSettledChecks: true   # enforce settled-"passing" on ALL routes (webhook, cron, comment)
   minSettledChecks: 1          # an auto-merge decision needs >= N settled checks; 0 = legacy behaviour
   auditComment: true           # post the evidence comment when auto-merging a major
+  botLogins: ["dependabot[bot]", "renovate[bot]"]  # PR authors treated as dependency bots
 
 # Which crons participate (issue #180). The SAME block is valid here, in your
 # overlay's config.yaml, and in a managed repo's .lastlight/lastlight.yml — the
@@ -1150,6 +1209,16 @@ slack:
   #
   # Channel ids are not secrets, so they show up unredacted on /admin/api/config.
   repoChannels: {}
+  # The channels a repo's own `.lastlight/lastlight.yml`
+  # `notifications.slack.channel` may name, keyed by "owner/repo", "owner" or
+  # "*" (every repo). A repo may always name its own repoChannels entry above;
+  # any other channel it names is ignored with a warning and the repo is routed
+  # as if it had said nothing. Empty means repos cannot pick their own channel.
+  #
+  #   allowedRepoChannels:
+  #     nearform: [C01ENGINEERING, C02RELEASES]
+  #     nearform/lastlight: [C03LASTLIGHT]
+  allowedRepoChannels: {}
 
 # Jira Cloud connector (issue #501). INERT by default: with `enabled: false`
 # no `/webhooks/jira` route is mounted and no Jira API call is made. Turn it on

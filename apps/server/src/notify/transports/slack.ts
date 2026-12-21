@@ -5,7 +5,8 @@
  * prompts, terminal summary) — `chat.update` itself is silent.
  */
 import type { SlackConnector } from "../../connectors/slack/connector.js";
-import { renderApprovalBlocks, renderProgressBlocks } from "../blocks.js";
+import { renderApprovalBlocks, renderProgressBlocks, slackSafe, slackSafeModel } from "../blocks.js";
+import { renderProgress } from "../render.js";
 import type { ApprovalNoteMeta, NotifierTransport, ProgressModel } from "../types.js";
 
 export interface SlackTransportDeps {
@@ -38,13 +39,16 @@ export class SlackTransport implements NotifierTransport {
 
   async publish(markdown: string, model?: ProgressModel): Promise<void> {
     const { slack, channel, thread } = this.deps;
-    // Render Block Kit from the model when available; `markdown` stays the
-    // notification/accessibility fallback carried alongside the blocks.
+    // Render Block Kit from the model when available; the fallback text
+    // carried alongside the blocks (notifications, accessibility) is the same
+    // model rendered from its Slack-safe copy, so the issue title cannot become
+    // a link and no field can mention anyone in either one.
     const blocks = model ? renderProgressBlocks(model) : undefined;
+    const text = model ? renderProgress(slackSafeModel(model)) : slackSafe(markdown);
     if (this.ts !== undefined) {
-      await slack.updateMessage(channel, this.ts, markdown, blocks);
+      await slack.updateMessage(channel, this.ts, text, blocks);
     } else {
-      const ts = await slack.sendMessage(channel, thread, markdown, blocks);
+      const ts = await slack.sendMessage(channel, thread, text, blocks);
       if (typeof ts === "string") {
         this.ts = ts;
         this.deps.save?.(ts);
@@ -63,7 +67,7 @@ export class SlackTransport implements NotifierTransport {
   async noteApproval(markdown: string, meta: ApprovalNoteMeta): Promise<void> {
     const { slack, channel, thread } = this.deps;
     const blocks = renderApprovalBlocks(markdown, meta.workflowRunId);
-    const ts = await slack.sendMessage(channel, thread, markdown, blocks);
+    const ts = await slack.sendMessage(channel, thread, slackSafe(markdown), blocks);
     if (typeof ts === "string") this.deps.onPost?.(ts);
   }
 }

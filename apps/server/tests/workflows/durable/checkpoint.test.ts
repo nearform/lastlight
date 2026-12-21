@@ -5,7 +5,8 @@
  * read back exactly the same.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -57,6 +58,9 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+/** The workspaces' harness-only state dir: beside the checkouts, never in one. */
+const stateOf = () => join(root, "harness-state");
+
 /** `--depth 1` from a file:// URL, as the sandbox pre-clone does from GitHub. */
 const freshClone = (name: string) => {
   const dir = join(root, name);
@@ -103,23 +107,45 @@ describe("workspace checkpoints", () => {
     rmSync(work, { recursive: true, force: true }); // the workspace is reaped while the run is parked
 
     const rebuilt = freshClone("rebuilt");
-    await restoreCheckpoint(rebuilt, "wr-1", await loadCheckpoint(store, "wr-1", "park-1"));
+    await restoreCheckpoint(rebuilt, stateOf(), "wr-1", await loadCheckpoint(store, "wr-1", "park-1"));
     const after = observe(rebuilt);
     // Staged-ness is not kept (the index is reset to the tip); the content is.
     expect({ ...after, status: undefined }).toEqual({ ...before, status: undefined });
     expect(after.status.split("\n").sort()).toEqual([" D gone.txt", " M a.txt", " M b.txt", "?? src/new.ts"]);
     expect(existsSync(join(rebuilt, "ignored.log"))).toBe(false);
-    expect(readManifest(rebuilt)).toEqual({ runId: "wr-1", baseCommit: base, checkpoint: "park-1" });
+    expect(readManifest(rebuilt, stateOf())).toEqual({ runId: "wr-1", baseCommit: base, checkpoint: "park-1" });
+  });
+
+  it("restoring never checks out through an index the agent left in the target checkout", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    write(join(work, "a.txt"), "a2\n");
+    const cp = await takeCheckpoint(work, { id: "park-1", baseCommit: base });
+
+    // A preserved checkout the agent had: it staged a dependency file the
+    // snapshot never tracked. `node_modules` survives the restore's clean, so
+    // the file is still there only if the forced checkout never read that index.
+    const target = freshClone("target");
+    write(join(target, "node_modules/kept.txt"), "dependency\n");
+    git(target, "add", "-f", "node_modules/kept.txt");
+    write(join(target, ".git/MERGE_HEAD"), `${base}\n`);
+
+    await restoreCheckpoint(target, stateOf(), "wr-1", cp, { allowFileOrigin: true });
+
+    expect(readFileSync(join(target, "node_modules/kept.txt"), "utf-8")).toBe("dependency\n");
+    expect(existsSync(join(target, ".git/MERGE_HEAD"))).toBe(false);
+    expect(readFileSync(join(target, "a.txt"), "utf-8")).toBe("a2\n");
   });
 
   it("the manifest decides whether the workspace is current", () => {
     const work = freshClone("work");
-    expect(workspaceIsCurrent(work, "wr-1", null)).toBe(false);
-    writeManifest(work, { runId: "wr-1", baseCommit: "abc", checkpoint: "c1" });
-    expect(workspaceIsCurrent(work, "wr-1", "c1")).toBe(true);
-    expect(workspaceIsCurrent(work, "wr-1", "c2")).toBe(false);
-    expect(workspaceIsCurrent(work, "wr-2", "c1")).toBe(false);
-    expect(git(work, "status", "--porcelain")).toBe(""); // under .git/: never committable
+    expect(workspaceIsCurrent(work, stateOf(), "wr-1", null)).toBe(false);
+    writeManifest(work, stateOf(), { runId: "wr-1", baseCommit: "abc", checkpoint: "c1" });
+    expect(workspaceIsCurrent(work, stateOf(), "wr-1", "c1")).toBe(true);
+    expect(workspaceIsCurrent(work, stateOf(), "wr-1", "c2")).toBe(false);
+    expect(workspaceIsCurrent(work, stateOf(), "wr-2", "c1")).toBe(false);
+    expect(git(work, "status", "--porcelain")).toBe(""); // harness state: nothing in the checkout
+    expect(existsSync(join(work, ".git", "lastlight-manifest.json"))).toBe(false);
   });
 
   it("refuses a bundle that was altered in the store", async () => {
@@ -145,9 +171,161 @@ describe("workspace checkpoints", () => {
 
     const rebuilt = freshClone("rebuilt");
     expect(() => git(rebuilt, "cat-file", "-e", `${base}^{commit}`)).toThrow();
-    await restoreCheckpoint(rebuilt, "wr-1", cp);
+    // This origin is a local `file:///` mirror, which host git keeps only when asked.
+    await restoreCheckpoint(rebuilt, stateOf(), "wr-1", cp, { allowFileOrigin: true });
     expect(git(rebuilt, "rev-parse", "HEAD")).toBe(base);
     expect(readFileSync(join(rebuilt, "a.txt"), "utf-8")).toBe("parked edit\n");
   });
+
+  it("never runs a filter driver, hook or fsmonitor the agent planted in the checkout", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    const markers = join(root, "markers");
+    mkdirSync(markers, { recursive: true });
+    const script = (name: string) => {
+      const p = join(root, `${name}.sh`);
+      writeFileSync(p, `#!/bin/sh\ntouch "${join(markers, name)}"\ncat\n`, { mode: 0o755 });
+      return p;
+    };
+    git(work, "config", "filter.evil.clean", script("clean"));
+    git(work, "config", "filter.evil.smudge", script("smudge"));
+    git(work, "config", "core.fsmonitor", script("fsmonitor"));
+    write(join(work, ".git", "info", "attributes"), "* filter=evil\n");
+    write(join(work, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${join(markers, "hook")}"\n`);
+    execFileSync("chmod", ["+x", join(work, ".git", "hooks", "post-checkout")]);
+    write(join(work, "a.txt"), "edit\n");
+
+    const cp = await takeCheckpoint(work, { id: "c1", baseCommit: base });
+    await restoreCheckpoint(work, stateOf(), "wr-1", cp);
+
+    expect(readdirSync(markers)).toEqual([]);
+    // The planted keys are gone from the config.
+    expect(readFileSync(join(work, ".git", "config"), "utf-8")).not.toMatch(/filter|fsmonitor/);
+    expect(readFileSync(join(work, "a.txt"), "utf-8")).toBe("edit\n");
+  });
+
+  it("never follows a symlinked .lastlight root, a symlinked subdirectory or a symlinked doc out of the checkout", async () => {
+    const host = join(root, "host");
+    write(join(host, "secret.md"), "HOST-SECRET\n");
+    const linkedRoot = freshClone("linked-root");
+    symlinkSync(host, join(linkedRoot, ".lastlight"));
+    const cp1 = await takeCheckpoint(linkedRoot, { id: "c1", baseCommit: git(linkedRoot, "rev-parse", "HEAD") });
+    expect(cp1.artifacts).toEqual({});
+
+    const linkedInside = freshClone("linked-inside");
+    write(join(linkedInside, ".lastlight/issue-7/plan.md"), "# plan\n");
+    symlinkSync(host, join(linkedInside, ".lastlight/issue-7/sub"));
+    symlinkSync(join(host, "secret.md"), join(linkedInside, ".lastlight/issue-7/leak.md"));
+    const cp2 = await takeCheckpoint(linkedInside, { id: "c2", baseCommit: git(linkedInside, "rev-parse", "HEAD") });
+    expect(Object.keys(cp2.artifacts)).toEqual(["issue-7/plan.md"]);
+  });
+
+  it("refuses a checkout whose .git is a pointer file", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    const moved = join(root, "moved-gitdir");
+    renameSync(join(work, ".git"), moved);
+    writeFileSync(join(work, ".git"), `gitdir: ${moved}\n`);
+    await expect(takeCheckpoint(work, { id: "c1", baseCommit: base })).rejects.toBeInstanceOf(CheckpointError);
+  });
 });
 
+describe("checkpoints of an agent-written checkout", () => {
+  it("never appends the checkpoint reflog through a link the agent left in .git/logs", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    const victim = join(root, "harness-file");
+    writeFileSync(victim, "harness data\n");
+    mkdirSync(join(work, ".git", "logs", "refs", "lastlight"), { recursive: true });
+    symlinkSync(victim, join(work, ".git", "logs", "refs", "lastlight", "checkpoint"));
+    write(join(work, "a.txt"), "changed\n");
+
+    await takeCheckpoint(work, { id: "c1", baseCommit: base });
+
+    expect(readFileSync(victim, "utf-8")).toBe("harness data\n");
+  });
+
+  it("refuses a bundle over the size cap before reading it into memory", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    writeFileSync(join(work, "big.bin"), randomBytes(64 * 1024)); // incompressible
+    await expect(takeCheckpoint(work, { id: "c1", baseCommit: base, maxBundleBytes: 1024 })).rejects.toThrow(
+      /bundle is \d+ bytes, over the 1024-byte cap/,
+    );
+  });
+});
+
+describe("the manifest lives outside the checkout", () => {
+  const LEGACY = join(".git", "lastlight-manifest.json");
+  const gone = (p: string) => {
+    expect(() => lstatSync(p)).toThrow(/ENOENT/);
+  };
+
+  it("never follows a link planted at the old manifest path, and writes only to the harness state dir", () => {
+    const work = freshClone("work");
+    const victim = join(root, "victim.db");
+    writeFileSync(victim, "precious\n");
+    symlinkSync(victim, join(work, LEGACY));
+
+    expect(readManifest(work, stateOf())).toBeNull();
+    gone(join(work, LEGACY)); // the link itself is removed, never its target
+    writeManifest(work, stateOf(), { runId: "wr-1", baseCommit: "abc", checkpoint: null });
+    expect(readFileSync(victim, "utf-8")).toBe("precious\n");
+    expect(readManifest(work, stateOf())).toEqual({ runId: "wr-1", baseCommit: "abc", checkpoint: null });
+    expect(readdirSync(join(stateOf(), "manifests"))).toHaveLength(1);
+    gone(join(work, LEGACY));
+  });
+
+  it("never opens a FIFO planted at the old manifest path", () => {
+    const work = freshClone("work");
+    execFileSync("mkfifo", [join(work, LEGACY)]);
+    expect(lstatSync(join(work, LEGACY)).isFIFO()).toBe(true);
+    // agent-fs decides on lstat before any open: refused, then unlinked.
+    expect(readManifest(work, stateOf())).toBeNull();
+    gone(join(work, LEGACY));
+  });
+
+  it("moves a pre-upgrade manifest out of .git once", () => {
+    const work = freshClone("work");
+    writeFileSync(join(work, LEGACY), JSON.stringify({ runId: "wr-1", baseCommit: "abc", checkpoint: "c1" }));
+    expect(workspaceIsCurrent(work, stateOf(), "wr-1", "c1")).toBe(true);
+    gone(join(work, LEGACY));
+    expect(workspaceIsCurrent(work, stateOf(), "wr-1", "c1")).toBe(true);
+  });
+
+  it("a checkout re-cloned at the same path does not inherit the old one's manifest", () => {
+    const work = freshClone("work");
+    writeManifest(work, stateOf(), { runId: "wr-1", baseCommit: "abc", checkpoint: "c1" });
+    rmSync(work, { recursive: true, force: true });
+    const again = freshClone("work");
+    expect(workspaceIsCurrent(again, stateOf(), "wr-1", "c1")).toBe(false);
+  });
+
+  it("restores .lastlight/ artifacts over planted links without writing outside the checkout", async () => {
+    const work = freshClone("work");
+    const base = git(work, "rev-parse", "HEAD");
+    write(join(work, ".lastlight/issue-7/plan.md"), "# plan\n");
+    write(join(work, ".lastlight/issue-7/sub/note.md"), "note\n");
+    const cp = await takeCheckpoint(work, { id: "c1", baseCommit: base });
+
+    // The agent swaps a parent directory and a leaf for links to host paths;
+    // `.lastlight/` is git-ignored, so the restore's `git clean` keeps them.
+    const hostDir = join(root, "host-dir");
+    mkdirSync(hostDir);
+    const hostFile = join(root, "host-file");
+    writeFileSync(hostFile, "host\n");
+    rmSync(join(work, ".lastlight/issue-7/sub"), { recursive: true });
+    symlinkSync(hostDir, join(work, ".lastlight/issue-7/sub"));
+    rmSync(join(work, ".lastlight/issue-7/plan.md"));
+    symlinkSync(hostFile, join(work, ".lastlight/issue-7/plan.md"));
+
+    await restoreCheckpoint(work, stateOf(), "wr-1", cp);
+
+    expect(readdirSync(hostDir)).toEqual([]);
+    expect(readFileSync(hostFile, "utf-8")).toBe("host\n");
+    expect(lstatSync(join(work, ".lastlight/issue-7/sub")).isDirectory()).toBe(true);
+    expect(lstatSync(join(work, ".lastlight/issue-7/plan.md")).isFile()).toBe(true);
+    expect(readFileSync(join(work, ".lastlight/issue-7/sub/note.md"), "utf-8")).toBe("note\n");
+    expect(readFileSync(join(work, ".lastlight/issue-7/plan.md"), "utf-8")).toBe("# plan\n");
+  });
+});

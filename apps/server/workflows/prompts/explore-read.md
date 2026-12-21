@@ -38,16 +38,12 @@ title, body, and comments.
 {{#if issueBody}}
 **Issue body:**
 
-```
 {{issueBody}}
-```
 {{/if}}
 {{#if commentBody}}
 **Most recent comment / Slack message that triggered this explore:**
 
-```
 {{commentBody}}
-```
 {{/if}}
 
 ## Step 3 — Deep codebase exploration

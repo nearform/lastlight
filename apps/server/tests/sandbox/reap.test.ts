@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -22,7 +23,10 @@ import { reapSandboxWorkspace, sandboxRoot } from "#src/sandbox/reap.js";
 
 const tmps: string[] = [];
 afterEach(() => {
-  for (const d of tmps.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const d of tmps.splice(0)) {
+    execFileSync("chmod", ["-R", "u+rwx", d]);
+    rmSync(d, { recursive: true, force: true });
+  }
 });
 
 function makeState(): { stateDir: string; sandboxDir: string } {
@@ -52,6 +56,18 @@ describe("reapSandboxWorkspace", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
+  it("removes a workspace the agent left with directories it cannot write or search", () => {
+    const { stateDir, sandboxDir } = makeState();
+    const dir = seedWorkspace(sandboxDir, "acme-9-pr-fix");
+    mkdirSync(join(dir, "repo", "build", "inner"), { recursive: true });
+    writeFileSync(join(dir, "repo", "build", "inner", "blob"), "x".repeat(4096));
+    execFileSync("chmod", ["000", join(dir, "repo", "build", "inner")]);
+    execFileSync("chmod", ["500", join(dir, "repo", "build")]);
+    const res = reapSandboxWorkspace({ taskId: "acme-9-pr-fix", stateDir, isLive: never });
+    expect(res.removed).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
   it("skips when a live container exists", () => {
     const { stateDir, sandboxDir } = makeState();
     const dir = seedWorkspace(sandboxDir, "acme-2-pr-review");
@@ -66,6 +82,16 @@ describe("reapSandboxWorkspace", () => {
     const res = reapSandboxWorkspace({ taskId: "../../etc", stateDir, isLive: never });
     expect(res.removed).toBe(false);
     expect(res.reason).toBe("escape");
+  });
+
+  it("refuses a taskId that resolves to the sandboxes root itself", () => {
+    const { stateDir, sandboxDir } = makeState();
+    const other = seedWorkspace(sandboxDir, "acme-3-pr-review");
+    for (const taskId of ["", ".", "x/.."]) {
+      const res = reapSandboxWorkspace({ taskId, stateDir, isLive: never });
+      expect(res).toMatchObject({ removed: false, reason: "escape" });
+    }
+    expect(existsSync(other)).toBe(true);
   });
 
   it("is a no-op success when the dir is already gone", () => {

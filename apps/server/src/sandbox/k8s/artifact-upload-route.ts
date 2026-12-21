@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import type { Hono } from "hono";
-import { ArtifactTooLarge, type ArtifactStore } from "../artifact-store.js";
+import { ArtifactBusy, ArtifactTooLarge, type ArtifactStore } from "../artifact-store.js";
 import { logger } from "../../logging/logger.js";
 
 const log = logger("artifact-upload");
@@ -33,6 +33,7 @@ export function mountArtifactUpload(app: Hono, store: ArtifactStore): void {
       return c.body(null, 204);
     } catch (err) {
       if (err instanceof ArtifactTooLarge) return c.body(null, 413);
+      if (err instanceof ArtifactBusy) return c.body(null, 429);
       // Never swallow the cause: surface it so a malformed bundle vs a broken
       // extraction is diagnosable in the harness log, not an opaque 400.
       log.error("Unpack failed", { err });

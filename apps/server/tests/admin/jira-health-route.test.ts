@@ -11,6 +11,7 @@ const app = (over: Partial<AdminConfig> = {}) =>
     sessionsDir: "/tmp/sessions",
     adminPassword: "", // auth off
     adminSecret: "test-secret",
+    authDisabled: true,
     ...over,
   });
 

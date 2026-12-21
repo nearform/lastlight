@@ -21,6 +21,11 @@
  *  - `slack-build-approve-text` / `slack-build-reject-text`: the same run,
  *    resolved by typing `approve` (a plain thread reply) or `@bot reject
  *    <reason>` in the thread.
+ *  - `slack-build-allowlist`: the same run under `SLACK_ALLOWED_USERS`. A
+ *    signed Approve click from a user outside the list resolves nothing (the
+ *    run stays parked, the buttons stay, the clicker gets an ephemeral
+ *    notice); the allowlisted user's click on the same button then resolves
+ *    it. The empty-allowlist case is `slack-build` above, unchanged.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
@@ -30,10 +35,12 @@ import { definition as build } from "#workflows/build.js";
 import { BRANCH, FILES, ISSUE as BUILD_ISSUE, LABELS, registerBuildScripts } from "./build-fixtures.js";
 import { defaultHelperReply, startHarness, type Harness } from "./harness.js";
 import { SLACK_CHANNEL } from "./fake-slack.js";
+import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "#src/engine/screen/screen.js";
 import { twins, type Twin } from "./twins.js";
 
 const USER = "U0ALICE";
-const USERS = { [USER]: "alice" };
+const OUTSIDER = "U0MALLORY";
+const USERS = { [USER]: "alice", [OUTSIDER]: "mallory" };
 const usage = { input: 1000, output: 50 };
 
 /** The classifier's verdict for every Slack message; the screener says clean. */
@@ -127,7 +134,8 @@ const BASELINE = "What we know: no webhook code yet. What's unclear: retries.";
 const QUESTION = "I'd add a `WebhookDispatcher` beside `EventBus`. Should deliveries retry? I'd say 3 times.";
 const REPLY = "Yes: 3 retries with backoff.";
 const SPEC = "Spec written to explore-spec.md: delivery, signing, 3 retries.";
-const SPEC_TITLE = "Spec: outgoing webhooks";
+/** The harness titles the new issue from the spec's first heading. */
+const SPEC_TITLE = "Outgoing webhooks";
 const SPEC_BODY = "## Outgoing webhooks\n\nDeliver order events, retry 3 times.\n\n_Source: a Slack thread._";
 
 const need = (prompt: string, ...wants: string[]) => {
@@ -163,16 +171,9 @@ for (const twin of twins("slack-explore", explore)) {
           },
         ]),
         registerScript("explore-architect", [{ text: SPEC, usage, expect: (ctx) => need(ctx.prompt, "## Full Q&A transcript", REPLY) }]),
-        registerScript("explore-executor", [
-          // The destination repo reaches the agent as the prompt var
-          // `{{defaultRepo}}` (asserted on the run's frozen options below),
-          // not through its environment.
-          {
-            toolCalls: [{ name: "github_create_issue", args: { owner: h.owner, repo: h.repo, title: SPEC_TITLE, body: SPEC_BODY } }],
-            usage,
-          },
-          { text: "**Spec published:** https://github.com/acme/widgets/issues/1", usage },
-        ]),
+        // The publish turn returns the spec; the harness opens the issue in
+        // `explore.defaultRepo` (asserted on the run's frozen options below).
+        registerScript("explore-executor", [{ text: SPEC_BODY, usage }]),
       );
     }, 120_000);
 
@@ -243,10 +244,16 @@ for (const twin of twins("slack-explore", explore)) {
 /**
  * The classifier for the build scenarios, by what was said: `build
  * owner/repo#N` → BUILD, `approve` → APPROVE, `reject <reason>` → REJECT.
+ * The classifier reads the message inside untrusted markers, so what was
+ * said is the text between them.
  */
 function classifySlackBuild(req: { system: string; user: string }): string {
   if (/INJECTION:/.test(req.system)) return defaultHelperReply(req);
-  const said = req.user.replace(/^Classify this comment:\s*/, "").replace(/<@[A-Z0-9]+>\s*/g, "").trim();
+  const open = req.user.indexOf(UNTRUSTED_OPEN);
+  const close = req.user.indexOf(UNTRUSTED_CLOSE);
+  const said = open >= 0 && close > open
+    ? req.user.slice(req.user.indexOf(">>>\n", open) + 4, close).replace(/<@[A-Z0-9]+>\s*/g, "").trim()
+    : "";
   const build = said.match(/^build ([\w.-]+\/[\w.-]+)#(\d+)/);
   if (build) return `INTENT: BUILD\nREPO: ${build[1]}\nISSUE: ${build[2]}\nREASON: NONE`;
   const reject = said.match(/^reject\s*(.*)$/);
@@ -256,9 +263,13 @@ function classifySlackBuild(req: { system: string; user: string }): string {
 }
 
 /** A `build` twin harness: the build fixtures, `post_architect` gated, Slack on. */
-async function startSlackBuild(twin: Twin): Promise<{ h: Harness; scripts: ScriptHandle[] }> {
+async function startSlackBuild(
+  twin: Twin,
+  env?: Record<string, string>,
+): Promise<{ h: Harness; scripts: ScriptHandle[] }> {
   const h = await startHarness({
     ...twin.options,
+    ...(env ? { env } : {}),
     slack: { users: USERS },
     files: FILES,
     github: { issues: [BUILD_ISSUE], existingLabels: LABELS },
@@ -435,6 +446,51 @@ for (const twin of twins("slack-build-reject-text", build)) {
       await until(h, "the closing line in the thread", () => bot().at(-1) === "*build* failed: Rejected: the plan is too broad.");
       const history = await h.recordHistory();
       expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "rejected" }]);
+    }, 600_000);
+  });
+}
+
+for (const twin of twins("slack-build-allowlist", build)) {
+  describe(`e2e: build started from Slack, approval click under an allowlist (${twin.engine})`, () => {
+    let h: Harness;
+    let scripts: ScriptHandle[] = [];
+
+    beforeAll(async () => {
+      ({ h, scripts } = await startSlackBuild(twin, { SLACK_ALLOWED_USERS: USER }));
+    });
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("a click from outside SLACK_ALLOWED_USERS resolves nothing; the allowlisted user's click resolves the gate", async () => {
+      const { root, bot, note, parked } = await slackBuildToGate(h, twin.engine);
+
+      // An outsider clicks Approve: a validly signed click, refused.
+      const refused = await h.deliverSlackInteraction(h.slack!.clickPayload({ ts: note.ts, actionId: "approval_approve", user: OUTSIDER }));
+      expect(refused).toBe(200);
+      // The ephemeral notice is the last thing the refusal path does, so once
+      // it has landed the click has been fully handled.
+      await until(h, "the not-authorized ephemeral", () => h.slack!.ephemerals.length > 0);
+      expect(h.slack!.ephemerals.map((e) => [e.channel, e.threadTs, e.user])).toEqual([[SLACK_CHANNEL, root, OUTSIDER]]);
+      expect((await h.db.runs.getRun(parked.id))?.status).toBe("paused");
+      expect((await h.db.approvals.listForWorkflow(parked.id)).map((a) => [a.gate, a.status])).toEqual([["post_architect", "pending"]]);
+      // The buttons are untouched, and nothing was said in the thread.
+      expect(note.edits).toHaveLength(0);
+      expect(note.blocks?.some((b) => (b as { type?: string }).type === "actions")).toBe(true);
+      expect(bot().some((t) => /Approved by|Resuming/.test(t))).toBe(false);
+
+      // The allowlisted user clicks the same button (same trigger id, so the
+      // refused click must not have been recorded as seen): it resolves.
+      const accepted = await h.deliverSlackInteraction(h.slack!.clickPayload({ ts: note.ts, actionId: "approval_approve", user: USER }));
+      expect(accepted).toBe(200);
+      await expectBuildFinishes(h, twin.engine, scripts, parked.id, bot);
+      expect(note.text).toBe("✅ Approved by alice");
+      expect(h.slack!.ephemerals).toHaveLength(1);
+
+      const history = await h.recordHistory();
+      expect(history.runs[0]!.approvals).toEqual([{ gate: "post_architect", status: "approved" }]);
     }, 600_000);
   });
 }

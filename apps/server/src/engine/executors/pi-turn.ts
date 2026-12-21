@@ -11,6 +11,7 @@ import {
 import type { ExtensionStatusMap } from "lastlight-workflow-engine";
 import { registerSecret, redactSecrets } from "../../security/secret-redaction.js";
 import type { McpTokenProvider } from "../mcp-token-provider.js";
+import { mcpOAuthFingerprint } from "../mcp-auth-store.js";
 
 /**
  * The pi configuration of one agent turn: what dispatch froze, made concrete.
@@ -175,6 +176,13 @@ export async function preparePiTurn(frozen: FrozenPiConfig, deps: PreparePiTurnD
       continue;
     }
     const oauth = frozen.oauth?.[name] ?? live.oauth;
+    // A grant is keyed on the block's scope / client / metadata URL; a run
+    // frozen under another block than the live one keeps none of it (the
+    // operator's change withdrew that grant, and its refresh token with it).
+    if (mcpOAuthFingerprint(oauth) !== mcpOAuthFingerprint(live.oauth)) {
+      drop(name, "oauth: the server's oauth settings changed since dispatch; the run keeps no sign-in the operator withdrew");
+      continue;
+    }
     let token: string | undefined;
     let reason = "oauth: not signed in";
     if (!deps.tokenProvider) {

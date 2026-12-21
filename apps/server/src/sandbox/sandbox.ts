@@ -1,5 +1,5 @@
 import { join, relative } from "path";
-import { mkdtempSync, mkdirSync, rmSync } from "fs";
+import { mkdtempSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { spawn } from "child_process";
 import type { run as agenticRunType, RunResult, ThinkingLevel } from "agentic-pi";
@@ -8,12 +8,16 @@ import type { OtelConfig, SandboxBackend } from "../config/config.js";
 import type { ServiceSet } from "lastlight-shared/sandbox-services";
 import { resolveKubernetesConfig } from "../config/config.js";
 import { createTaskSandbox, setupTaskWorktree, prePopulateWorkspace } from "./index.js";
+import { sandboxRoot } from "./reap.js";
+import { removeAgentTree } from "./agent-fs.js";
+import { workspaceStateDir } from "./workspace-state.js";
 import { isHostBuiltProfileImage, localImageExists } from "./images.js";
 import { GITHUB_EXTRAHEADER_KEY, githubExtraheaderValue } from "./git-http-auth.js";
 import type { DockerSandbox as DockerDriver } from "./docker.js";
 import { SmolSandbox as SmolDriver, smolAvailable, SMOL_WORKSPACE_DIR } from "./smol.js";
 import { ALLOW_ALL_SENTINEL, gondolinHostPatterns } from "./egress-allowlist.js";
 import { getDockerSandboxOtelEnv, getOtelEnvForSandbox } from "../telemetry/index.js";
+import { sandboxEgressMode } from "./sandbox-networks.js";
 import { KubernetesSandbox } from "./k8s/kubernetes-sandbox.js";
 import type { ResourceUsage } from "./resource-usage.js";
 import type { GitAccessProfile } from "../engine/github/profiles.js";
@@ -117,7 +121,7 @@ export interface Sandbox {
  * The **intent-only** egress value object. The orchestrator decides *what is
  * allowed* once (hosts already merged with any OTEL collector hosts); each
  * adapter translates it to its *mechanism* — docker `--dns` strict/open, smol
- * `--allow-host`, in-process `allowedHttpHosts` / `["*"]`. The `172.30.0.x`
+ * `--allow-host`, in-process `allowedHttpHosts` / `["*"]`. The `172.30.x.x`
  * constants and the `"*"` sentinel live inside the adapters, never here.
  */
 export interface EgressPolicy {
@@ -185,6 +189,13 @@ export interface ProvisionResult {
    * never as "the file is absent".
    */
   hostAgentCwd: string;
+  /**
+   * The harness-only state dir of this workspace (`workspace-state.ts`):
+   * beside the sandboxes root, mounted into no sandbox. Where the checkpoint
+   * manifests live. Absent when the workspace is not on this host
+   * (kubernetes), which turns checkpoints off.
+   */
+  hostStateDir?: string;
 }
 
 export type SandboxEvent = Record<string, unknown>;
@@ -259,6 +270,15 @@ export interface RunAgentOpts {
    * exactly when the turn has a pi config; undefined leaves stdin the bare prompt.
    */
   piSecrets?: Record<string, string>;
+  /**
+   * The run's agent context (the bot's persona + hard rules) and the sandbox
+   * path it notionally lives at (`sandboxPathFor("AGENTS.md")`, the workspace
+   * root). Handed to agentic-pi as text — `run({ agentContext })` in process,
+   * the stdin frame on the container backends — and never written into the
+   * agent-writable workspace. agentic-pi places it where pi's context-file walk
+   * would have found that file. Unset ⇒ none.
+   */
+  agentContext?: { path: string; content: string };
   /**
    * Staged pi extension paths (sandbox-visible, under the workspace) — the
    * **container backends'** repeated `--extension <path>`. In-process, the
@@ -422,6 +442,7 @@ export function sandboxFor(backend: SandboxBackend, opts: SandboxFactoryOpts): S
         harnessNamespace: k.harnessNamespace,
         harnessPodLabels: k.harnessPodLabels,
         forwarderImage: k.forwarderImage,
+        resources: k.resources,
       });
     }
     default: {
@@ -445,13 +466,16 @@ class DockerSandbox implements Sandbox {
 
   constructor(private readonly opts: SandboxFactoryOpts) {}
 
+  /** This workspace's harness-only state dir, keyed by the taskId (see `workspace-state.ts`). */
+  private stateDir(): string {
+    return workspaceStateDir(sandboxRoot(this.opts.stateDir, this.opts.sandboxDir), this.opts.taskId);
+  }
+
   async provision(pre?: PrePopulateSpec): Promise<ProvisionResult> {
-    // Strict allowlist by default; an `unrestricted_egress` phase points at the
-    // open coredns sidecar instead. IPs match docker-compose.yml's static
-    // assignments (see src/sandbox/egress-firewall-config.ts).
-    const dnsIp = this.opts.egress.unrestricted
-      ? process.env.LASTLIGHT_DNS_OPEN || "172.30.0.11"
-      : process.env.LASTLIGHT_DNS_STRICT || "172.30.0.10";
+    // Strict allowlist by default; an `unrestricted_egress` phase joins the
+    // open network (its own coredns + nginx) instead. The driver turns the mode
+    // into the network and `--dns` (src/sandbox/sandbox-networks.ts).
+    const egressMode = sandboxEgressMode(this.opts.egress.unrestricted);
 
     // A host-built sandbox profile image (issue #179) can't be pulled, so a
     // missing one would surface as a docker pull error and then the generic
@@ -471,7 +495,7 @@ class DockerSandbox implements Sandbox {
       sandboxDir: this.opts.sandboxDir,
       env: this.opts.env,
       prePopulate: pre,
-      dnsIp,
+      egressMode,
       imageName: this.opts.imageName,
     });
     if (!sbx) {
@@ -495,6 +519,7 @@ class DockerSandbox implements Sandbox {
       hostWorkspaceDir: sbx.workDir,
       agentCwd: this.agentCwd,
       hostAgentCwd: pre ? join(sbx.workDir, pre.repo) : sbx.workDir,
+      hostStateDir: this.stateDir(),
     };
   }
 
@@ -539,6 +564,7 @@ class DockerSandbox implements Sandbox {
       trustProject: opts.trustProject,
       extensionPaths: opts.piExtensionPaths,
       stdinSecrets: opts.piSecrets,
+      agentContext: opts.agentContext,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -573,7 +599,10 @@ class DockerSandbox implements Sandbox {
 
   /** Git identity + (inside-container) OTEL collector env. */
   private innerAgentEnv(base: Record<string, string>): Record<string, string> {
-    const otel = this.opts.otel?.enabled && this.opts.otel.forwardToSandbox ? getDockerSandboxOtelEnv() : {};
+    const otel =
+      this.opts.otel?.enabled && this.opts.otel.forwardToSandbox
+        ? getDockerSandboxOtelEnv(process.env, sandboxEgressMode(this.opts.egress.unrestricted))
+        : {};
     return { ...otel, ...base };
   }
 }
@@ -592,6 +621,11 @@ class SmolSandbox implements Sandbox {
   private hostWorkspaceDir = "";
 
   constructor(private readonly opts: SandboxFactoryOpts) {}
+
+  /** This workspace's harness-only state dir, keyed by the taskId (see `workspace-state.ts`). */
+  private stateDir(): string {
+    return workspaceStateDir(sandboxRoot(this.opts.stateDir, this.opts.sandboxDir), this.opts.taskId);
+  }
 
   async provision(pre?: PrePopulateSpec): Promise<ProvisionResult> {
     if (!smolAvailable()) {
@@ -615,13 +649,18 @@ class SmolSandbox implements Sandbox {
     });
     const machine = await this.driver.create({ taskId: this.opts.taskId, worktreePath: workDir });
     const hostWs = machine.hostWorkspace;
-    if (pre) prePopulateWorkspace(hostWs, pre);
+    // The marker is keyed by the taskId (beside the sandboxes root), not by
+    // hostWs, which may be a share carved inside the mounted dir.
+    if (pre) {
+      prePopulateWorkspace(hostWs, pre, this.stateDir());
+    }
     this.hostWorkspaceDir = hostWs;
     this.agentCwd = pre ? `${SMOL_WORKSPACE_DIR}/${pre.repo}` : SMOL_WORKSPACE_DIR;
     return {
       hostWorkspaceDir: hostWs,
       agentCwd: this.agentCwd,
       hostAgentCwd: pre ? join(hostWs, pre.repo) : hostWs,
+      hostStateDir: this.stateDir(),
     };
   }
 
@@ -661,6 +700,7 @@ class SmolSandbox implements Sandbox {
       trustProject: opts.trustProject,
       extensionPaths: opts.piExtensionPaths,
       stdinSecrets: opts.piSecrets,
+      agentContext: opts.agentContext,
       timeoutSeconds: opts.timeoutSeconds,
       gateTimeoutSeconds: opts.gateTimeoutSeconds,
       onLine: parseLine(onEvent),
@@ -733,7 +773,12 @@ class InProcessSandbox implements Sandbox {
       this.agentCwd = workDir;
     }
     // In-process: the agent IS the harness process, so the two views coincide.
-    return { hostWorkspaceDir: workDir, agentCwd: this.agentCwd, hostAgentCwd: this.agentCwd };
+    return {
+      hostWorkspaceDir: workDir,
+      agentCwd: this.agentCwd,
+      hostAgentCwd: this.agentCwd,
+      hostStateDir: workspaceStateDir(sandboxRoot(this.opts.stateDir, this.opts.sandboxDir), this.opts.taskId),
+    };
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
@@ -813,6 +858,9 @@ class InProcessSandbox implements Sandbox {
       : {};
     const result = await agenticRun({
       ...piOptions,
+      // The persona as text: pi places it where its context-file walk would
+      // have found `<workspace>/AGENTS.md`.
+      ...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
       model: opts.model,
       prompt,
       thinking: opts.thinking,
@@ -1096,7 +1144,9 @@ export class FakeSandbox implements Sandbox {
     const subdir = pre?.repo ?? this.repoSubdir;
     this.agentCwd = subdir ? join(dir, subdir) : dir;
     if (subdir) mkdirSync(this.agentCwd, { recursive: true });
-    return { hostWorkspaceDir: dir, agentCwd: this.agentCwd, hostAgentCwd: this.agentCwd };
+    // Harness state beside the workspace, never inside it (as the real backends).
+    const hostStateDir = mkdtempSync(join(tmpdir(), "fake-sbx-state-"));
+    return { hostWorkspaceDir: dir, agentCwd: this.agentCwd, hostAgentCwd: this.agentCwd, hostStateDir };
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
@@ -1153,7 +1203,7 @@ export class FakeSandbox implements Sandbox {
   dispose(): void {
     this.disposed = true;
     try {
-      if (this.hostWorkspaceDir) rmSync(this.hostWorkspaceDir, { recursive: true, force: true });
+      if (this.hostWorkspaceDir) removeAgentTree(this.hostWorkspaceDir);
     } catch {
       /* best effort */
     }
@@ -1166,18 +1216,77 @@ function asError(e: Error | string): Error {
   return e instanceof Error ? e : new Error(e);
 }
 
+/** A session id: what agentic-pi mints (a UUID), never a path. */
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** An event type: lower snake case, as every emitter record uses. */
+const EVENT_TYPE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Every number in `v` (deep) is finite and non-negative. */
+function nonNegativeNumbers(v: unknown, depth = 0): boolean {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0;
+  if (depth > 4 || v === null || typeof v !== "object") return true;
+  return Object.values(v as Record<string, unknown>).every((x) => nonNegativeNumbers(x, depth + 1));
+}
+
 /**
  * Wrap an `onEvent(record)` consumer as an `onLine(line)` handler for the
- * subprocess (docker/smol) drivers: apply the cheap `{`-prefix guard, parse
- * JSON, and forward the parsed record. Non-JSON / malformed lines are dropped.
+ * subprocess (docker/smol/kubernetes) drivers.
+ *
+ * The stream is UNTRUSTED. It is agentic-pi's stdout, but a command the agent
+ * runs has the same UID and can reopen that pipe (`/proc/<pid>/fd/1`) and
+ * write records of its own. So each line must parse to a JSON object with a
+ * well-formed `type`, and the stream is pinned to ONE session: the id of the
+ * first record (agentic-pi's `session` header, or the `sessionId` of whatever
+ * came first). A later `session` header and any record with another (or no)
+ * `sessionId` are dropped, so a forged record can't switch the transcript file
+ * or the run's session id. Before any session, only a `fatal_error` (agentic-pi
+ * failing before it starts) is accepted.
+ *
+ * What a record can still drive once accepted, and why that is bounded:
+ * - `session`: pinned above (the transcript path and `executions.session_id`).
+ * - `message_end` / `agent_end`: the run's final text and message list, which
+ *   the model already controls; `message_end.message.usage` must be
+ *   non-negative, so a forged record can only ADD metered cost, never hide it.
+ * - `usage_snapshot`: fallback stats, same non-negative rule.
+ * - `fatal_error`, `max_steps_reached`, `tool_execution_end`: the stop reason
+ *   of this run only.
+ * - `extension_status`, `skills_status`, `command_policy`, `auto_retry_*` and
+ *   the rest: display, logs and telemetry only.
+ * No record carries a credential, a host path or an identity the harness acts on.
  */
 export function parseLine(onEvent: (record: SandboxEvent) => void): (line: string) => void {
+  let session: string | undefined;
   return (line: string) => {
     if (!line.startsWith("{")) return;
     let record: SandboxEvent;
     try {
       record = JSON.parse(line) as SandboxEvent;
     } catch {
+      return;
+    }
+    if (record === null || typeof record !== "object" || Array.isArray(record)) return;
+    const type = record.type;
+    if (typeof type !== "string" || !EVENT_TYPE_RE.test(type)) return;
+
+    if (type === "session") {
+      if (session !== undefined) return; // one session per stream
+      if (typeof record.id !== "string" || !SESSION_ID_RE.test(record.id)) return;
+      session = record.id;
+    } else {
+      const id = record.sessionId;
+      if (session === undefined) {
+        if (typeof id === "string" && SESSION_ID_RE.test(id)) session = id;
+        else if (!(type === "fatal_error" && id === undefined)) return;
+      } else if (id !== session) {
+        return;
+      }
+    }
+
+    if (type === "message_end") {
+      const message = record.message as { usage?: unknown } | undefined;
+      if (message !== undefined && (message === null || typeof message !== "object")) return;
+      if (message && !nonNegativeNumbers(message.usage)) return;
+    } else if (type === "usage_snapshot" && !nonNegativeNumbers(record.stats)) {
       return;
     }
     onEvent(record);

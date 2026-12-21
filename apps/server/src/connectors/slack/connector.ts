@@ -6,17 +6,18 @@ import { MessagingConnector } from "../messaging/base.js";
 import type { SessionManager } from "../messaging/session-manager.js";
 import type { MessagingConfig } from "../messaging/types.js";
 import type { EventEnvelope } from "../types.js";
-import type { UserStore } from "../../state/user-store.js";
 import type { SlackReactionEvent } from "../../engine/feedback/slack.js";
 import { hasMarkdownImage, markdownToSlackBlocks, markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { logger } from "../../logging/logger.js";
+import { slackSafe } from "../../notify/slack-safe.js";
+import { SMALL_WEBHOOK_MAX_BODY_BYTES, webhookBodyLimit, webhookMaxBodyBytes } from "../webhook-ingress.js";
 
 const log = logger("slack");
 
 /**
  * A resolved approval-button click, handed to the app for routing. `envelope`
  * carries a `reply()` that posts a confirmation into the button's thread, so
- * the same approval-resolution path used by `/approve` can run unchanged.
+ * the same approval-resolution path a typed `approve` uses can run unchanged.
  */
 /** Per-message overrides for {@link SlackConnector.sendMessage}. */
 export interface SendMessageOptions {
@@ -72,18 +73,22 @@ export interface SlackConnectorConfig extends MessagingConfig {
    */
   honoApp?: Hono;
   /**
-   * User identity store (issue #205). When present, a Slack user is matched to
-   * a `users` row by email so a Slack-initiated run/approval attributes to the
-   * same person as their GitHub login. Optional — matching silently degrades to
-   * the Slack username without it (or without the `users:read.email` scope).
-   */
-  users?: UserStore;
-  /**
    * TEST-ONLY: the Web API base URL (`startServer`'s `testing.slackApiUrl`, the
    * e2e harness's FakeSlack). Production passes nothing: `WebClient`'s default.
    */
   slackApiUrl?: string;
+  /**
+   * `SLACK_ALLOWED_WORKSPACE`: the workspace whose users may message the bot
+   * and click its buttons, beside the bot's own (from `auth.test`). A team or
+   * enterprise id (`T…` / `E…`) is matched; `*` admits every workspace; a
+   * domain, or unset, leaves the bot's own workspace only. See
+   * {@link SlackConnector.fromAllowedWorkspace}.
+   */
+  allowedWorkspace?: string;
 }
+
+/** A Slack team or enterprise id, as `SLACK_ALLOWED_WORKSPACE` may name one. */
+const SLACK_TEAM_ID_RE = /^[TE][A-Z0-9]+$/;
 
 /**
  * Slack connector. Two receive modes:
@@ -114,6 +119,8 @@ export class SlackConnector extends MessagingConnector {
   private bolt: App | null = null;
   private slackConfig: SlackConnectorConfig;
   private userCache = new Map<string, string>(); // userId → username
+  /** userId → the user's own team / enterprise, as `users.info` reports them. */
+  private userWorkspaceCache = new Map<string, { teamId?: string; enterpriseId?: string }>();
   /** Bounded set of processed Events API delivery ids, to drop Slack retries. */
   private seenEventIds = new Set<string>();
   private seenEventOrder: string[] = [];
@@ -151,7 +158,7 @@ export class SlackConnector extends MessagingConnector {
   /**
    * Register the hook that routes an approval button click into the app's
    * dispatcher. Wired in `src/server.ts` (after the dispatch deps exist) to the
-   * same `approval-response` resolution path as the `/approve` slash command.
+   * same `approval-response` resolution path as a typed `approve` / `reject`.
    */
   onApprovalAction(handler: (action: SlackApprovalAction) => Promise<void>): void {
     this.approvalHandler = handler;
@@ -179,6 +186,7 @@ export class SlackConnector extends MessagingConnector {
 
   async start(): Promise<void> {
     await this.resolveBotIdentifier();
+    await this.homeWorkspace();
     if (this.bolt) {
       await this.bolt.start();
       log.info("Connected via Socket Mode");
@@ -204,6 +212,82 @@ export class SlackConnector extends MessagingConnector {
       }
     } catch (err: unknown) {
       log.warn("Could not resolve the bot user id — un-mentioned thread replies in channels will be ignored", { err });
+    }
+  }
+
+  /** The bot's own workspace, from `auth.test`; retried on the next event when it failed. */
+  private home: Promise<{ teamId?: string; enterpriseId?: string }> | null = null;
+
+  private homeWorkspace(): Promise<{ teamId?: string; enterpriseId?: string }> {
+    if (!this.home) {
+      this.home = (async () => {
+        try {
+          const res = await this.web.auth.test();
+          const teamId = typeof res.team_id === "string" && res.team_id ? res.team_id : undefined;
+          const enterpriseId = typeof res.enterprise_id === "string" && res.enterprise_id ? res.enterprise_id : undefined;
+          if (!teamId) throw new Error("auth.test named no team");
+          return { teamId, ...(enterpriseId ? { enterpriseId } : {}) };
+        } catch (err: unknown) {
+          log.warn("Could not resolve the bot's workspace — events are admitted only from a team id in SLACK_ALLOWED_WORKSPACE", { err });
+          this.home = null;
+          return {};
+        }
+      })();
+    }
+    return this.home;
+  }
+
+  /**
+   * Whether a sender's workspace may reach the bot. Slack delivers events and
+   * clicks from every member of a channel the bot is in, including Slack
+   * Connect users of other organisations, so an empty `SLACK_ALLOWED_USERS`
+   * ("everyone") must still mean everyone in OUR workspace: the sender's team
+   * (or enterprise) must be the bot's own or the configured team id, unless
+   * `SLACK_ALLOWED_WORKSPACE` is `*` or `SLACK_ALLOWED_USERS` names the user.
+   *
+   * The sender's team is `userTeam` — a field naming the SENDER's own
+   * workspace (`user_team` on an event, `user.team_id` on a click) — else
+   * the team `users.info` reports for the user. Never the event's `team` /
+   * `team.id`, which names the workspace the event happened in: ours, for a
+   * Slack Connect user in a shared channel. The enterprise comes only from
+   * `users.info`. Fails closed with no user, or when neither the home
+   * workspace nor a team id is known.
+   */
+  private async fromAllowedWorkspace(userId: string, userTeam: string | undefined): Promise<boolean> {
+    if (userId && this.config.allowedUsers.includes(userId)) return true;
+    const want = this.slackConfig.allowedWorkspace?.trim();
+    if (want === "*") return true;
+    if (!userId) return false;
+    const accepted = new Set<string>();
+    if (want && SLACK_TEAM_ID_RE.test(want)) accepted.add(want);
+    const home = await this.homeWorkspace();
+    if (home.teamId) accepted.add(home.teamId);
+    if (home.enterpriseId) accepted.add(home.enterpriseId);
+    if (accepted.size === 0) {
+      log.info("Ignoring a Slack user: the allowed workspace is unknown", { platformUserId: userId });
+      return false;
+    }
+    if (userTeam && accepted.has(userTeam)) return true;
+    const own = await this.userWorkspace(userId);
+    const teamId = userTeam ?? own.teamId;
+    const ok = (Boolean(teamId) && accepted.has(teamId!)) || (Boolean(own.enterpriseId) && accepted.has(own.enterpriseId!));
+    if (!ok) log.info("Ignoring a Slack user from outside the allowed workspace", { platformUserId: userId, teamId, enterpriseId: own.enterpriseId });
+    return ok;
+  }
+
+  /** The user's own team and enterprise from `users.info` (cached); empty when the read fails. */
+  private async userWorkspace(userId: string): Promise<{ teamId?: string; enterpriseId?: string }> {
+    const cached = this.userWorkspaceCache.get(userId);
+    if (cached) return cached;
+    try {
+      const result = await this.web.users.info({ user: userId });
+      const user = result.user as { team_id?: unknown; enterprise_user?: { enterprise_id?: unknown } } | undefined;
+      const found = { teamId: str(user?.team_id), enterpriseId: str(user?.enterprise_user?.enterprise_id) };
+      if (found.teamId || found.enterpriseId) this.userWorkspaceCache.set(userId, found);
+      return found;
+    } catch (err: unknown) {
+      log.warn("Could not read a Slack user's workspace", { platformUserId: userId, err });
+      return {};
     }
   }
 
@@ -347,7 +431,9 @@ export class SlackConnector extends MessagingConnector {
    * acks fast while processing the event asynchronously.
    */
   private mountWebhookRoute(app: Hono): void {
-    app.post("/webhooks/slack", async (c) => {
+    // Slack payloads are small: refuse a large body before it is buffered or hashed.
+    const limit = webhookBodyLimit(webhookMaxBodyBytes(SMALL_WEBHOOK_MAX_BODY_BYTES));
+    app.post("/webhooks/slack", limit, async (c) => {
       const body = await c.req.text();
       const timestamp = c.req.header("x-slack-request-timestamp") || "";
       const signature = c.req.header("x-slack-signature") || "";
@@ -390,7 +476,7 @@ export class SlackConnector extends MessagingConnector {
     // Interactivity endpoint — Slack POSTs button clicks here as a
     // form-encoded `payload=<json>` body (a DIFFERENT Request URL from the
     // Events API above, configured under the app's Interactivity settings).
-    app.post("/webhooks/slack/interactions", async (c) => {
+    app.post("/webhooks/slack/interactions", limit, async (c) => {
       const body = await c.req.text();
       const timestamp = c.req.header("x-slack-request-timestamp") || "";
       const signature = c.req.header("x-slack-signature") || "";
@@ -431,7 +517,7 @@ export class SlackConnector extends MessagingConnector {
   /**
    * Resolve an approval button click: rewrite the prompt message to a
    * button-free resolved state, then route the decision through the app's
-   * approval handler (the same path as the `/approve` slash command).
+   * approval handler (the same path as a typed `approve` / `reject`).
    */
   private async handleInteraction(payload: any): Promise<void> {
     if (!payload || payload.type !== "block_actions") return;
@@ -443,6 +529,22 @@ export class SlackConnector extends MessagingConnector {
     const messageTs = payload.message?.ts as string | undefined;
     const threadTs = payload.message?.thread_ts as string | undefined;
     const workflowRunId = typeof action?.value === "string" ? action.value : "";
+
+    // The allowlist (SLACK_ALLOWED_USERS) applies to a click exactly as it does
+    // to a typed `approve`. Checked before dedup and before the prompt is
+    // rewritten, so a refused click leaves the buttons in place for someone
+    // who is allowed to press them.
+    const clickerId = typeof payload.user?.id === "string" ? payload.user.id : "";
+    // The clicker's own team only: `payload.team` is the workspace the click happened in.
+    const clickerTeam = str(payload.user?.team_id);
+    if (!this.isAllowedUser(clickerId) || !(await this.fromAllowedWorkspace(clickerId, clickerTeam))) {
+      log.info("Ignoring approval click from a user outside the allowlist", {
+        platformUserId: clickerId,
+        actionId,
+      });
+      await this.postNotAuthorized(channelId, clickerId, threadTs || messageTs);
+      return;
+    }
 
     // Dedup Slack retries of the same interaction (at-least-once, like events).
     const dedupKey = `interaction:${payload.trigger_id ?? `${channelId}:${messageTs}:${actionId}`}`;
@@ -473,6 +575,29 @@ export class SlackConnector extends MessagingConnector {
     await this.approvalHandler({ decision, workflowRunId, sender, envelope });
   }
 
+  /**
+   * Tell a refused clicker, privately, why nothing happened. Best-effort: an
+   * ephemeral needs the channel and the user, and a failure here (the bot not
+   * in the channel, a missing scope) must never surface as an error.
+   */
+  private async postNotAuthorized(
+    channelId: string | undefined,
+    userId: string,
+    threadTs: string | undefined,
+  ): Promise<void> {
+    if (!channelId || !userId) return;
+    try {
+      await this.web.chat.postEphemeral({
+        channel: channelId,
+        user: userId,
+        text: "You are not authorized to approve or reject Last Light runs.",
+        ...(threadTs ? { thread_ts: threadTs } : {}),
+      });
+    } catch (err: unknown) {
+      log.debug("Could not post the not-authorized notice", { err });
+    }
+  }
+
   /** Rewrite an approval prompt to a resolved, button-free state. */
   private async resolveApprovalMessage(
     payload: any,
@@ -486,13 +611,16 @@ export class SlackConnector extends MessagingConnector {
     const original = Array.isArray(payload.message?.blocks) ? payload.message.blocks : [];
     // Drop the interactive actions block; append a resolution status line.
     const kept = original.filter((b: any) => b?.type !== "actions");
+    // The name is a Slack profile field the clicker controls: escaped like any
+    // other text we did not write.
+    const status = `${verb} by ${slackSafe(sender, { noLinks: true })}`;
     await this.web.chat.update({
       channel,
       ts,
-      text: `${verb} by ${sender}`,
+      text: status,
       blocks: [
         ...kept,
-        { type: "context", elements: [{ type: "mrkdwn", text: `${verb} by ${sender}` }] },
+        { type: "context", elements: [{ type: "mrkdwn", text: status }] },
       ],
     });
   }
@@ -505,18 +633,23 @@ export class SlackConnector extends MessagingConnector {
     } else if (event.type === "app_mention") {
       await this.onAppMention(event);
     } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
-      this.onReactionEvent(event);
+      await this.onReactionEvent(event);
     }
   }
 
   /**
    * A raw `reaction_added` / `reaction_removed` event, from either mode.
-   * Synchronous and swallowing: recording a thumb must never delay an ack or
-   * surface as a webhook error, which would make Slack retry it.
+   * Swallowing: recording a thumb must never surface as a webhook error, which
+   * would make Slack retry it (webhook mode runs this after the ack). The
+   * reacting user must be named and pass the same workspace check as a
+   * message or a click.
    */
-  private onReactionEvent(event: SlackReactionEvent): void {
+  private async onReactionEvent(event: SlackReactionEvent & { user_team?: unknown }): Promise<void> {
     if (!this.reactionHandler) return;
     try {
+      const user = str(event?.user);
+      if (!user) return;
+      if (!(await this.fromAllowedWorkspace(user, str(event.user_team)))) return;
       this.reactionHandler(event);
     } catch (err: unknown) {
       log.warn("Reaction handler failed", { type: event?.type, err });
@@ -561,7 +694,7 @@ export class SlackConnector extends MessagingConnector {
     if (!this.bolt) return;
     for (const type of ["reaction_added", "reaction_removed"] as const) {
       this.bolt.event(type, async ({ event }) => {
-        this.onReactionEvent(event as unknown as SlackReactionEvent);
+        await this.onReactionEvent(event as unknown as SlackReactionEvent);
       });
     }
   }
@@ -604,6 +737,10 @@ export class SlackConnector extends MessagingConnector {
       if (!msg.thread_ts) return;
     }
 
+    // `user_team` is the sender's own workspace; `team` can name ours for a
+    // Slack Connect message, so it is never read (users.info decides instead).
+    if (!(await this.fromAllowedWorkspace(msg.user, str(msg.user_team)))) return;
+
     const username = await this.resolveUsername(msg.user);
 
     await this.handleIncomingMessage({
@@ -624,6 +761,7 @@ export class SlackConnector extends MessagingConnector {
   /** A raw Slack `app_mention` event (always a channel mention). */
   private async onAppMention(event: any): Promise<void> {
     if (!event.user || !event.text) return;
+    if (!(await this.fromAllowedWorkspace(event.user, str(event.user_team)))) return;
 
     const username = await this.resolveUsername(event.user);
 
@@ -641,15 +779,10 @@ export class SlackConnector extends MessagingConnector {
   }
 
   /**
-   * Resolve a Slack user ID to an actor handle (cached).
-   *
-   * When a {@link UserStore} is wired (issue #205), this prefers the person's
-   * GitHub **login** so a Slack-initiated run/approval attributes to the same
-   * user as their dashboard login: fast-path on `slack_user_id`, else match the
-   * Slack profile email to a `users` row and link the Slack id onto it. It
-   * degrades to today's Slack username when there's no store, no
-   * `users:read.email` scope (email omitted), or no match — never blocking the
-   * run.
+   * Resolve a Slack user ID to an actor handle (cached): the Slack username.
+   * A Slack user is never matched to a GitHub login by email (issue #205's
+   * matching was removed): a Slack profile email is not proof of owning the
+   * address, so it cannot vouch for a GitHub identity.
    */
   private async resolveUsername(userId: string): Promise<string> {
     const cached = this.userCache.get(userId);
@@ -658,43 +791,17 @@ export class SlackConnector extends MessagingConnector {
     try {
       const result = await this.web.users.info({ user: userId });
       const username = result.user?.name || result.user?.real_name || userId;
-      const resolved = (await this.matchActorLogin(userId, result)) ?? username;
-      this.userCache.set(userId, resolved);
-      return resolved;
+      this.userCache.set(userId, username);
+      return username;
     } catch {
       return userId;
     }
   }
+}
 
-  /**
-   * Match a Slack user to a `users` row and return their GitHub login, or null
-   * to fall back to the Slack username. Best-effort: any store error is
-   * swallowed so identity matching can never fail a message.
-   */
-  private async matchActorLogin(
-    userId: string,
-    info: Awaited<ReturnType<WebClient["users"]["info"]>>,
-  ): Promise<string | null> {
-    const users = this.slackConfig.users;
-    if (!users) return null;
-    try {
-      // Fast path: already linked to a GitHub identity.
-      const linked = await users.findBySlackUserId(userId);
-      if (linked?.login) return linked.login;
-
-      // `email` requires the `users:read.email` bot scope; absent otherwise.
-      const email = info.user?.profile?.email;
-      if (!email) return null;
-      const byEmail = await users.findByEmail(email);
-      if (byEmail) {
-        if (byEmail.slackUserId !== userId) await users.linkSlackUser(byEmail.id, userId);
-        return byEmail.login ?? null;
-      }
-    } catch (err: unknown) {
-      log.warn("User identity match failed", { userId, err });
-    }
-    return null;
-  }
+/** A non-empty string field, else undefined. */
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v ? v : undefined;
 }
 
 /**

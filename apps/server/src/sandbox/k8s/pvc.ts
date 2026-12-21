@@ -1,11 +1,18 @@
+import { createHash } from "node:crypto";
 import type { V1PersistentVolumeClaim } from "@kubernetes/client-node";
 import type { RunId } from "./run-id.js";
 import { Rfc1123Label } from "./resource-name.js";
 
-/** Stable per-(repo,PR) claim name — NO run/phase hash, so pods reuse it
- *  (unlike `podNameFor`, which appends one; see `naming.ts`). */
+/** Stable per-workspace claim name — NO run/phase hash, so pods reuse it
+ *  (unlike `podNameFor`, which hashes the phase in too; see `naming.ts`). The
+ *  slug alone is lossy (it folds case and punctuation and truncates at 63
+ *  chars), so a short hash of the FULL taskId is appended: two workspace keys
+ *  never share a claim. Claims named before the hash was added are simply not
+ *  reused; the idle-PVC sweep (`reclaim.ts`) removes them by age. */
 export function pvcNameFor(taskId: string): string {
-  return Rfc1123Label.slug(taskId, { prefix: "ws-" }).value;
+  const hash = createHash("sha1").update(taskId).digest("hex").slice(0, 8);
+  const maxLength = Rfc1123Label.MAX_LENGTH - 1 - hash.length;
+  return Rfc1123Label.slug(taskId, { prefix: "ws-", maxLength }).withSuffix(hash).value;
 }
 
 export function buildPvcManifest(i: {

@@ -29,7 +29,7 @@ flowchart TB
   subgraph NSH["namespace: lastlight"]
     direction TB
     H["Harness Pod · Last Light server<br/>@kubernetes/client-node<br/>ServiceAccount: lastlight"]:::harness
-    R["/internal routes (Hono)<br/>skill-bundle · agent-context · sandbox-artifacts"]:::store
+    R["/internal routes (Hono)<br/>skill-bundle · sandbox-artifacts"]:::store
     PEM["GitHub App PEM — host-only, never crosses<br/>mints scoped install token per phase"]:::harness
   end
 
@@ -39,7 +39,7 @@ flowchart TB
     direction TB
     subgraph POD["Sandbox Pod — one per phase · restartPolicy: Never · automountServiceAccountToken: false"]
       direction LR
-      IC["initContainers<br/>clone → skills → agent-context"]:::sandbox
+      IC["initContainers<br/>clone → skills"]:::sandbox
       AG["agent container<br/>agentic-pi run --sandbox none"]:::sandbox
       IC --> AG
     end
@@ -55,7 +55,7 @@ flowchart TB
   API -->|"schedule Pod"| POD
   CREDS -. envFrom .- POD
   PVC -. mount .- POD
-  IC -->|"GET skill-bundle · agent-context (bearer)"| R
+  IC -->|"GET skill-bundle (bearer)"| R
   AG -->|"POST .lastlight artifacts (best-effort)"| R
   AG -->|"egress :443"| CNP
   CNP -->|"strict: DNS proxy + toFQDNs · open: 0.0.0.0/0 − private CIDRs"| NET
@@ -86,8 +86,8 @@ sequenceDiagram
   Note over API: 403 exceeded quota →<br/>QuotaExceededError → park run for capacity
   API->>P: schedule
   K->>API: patch Secret ownerRefs → Pod uid
-  P->>P: init: clone → skills → agent-context
-  P->>H: GET skill-bundle / agent-context (bearer)
+  P->>P: init: clone → skills
+  P->>H: GET skill-bundle (bearer)
   K->>API: waitForContainerStart (poll status)
   P->>P: agent runs · streams JSONL stdout
   API-->>K: streamPodLog → parseLine → events
@@ -119,7 +119,7 @@ flowchart TB
   WP["WorkspaceProvisioner<br/>domain service"]:::service
   RS["RunSecrets<br/>domain service"]:::service
   EE["EgressEnsurer<br/>idempotent per namespace"]:::service
-  REG["Registries · gateways<br/>skill · agent-context · artifact"]:::service
+  REG["Registries · gateways<br/>skill · artifact"]:::service
   LC["pod-lifecycle<br/>stateless ops"]:::service
 
   POD["Pod — aggregate root<br/>Secrets = members via ownerRef"]:::agg
@@ -141,11 +141,11 @@ flowchart TB
 | Object | Stereotype | Carries / produces |
 |---|---|---|
 | `Sandbox` | Port — published contract | `provision · stageSkills · runAgent · runCommand · dispose`; every backend speaks it |
-| `KubernetesSandbox` | Adapter / thin orchestrator | transient per-run handles + skill / agent-context / artifact tokens |
+| `KubernetesSandbox` | Adapter / thin orchestrator | transient per-run handles + skill / artifact tokens |
 | `WorkspaceProvisioner` | Domain service | `Provisioned` — the PVC-vs-`emptyDir` workspace + pre-clone coords |
 | `RunSecrets` | Domain service | `RunSecretsResult` — creds + prompt Secret; owns create / ownerRef / delete |
 | `EgressEnsurer` | Domain service (idempotent) | the `CiliumNetworkPolicy` pair, once per namespace per process |
-| skill / agent-context / artifact registries | Gateways, keyed by capability token | the only reference that crosses the harness ↔ pod boundary |
+| skill / artifact registries | Gateways, keyed by capability token | the only reference that crosses the harness ↔ pod boundary |
 | `Pod` (+ Secrets) | Aggregate root + members | `ownerRef` puts the Secrets inside the Pod's consistency boundary |
 | `RunId` · `Rfc1123Label` · `EgressMode` | Value objects | make illegal states unrepresentable in the type system |
 
@@ -178,12 +178,13 @@ against an `/internal/*` route on the harness's own Hono app. Every route
 | Channel | Route | Direction | In-pod consumer |
 |---|---|---|---|
 | Skill bundle | `GET /internal/skill-bundle` | harness → pod | `skills` initContainer |
-| Agent context (`AGENTS.md`) | `GET /internal/agent-context` | harness → pod | `agent-context` initContainer |
 | Build artifacts | `POST /internal/sandbox-artifacts` | pod → harness | tail of the run script |
 
 A `toEndpoints` identity rule in *both* egress policies scopes sandbox → harness
 traffic to the harness Pod's namespace + labels — an identity selector, not a
-CIDR hole — so all three channels stay reachable under strict or open egress.
+CIDR hole — so both channels stay reachable under strict or open egress. The
+agent context needs no channel: it is the first line of the prompt Secret's file
+(the stdin frame agentic-pi reads with `--stdin-secrets`).
 
 ## 5 · Least-privilege Role
 

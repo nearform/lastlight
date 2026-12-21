@@ -1,19 +1,21 @@
 import { EventEmitter } from "events";
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import type { Hono } from "hono";
 import type { Connector, EventEnvelope } from "../types.js";
 import type { JiraConfig } from "../../config/config.js";
 import { JiraApiError, JiraRateLimitError, type JiraClient } from "../../engine/jira/client.js";
 import { markdownToAdf } from "../../engine/jira/adf.js";
 import { logger } from "../../logging/logger.js";
+import { ReplayCache, SMALL_WEBHOOK_MAX_BODY_BYTES, webhookBodyLimit, webhookMaxBodyBytes } from "../webhook-ingress.js";
 import { buildJiraEnvelopeFields, screenJiraDelivery } from "./normalize.js";
 import { JIRA_CONTEXT_COMMENTS } from "../../engine/jira/ticket-context.js";
 import type { JiraHealth } from "../../engine/jira/health.js";
 
 const log = logger("jira");
 
-/** How many delivery ids to remember for dedup. */
-const SEEN_LIMIT = 1000;
+/** How many delivery keys to remember for dedup, and for how long. */
+const SEEN_LIMIT = 10_000;
+const SEEN_TTL_MS = 24 * 60 * 60 * 1000;
 /**
  * The waits before each retry of a ticket read that failed transiently — three
  * attempts over ~7s, enough for a brief Jira blip. Jira already has its 200, so
@@ -51,8 +53,7 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
   readonly name = "jira";
   private readonly cfg: JiraConnectorConfig;
   private botAccountId: string | null = null;
-  private seen = new Set<string>();
-  private seenOrder: string[] = [];
+  private seen = new ReplayCache(SEEN_TTL_MS, SEEN_LIMIT);
 
   constructor(cfg: JiraConnectorConfig) {
     super();
@@ -70,7 +71,9 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
   }
 
   private mountRoute(app: Hono): void {
-    app.post("/webhooks/jira", async (c) => {
+    // Jira payloads are small: refuse a large body before it is buffered or hashed.
+    const limit = webhookBodyLimit(webhookMaxBodyBytes(SMALL_WEBHOOK_MAX_BODY_BYTES));
+    app.post("/webhooks/jira", limit, async (c) => {
       const raw = Buffer.from(await c.req.arrayBuffer());
       if (!verifyJiraSignature(raw, c.req.header("x-hub-signature") ?? "", this.cfg.jira.webhookSecret)) {
         this.cfg.health?.signatureRejected();
@@ -82,22 +85,31 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       } catch {
         return c.json({ error: "Invalid JSON" }, 400);
       }
-      const deliveryId = c.req.header("x-atlassian-webhook-identifier") ?? fallbackDeliveryId(payload);
-      if (this.markSeen(deliveryId)) return c.body(null, 200);
+      // The header id is unsigned, so it only labels the delivery in logs; the
+      // dedup key is built from fields inside the signed body, so a replayed
+      // body is a repeat whatever header it carries.
+      const dedupKey = signedDedupKey(payload, raw);
+      const deliveryId = c.req.header("x-atlassian-webhook-identifier") ?? dedupKey;
+      if (this.markSeen(dedupKey)) {
+        log.info("Dropped a repeated Jira delivery", { deliveryId });
+        return c.body(null, 200);
+      }
       // Ack now, work after: reading the ticket must not hold Jira's request.
       setImmediate(() => {
-        this.handle(payload, deliveryId).catch((err) => log.error("Jira event handler error", { err }));
+        this.handle(payload, deliveryId, dedupKey).catch((err) => log.error("Jira event handler error", { err }));
       });
       return c.body(null, 200);
     });
   }
 
-  private async handle(payload: unknown, deliveryId: string): Promise<void> {
+  private async handle(payload: unknown, deliveryId: string, dedupKey: string): Promise<void> {
     const { jira, client, botName } = this.cfg;
     const botAccountId = await this.resolveBotAccountId();
     // Without our own id we can't drop our own events, so drop everything.
     if (!botAccountId) {
       log.warn("Dropping Jira event: the bot's accountId is unknown", { deliveryId });
+      // Not consumed: a redelivery of it is handled once the id resolves.
+      this.forget(dedupKey);
       return;
     }
     const screened = screenJiraDelivery(payload, {
@@ -143,7 +155,7 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
         if (wait === undefined || !isTransient(err)) {
           log.warn("Dropped Jira event: couldn't read the ticket", { deliveryId, key: candidate.key, attempt, err });
           // Not consumed: a redelivery of it is handled, not taken for a duplicate.
-          this.forget(deliveryId);
+          this.forget(dedupKey);
           return;
         }
         log.info("Couldn't read the Jira ticket; retrying", { deliveryId, key: candidate.key, attempt, waitMs: wait, err });
@@ -207,19 +219,13 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
   }
 
   /** Undo {@link markSeen} for a delivery that wasn't handled. */
-  private forget(id: string): void {
-    if (!this.seen.delete(id)) return;
-    const i = this.seenOrder.indexOf(id);
-    if (i >= 0) this.seenOrder.splice(i, 1);
+  private forget(key: string): void {
+    this.seen.forget(key);
   }
 
-  /** Record a delivery id; true if it was already seen (a redelivery). */
-  private markSeen(id: string): boolean {
-    if (this.seen.has(id)) return true;
-    this.seen.add(id);
-    this.seenOrder.push(id);
-    if (this.seenOrder.length > SEEN_LIMIT) this.seen.delete(this.seenOrder.shift()!);
-    return false;
+  /** Record a delivery key; true if it was seen in the last 24 h (a redelivery). */
+  private markSeen(key: string): boolean {
+    return this.seen.checkAndMark(key);
   }
 }
 
@@ -245,13 +251,31 @@ export function verifyJiraSignature(raw: Buffer, header: string, secret: string)
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** A dedup key for a delivery with no identifier header: event + subject + timestamp. */
-function fallbackDeliveryId(payload: unknown): string {
+/**
+ * The dedup key for a delivery, built only from fields inside the signed body:
+ * the event, its timestamp, the issue and comment ids, the comment's (else the
+ * issue's) `updated` time and the changelog id. Jira's redelivery of an event
+ * carries the same body, so it maps to the same key.
+ */
+export function signedDedupKey(payload: unknown, raw: Buffer): string {
   const p = (payload ?? {}) as {
-    webhookEvent?: string;
-    timestamp?: number;
-    issue?: { id?: string };
-    comment?: { id?: string };
+    webhookEvent?: unknown;
+    timestamp?: unknown;
+    issue?: { id?: unknown; fields?: { updated?: unknown } };
+    comment?: { id?: unknown; updated?: unknown };
+    changelog?: { id?: unknown };
   };
-  return `${p.webhookEvent}:${p.comment?.id ?? p.issue?.id}:${p.timestamp}`;
+  const parts = [
+    p.webhookEvent,
+    p.timestamp,
+    p.issue?.id,
+    p.comment?.id,
+    p.comment?.updated ?? p.issue?.fields?.updated,
+    p.changelog?.id,
+  ];
+  // Nothing identifying in the body: fall back to the body's own digest.
+  if (parts.every((v) => v === undefined || v === null || v === "")) {
+    return `sha256:${createHash("sha256").update(raw).digest("hex")}`;
+  }
+  return parts.map((v) => (v === undefined || v === null ? "" : String(v))).join("|");
 }

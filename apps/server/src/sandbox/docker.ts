@@ -1,8 +1,8 @@
 import { execFileSync, execFile as execFileCb, spawn } from "child_process";
 import { promisify } from "util";
-import { existsSync, readFileSync } from "fs";
-import { dirname, isAbsolute, join, relative, resolve } from "path";
+import { join, resolve } from "path";
 import { createHash, randomUUID } from "crypto";
+import { availableParallelism } from "os";
 import { AGENTIC_PROFILES, type GitAccessProfile } from "../engine/github/profiles.js";
 import { logger } from "../logging/logger.js";
 import { CGROUP_USAGE_SCRIPT, parseUsageLine, type ResourceUsage } from "./resource-usage.js";
@@ -14,7 +14,9 @@ import {
   SERVICE_LABEL_SELECTOR,
 } from "./service-containers-docker.js";
 import { ABORTED_EXIT_CODE, SandboxAbortedError, whenAborted } from "./abort.js";
-import { STDIN_SECRETS_FLAG, agentStdin } from "./stdin-secrets.js";
+import { STDIN_SECRETS_FLAG, agentStdin, hasStdinFrame, type StdinAgentContext } from "./stdin-secrets.js";
+import { SANDBOX_NETWORKS, defaultSandboxNetworkName, type SandboxEgressMode } from "./sandbox-networks.js";
+import { createLineSplitter } from "./line-splitter.js";
 
 const execFileAsync = promisify(execFileCb);
 const log = logger("sandbox");
@@ -28,7 +30,8 @@ const log = logger("sandbox");
  *
  * Volumes mounted at runtime:
  * - Task worktree (/home/agent/workspace): per-task git repo
- * - Shared package-manager download cache (/cache)
+ * - The owner's package-manager download cache (/cache), when the phase is for
+ *   a trusted repo (see {@link pkgCacheVolume})
  * - Per-repo toolchain download cache (/repo-cache), when the phase is for one
  *   trusted repo (see {@link repoCacheVolume})
  *
@@ -71,25 +74,198 @@ export interface SandboxConfig {
    */
   memoryLimit?: string;
   /**
-   * Docker network to attach the sandbox container to. Defaults to
-   * `LASTLIGHT_SANDBOX_NETWORK` env var or `lastlight_sandbox-egress`
-   * (the `internal: true` network declared in docker-compose.yml). The
-   * sandbox can only reach the public internet through the nginx-egress
-   * firewall sidecars on this network.
+   * The phase's egress mode. Picks the docker network the container joins
+   * (`sandbox-strict` or `sandbox-open`, see `sandbox-networks.ts`) and the
+   * coredns sidecar on it that answers the container's DNS (`--dns`). A strict
+   * sandbox is not on the open network at all, so it cannot reach the open
+   * firewall whatever it dials. Default: strict.
+   *
+   * No proxy env vars are injected — the sandbox has no idea a firewall is
+   * in front of it. Works for every SDK regardless of whether it honours
+   * HTTP_PROXY / HTTPS_PROXY.
+   */
+  egressMode?: SandboxEgressMode;
+  /**
+   * Docker network override. Defaults to {@link sandboxNetworkFor} for
+   * `egressMode`.
    */
   network?: string;
   /**
-   * IP of the coredns sidecar this sandbox uses as its DNS resolver.
-   * `coredns-strict` (172.30.0.10) returns the strict-nginx IP for
-   * allowlisted hosts and NXDOMAIN for everything else; `coredns-open`
-   * (172.30.0.11) returns the open-nginx IP for any hostname (minus a
-   * small SSRF deny set). Passed to `docker run` as `--dns <ip>`.
-   *
-   * No env vars are injected — the sandbox has no idea a firewall is
-   * in front of it. Works for every SDK regardless of whether it
-   * honours HTTP_PROXY / HTTPS_PROXY.
+   * Override of the coredns IP passed as `--dns`. Defaults to
+   * `LASTLIGHT_DNS_STRICT` / `LASTLIGHT_DNS_OPEN`, else the mode's coredns
+   * sidecar address.
    */
   dnsIp?: string;
+  /**
+   * Per-sandbox process cap (`--pids-limit`). Default 4096; override with the
+   * `SANDBOX_PIDS_LIMIT` env var.
+   */
+  pidsLimit?: number;
+}
+
+/** Default `--pids-limit` for a sandbox container (a fork bomb stops here). */
+export const DEFAULT_SANDBOX_PIDS_LIMIT = 4096;
+/**
+ * The capabilities the sandbox entrypoint needs while it is still root: chown
+ * the workspace and caches to `agent` (CHOWN), create and remove entries in
+ * agent-owned directories (DAC_OVERRIDE, FOWNER), and drop to `agent` with gosu
+ * (SETUID, SETGID). Every other capability is dropped. Processes run as
+ * `agent` (the agent, `docker exec --user agent`) hold none of them.
+ */
+export const SANDBOX_CAP_ADD = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"] as const;
+
+/** `docker run` flags every sandbox container gets: no capabilities beyond the entrypoint's, no privilege gain, a process cap. */
+export function sandboxHardeningArgs(pidsLimit: number): string[] {
+  return [
+    "--cap-drop", "ALL",
+    ...SANDBOX_CAP_ADD.flatMap((cap) => ["--cap-add", cap]),
+    "--security-opt", "no-new-privileges",
+    "--pids-limit", String(pidsLimit),
+  ];
+}
+
+/** The `--pids-limit` for a sandbox: `SANDBOX_PIDS_LIMIT` when it is a positive integer, else the default. */
+export function resolveSandboxPidsLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SANDBOX_PIDS_LIMIT?.trim();
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) return n;
+    log.warn("Ignoring SANDBOX_PIDS_LIMIT: not a positive integer", { value: raw, default: DEFAULT_SANDBOX_PIDS_LIMIT });
+  }
+  return DEFAULT_SANDBOX_PIDS_LIMIT;
+}
+
+/**
+ * Default `--cpus` for a sandbox: half the host's cores (at least one), so one
+ * run can never take every core from the harness and the other runs.
+ */
+export function defaultSandboxCpus(): number {
+  return Math.max(1, Math.floor(availableParallelism() / 2));
+}
+
+/** The `--cpus` for a sandbox: `SANDBOX_CPUS` when it is a positive number, else {@link defaultSandboxCpus}. */
+export function resolveSandboxCpus(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.SANDBOX_CPUS?.trim();
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return raw;
+    log.warn("Ignoring SANDBOX_CPUS: not a positive number", { value: raw, default: defaultSandboxCpus() });
+  }
+  return String(defaultSandboxCpus());
+}
+
+/** Default cap on a sandbox's writable layer (`--storage-opt size=`), where the storage driver supports it. */
+export const DEFAULT_SANDBOX_DISK_SIZE = "20g";
+/** Default size of the tmpfs `/tmp` a sandbox gets when the writable layer can't be capped. */
+export const DEFAULT_SANDBOX_TMP_SIZE = "2g";
+const SIZE_RE = /^[1-9][0-9]*[kmg]?$/i;
+
+function sizeFromEnv(name: string, fallback: string, env: NodeJS.ProcessEnv): string {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  if (SIZE_RE.test(raw)) return raw;
+  log.warn(`Ignoring ${name}: not a size like 20g or 512m`, { value: raw, default: fallback });
+  return fallback;
+}
+
+/**
+ * Storage drivers that enforce `--storage-opt size=` (overlay2 only on xfs
+ * with `pquota`, where anything else refuses the option at create time). The
+ * containerd image store's `overlayfs` snapshotter accepts the option and
+ * ignores it, so it never counts.
+ */
+const QUOTA_DRIVERS = new Set(["overlay2", "btrfs", "zfs", "devicemapper", "windowsfilter"]);
+
+/**
+ * Whether the daemon caps a container's writable layer. Probed once per
+ * process: the storage driver must be one that enforces the option, and a
+ * throwaway `docker create` carrying it must succeed.
+ */
+let storageQuotaSupported: boolean | undefined;
+let storageQuotaWarned = false;
+
+/** Forget the probe result (tests). */
+export function resetStorageQuotaProbe(): void {
+  storageQuotaSupported = undefined;
+  storageQuotaWarned = false;
+}
+
+function probeStorageQuota(image: string, size: string): boolean {
+  if (storageQuotaSupported !== undefined) return storageQuotaSupported;
+  const opts = { encoding: "utf-8" as const, stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"], timeout: 30_000 };
+  let driver = "";
+  try {
+    driver = execFileSync("docker", ["info", "--format", "{{.Driver}}"], opts).trim();
+  } catch {
+    /* unknown: treat as unsupported */
+  }
+  if (!QUOTA_DRIVERS.has(driver)) return (storageQuotaSupported = false);
+  const name = `lastlight-quota-probe-${randomUUID().slice(0, 8)}`;
+  try {
+    execFileSync("docker", ["create", "--name", name, "--storage-opt", `size=${size}`, image, "true"], opts);
+    storageQuotaSupported = true;
+  } catch {
+    storageQuotaSupported = false;
+  } finally {
+    try { execFileSync("docker", ["rm", "-f", name], { stdio: "ignore" }); } catch { /* not created */ }
+  }
+  return storageQuotaSupported;
+}
+
+/**
+ * Disk bounds for one sandbox. With a quota-capable storage driver the
+ * writable layer is capped (`SANDBOX_DISK_SIZE`, default 20g). Without one,
+ * `/tmp` becomes a sized tmpfs (`SANDBOX_TMP_SIZE`, default 2g; its pages
+ * count against the memory cap), and the rest of the writable layer and the
+ * workspace (a subpath of the data volume) stay bounded only by the host disk.
+ */
+export function sandboxDiskArgs(image: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const disk = sizeFromEnv("SANDBOX_DISK_SIZE", DEFAULT_SANDBOX_DISK_SIZE, env);
+  if (probeStorageQuota(image, disk)) return ["--storage-opt", `size=${disk}`];
+  if (!storageQuotaWarned) {
+    storageQuotaWarned = true;
+    log.warn("The docker storage driver can't cap a container's disk: sandboxes get a sized tmpfs /tmp only", {
+      fix: "run the docker data root on xfs with pquota (overlay2) to cap each sandbox's writable layer",
+    });
+  }
+  return ["--tmpfs", `/tmp:rw,nosuid,nodev,size=${sizeFromEnv("SANDBOX_TMP_SIZE", DEFAULT_SANDBOX_TMP_SIZE, env)}`];
+}
+
+let legacyNetworkWarned = false;
+
+/**
+ * The docker network a sandbox of `mode` joins.
+ *
+ * `LASTLIGHT_SANDBOX_NETWORK_STRICT` / `LASTLIGHT_SANDBOX_NETWORK_OPEN` name
+ * them; unset, the compose defaults (`lastlight_sandbox-strict`,
+ * `lastlight_sandbox-open`). The value `default` keeps the container on
+ * docker's default bridge, for a harness run outside docker-compose.
+ *
+ * The old single `LASTLIGHT_SANDBOX_NETWORK` still sets the STRICT network
+ * (with a deprecation warning). Its `default` value applies to both modes,
+ * since it means "no compose networks here".
+ */
+export function sandboxNetworkFor(mode: SandboxEgressMode, env: NodeJS.ProcessEnv = process.env): string {
+  const own = mode === "strict" ? env.LASTLIGHT_SANDBOX_NETWORK_STRICT : env.LASTLIGHT_SANDBOX_NETWORK_OPEN;
+  if (own) return own;
+  const legacy = env.LASTLIGHT_SANDBOX_NETWORK;
+  if (legacy) {
+    if (!legacyNetworkWarned) {
+      legacyNetworkWarned = true;
+      log.warn("LASTLIGHT_SANDBOX_NETWORK is deprecated; it now sets only the strict sandbox network", {
+        replacement: "LASTLIGHT_SANDBOX_NETWORK_STRICT / LASTLIGHT_SANDBOX_NETWORK_OPEN",
+        value: legacy,
+      });
+    }
+    if (mode === "strict" || legacy === "default") return legacy;
+  }
+  return defaultSandboxNetworkName(mode);
+}
+
+/** The coredns IP a sandbox of `mode` resolves through (`LASTLIGHT_DNS_*` override, else the sidecar). */
+export function sandboxDnsFor(mode: SandboxEgressMode, env: NodeJS.ProcessEnv = process.env): string {
+  const override = mode === "open" ? env.LASTLIGHT_DNS_OPEN : env.LASTLIGHT_DNS_STRICT;
+  return override || SANDBOX_NETWORKS[mode].corednsIp;
 }
 
 export interface SandboxInfo {
@@ -117,7 +293,7 @@ export type WorkspaceMount =
   | { type: "volume-subpath"; volume: string; subpath: string };
 
 const WORKSPACE_DIR = "/home/agent/workspace";
-/** Shared package-manager download cache mount (issue #107). */
+/** The owner's package-manager download cache mount (issue #107). */
 const PKG_CACHE_DIR = "/cache";
 /** Per-repo toolchain download cache mount (Cargo, Go modules, Gradle, Maven). */
 const REPO_CACHE_DIR = "/repo-cache";
@@ -125,9 +301,8 @@ const REPO_CACHE_DIR = "/repo-cache";
 /**
  * The docker named volume holding one repo's toolchain download caches.
  *
- * These caches are NOT safe to share the way `/cache` is. npm / pnpm / yarn /
- * uv check every tarball against the lockfile's hash, so a poisoned entry is
- * rejected, but these hold content that runs: a Gradle user home executes every
+ * These caches are not shared even across one owner's repos the way `/cache`
+ * is ({@link pkgCacheVolume}), because they hold content that runs: a Gradle user home executes every
  * script in `init.d/`, a `CARGO_HOME/config.toml` can set `build.rustc-wrapper`,
  * and Maven's local repository is trusted without verification. On a shared
  * volume one repo's agent could plant code that runs in another repo's sandbox
@@ -143,9 +318,47 @@ export function repoCacheVolume(owner: string, repo: string): string {
   const full = `${owner}/${repo}`.toLowerCase();
   const slug = full.replace(/[^a-z0-9_.-]+/g, "-").slice(0, 80);
   const hash = createHash("sha256").update(full).digest("hex").slice(0, 10);
-  const prefix = process.env.LASTLIGHT_REPO_CACHE_VOLUME_PREFIX || "lastlight_repo-cache";
-  return `${prefix}-${slug}-${hash}`;
+  return `${repoCacheVolumePrefix()}-${slug}-${hash}`;
 }
+
+/** Default name prefix of the per-owner package cache volumes. */
+export const DEFAULT_PKG_CACHE_VOLUME_PREFIX = "lastlight_pkg-cache";
+/** Default name prefix of the per-repo toolchain cache volumes. */
+export const DEFAULT_REPO_CACHE_VOLUME_PREFIX = "lastlight_repo-cache";
+
+/** The per-owner package cache volume prefix (`LASTLIGHT_PKG_CACHE_VOLUME_PREFIX` override). */
+export function pkgCacheVolumePrefix(env: NodeJS.ProcessEnv = process.env): string {
+  return env.LASTLIGHT_PKG_CACHE_VOLUME_PREFIX || DEFAULT_PKG_CACHE_VOLUME_PREFIX;
+}
+
+/** The per-repo toolchain cache volume prefix (`LASTLIGHT_REPO_CACHE_VOLUME_PREFIX` override). */
+export function repoCacheVolumePrefix(env: NodeJS.ProcessEnv = process.env): string {
+  return env.LASTLIGHT_REPO_CACHE_VOLUME_PREFIX || DEFAULT_REPO_CACHE_VOLUME_PREFIX;
+}
+
+/**
+ * The docker named volume holding one GitHub owner's package-manager download
+ * caches (npm, pnpm, yarn, uv), mounted at `/cache`.
+ *
+ * One volume per OWNER, not one for the whole host. A sandbox runs repository
+ * code with write access to this cache, and the pnpm store and the yarn classic
+ * cache are trusted on read, so a volume shared across owners would let one
+ * owner's repository plant package content that another owner's sandbox
+ * installs and runs with that owner's token. Repos under one owner share it:
+ * they already share an App installation, and per-repo volumes would re-download
+ * every dependency once per repo.
+ *
+ * Same shape as {@link repoCacheVolume}: the lowercased owner slugged, plus a
+ * short hash so two owners that slug the same never share a volume.
+ */
+export function pkgCacheVolume(owner: string): string {
+  const key = owner.toLowerCase();
+  const slug = key.replace(/[^a-z0-9_.-]+/g, "-").slice(0, 80);
+  const hash = createHash("sha256").update(key).digest("hex").slice(0, 10);
+  return `${pkgCacheVolumePrefix()}-${slug}-${hash}`;
+}
+
+let legacyPkgCacheWarned = false;
 
 export class DockerSandbox {
   private config: SandboxConfig;
@@ -169,6 +382,13 @@ export class DockerSandbox {
      * {@link repoCacheVolume}.
      */
     repoCache?: { owner: string; repo: string };
+    /**
+     * The owner whose package-manager download cache this sandbox may use.
+     * Omitted under the same rule as `repoCache` (no repo, or a fork PR): the
+     * sandbox then keeps each package manager's default, per-container cache.
+     * See {@link pkgCacheVolume}.
+     */
+    pkgCache?: { owner: string };
   }): Promise<SandboxInfo> {
     const containerName = `lastlight-sandbox-${opts.taskId}-${randomUUID().slice(0, 8)}`;
     const worktreePath = resolve(opts.worktreePath);
@@ -191,37 +411,45 @@ export class DockerSandbox {
       );
     }
 
-    // Shared package-manager cache, mounted at /cache and shared across every
-    // sandbox (issue #107). Each ecosystem's download cache is content-
-    // addressed, so sharing across repos is safe and avoids re-fetching the
-    // same tarballs on every run. We point npm / pnpm / yarn at subdirs of it
-    // via env below; the entrypoint chowns them to the agent user. This is the
-    // *download* cache only — per-workspace `node_modules` stays per-workspace
-    // (a shared store can't hardlink across separate container mounts anyway).
+    // The owner's package-manager download cache, mounted at /cache (issue
+    // #107). One volume per GitHub owner (see pkgCacheVolume for why it is not
+    // shared across owners), never for a fork PR. We point npm / pnpm / yarn / uv
+    // at subdirs of it via env below; the entrypoint chowns them to the agent
+    // user. This is the *download* cache only — per-workspace `node_modules`
+    // stays per-workspace (a shared store can't hardlink across separate
+    // container mounts anyway). A Docker named volume, auto-created on first
+    // use; the sandbox sweep removes one unused for 30 days
+    // (cache-volume-prune.ts).
     //
-    // A Docker named volume (auto-created on first use); override the name with
-    // LASTLIGHT_PKG_CACHE_VOLUME. In local path-mode this is still a named
-    // volume — it needs no host-path view, so the volume/bind split that the
-    // workspace mount needs doesn't apply here.
-    const pkgCacheVolume = process.env.LASTLIGHT_PKG_CACHE_VOLUME || "lastlight_pkg-cache";
-    dockerArgs.push("-v", `${pkgCacheVolume}:${PKG_CACHE_DIR}`);
-    // Point each package manager at its shared subdir. npm reads npm_config_cache;
-    // pnpm reads npm-style env config (npm_config_store_dir → store-dir); yarn
-    // (classic + berry) reads YARN_CACHE_FOLDER; uv (python `type: script`
-    // phases) reads UV_CACHE_DIR. The agent already picks the PM from the repo's
-    // lockfile (see skills/pr-review/SKILL.md), so all are wired regardless of
-    // which one a given repo uses.
-    dockerArgs.push(
-      "-e", `npm_config_cache=${PKG_CACHE_DIR}/npm`,
-      "-e", `npm_config_store_dir=${PKG_CACHE_DIR}/pnpm`,
-      "-e", `YARN_CACHE_FOLDER=${PKG_CACHE_DIR}/yarn`,
-      "-e", `UV_CACHE_DIR=${PKG_CACHE_DIR}/uv`,
-      // uv resolves PEP 723 deps from PyPI (pypi.org / pythonhosted.org are in
-      // the strict egress allowlist). Pin it to the baked-in system python3 so
-      // it never tries to fetch a managed interpreter from astral.sh / GitHub
-      // (not guaranteed reachable under strict egress).
-      "-e", "UV_PYTHON_DOWNLOADS=never",
-    );
+    // The env is set only alongside the mount: without it the package managers
+    // keep their defaults in the agent's home, which the agent can write.
+    if (process.env.LASTLIGHT_PKG_CACHE_VOLUME && !legacyPkgCacheWarned) {
+      legacyPkgCacheWarned = true;
+      log.warn("LASTLIGHT_PKG_CACHE_VOLUME is no longer used; package caches are per owner", {
+        replacement: "LASTLIGHT_PKG_CACHE_VOLUME_PREFIX",
+        value: process.env.LASTLIGHT_PKG_CACHE_VOLUME,
+      });
+    }
+    if (opts.pkgCache) {
+      dockerArgs.push("-v", `${pkgCacheVolume(opts.pkgCache.owner)}:${PKG_CACHE_DIR}`);
+      // npm reads npm_config_cache; pnpm reads npm-style env config
+      // (npm_config_store_dir → store-dir); yarn (classic + berry) reads
+      // YARN_CACHE_FOLDER; uv (python `type: script` phases) reads UV_CACHE_DIR.
+      // The agent picks the PM from the repo's lockfile (see
+      // skills/pr-review/SKILL.md), so all are wired regardless of which one a
+      // given repo uses.
+      dockerArgs.push(
+        "-e", `npm_config_cache=${PKG_CACHE_DIR}/npm`,
+        "-e", `npm_config_store_dir=${PKG_CACHE_DIR}/pnpm`,
+        "-e", `YARN_CACHE_FOLDER=${PKG_CACHE_DIR}/yarn`,
+        "-e", `UV_CACHE_DIR=${PKG_CACHE_DIR}/uv`,
+      );
+    }
+    // uv resolves PEP 723 deps from PyPI (pypi.org / pythonhosted.org are in
+    // the strict egress allowlist). Pin it to the baked-in system python3 so
+    // it never tries to fetch a managed interpreter from astral.sh / GitHub
+    // (not guaranteed reachable under strict egress).
+    dockerArgs.push("-e", "UV_PYTHON_DOWNLOADS=never");
 
     // Toolchain download caches for the JVM, Rust and Go, on a volume of this
     // repo's own (see repoCacheVolume for why they can't join /cache). Without
@@ -240,22 +468,14 @@ export class DockerSandbox {
       );
     }
 
-    // Resolve git mounts for worktrees (if .git is a file pointing elsewhere).
-    // In volume-subpath mode these are still emitted as bind mounts; the
-    // gitMounts path is only hit for git worktrees that live alongside the
-    // sandbox in the same data dir, so for the named-volume case the
-    // sources would also be invisible from the daemon's view. The codebase
-    // doesn't currently exercise that combination — pre-clones always
-    // produce a real .git directory inside worktreePath — so leaving the
-    // bind form here keeps the existing path mode working without adding
-    // dead complexity to the named-volume path. If we ever wire a real
-    // git worktree under volume mode this needs the same translation.
-    const gitMounts = this.resolveGitMounts(worktreePath).flatMap((m) => ["-v", m]);
-    dockerArgs.push(...gitMounts);
+    // The workspace (and the caches above) are the ONLY mounts. Nothing inside
+    // the workspace — a `.git` file's `gitdir:` pointer included — may add one:
+    // the agent writes that tree, so a mount derived from it would let one run
+    // reach paths outside its own workspace.
 
     // Env flags — passed to entrypoint for MCP config template expansion.
-    // No proxy env (HTTPS_PROXY etc.) is injected: the sandbox-egress
-    // network has no route to the public internet, and the coredns
+    // No proxy env (HTTPS_PROXY etc.) is injected: the sandbox networks
+    // have no route to the public internet, and the coredns
     // sidecar referenced by --dns below sinkholes allowlisted hosts to
     // the nginx-egress firewall IP. Clients dial real hostnames; the
     // network routes them transparently. See egress-firewall-config.ts.
@@ -267,32 +487,30 @@ export class DockerSandbox {
     // same value so swap can't be used to silently exceed the cap.
     const memoryLimit = this.config.memoryLimit || "8g";
 
-    // Network attachment. Default is the `internal: true` sandbox-egress
-    // network declared in docker-compose.yml, which has no host route —
-    // the only outbound path is through nginx-egress, reached via the
-    // DNS sinkhole. Override via LASTLIGHT_SANDBOX_NETWORK for setups
-    // (local dev, alt orchestration) where the harness was started
-    // outside docker-compose and the network hasn't been created.
-    const network =
-      this.config.network ||
-      process.env.LASTLIGHT_SANDBOX_NETWORK ||
-      "lastlight_sandbox-egress";
+    // Network attachment: one of the two `internal: true` networks declared
+    // in docker-compose.yml, picked by the phase's egress mode. Neither has a
+    // host route; the only outbound path is the firewall on that network,
+    // reached via its DNS sinkhole. A strict sandbox is not on the open
+    // network, so it cannot reach the open firewall by IP either.
+    const mode: SandboxEgressMode = this.config.egressMode ?? "strict";
+    const network = this.config.network || sandboxNetworkFor(mode);
     const networkArgs = network === "default" ? [] : ["--network", network];
 
-    // DNS resolver. Points at coredns-strict or coredns-open depending on
-    // the phase's egress policy. The whole filtering scheme hinges on
-    // this — every name lookup happens against our sinkhole, and
-    // allowlisted hosts get answered with the nginx-egress IP rather
-    // than the real one.
-    const dnsArgs = this.config.dnsIp ? ["--dns", this.config.dnsIp] : [];
+    // DNS resolver: the coredns sidecar on that network. Every name lookup
+    // happens against our sinkhole, and permitted hosts get answered with
+    // the firewall's IP rather than the real one.
+    const dnsArgs = ["--dns", this.config.dnsIp || sandboxDnsFor(mode)];
 
-    // The entrypoint runs as root to fix permissions, then drops to agent via gosu.
-    // No --user flag needed.
+    // The entrypoint runs as root to fix permissions, then drops to agent via
+    // gosu. No --user flag needed. It keeps only the capabilities that needs.
     const args = [
       "run", "-d",
       "--name", containerName,
       "--memory", memoryLimit,
       "--memory-swap", memoryLimit,
+      "--cpus", resolveSandboxCpus(),
+      ...sandboxDiskArgs(this.config.imageName),
+      ...sandboxHardeningArgs(this.config.pidsLimit ?? resolveSandboxPidsLimit()),
       ...networkArgs,
       ...dnsArgs,
       ...envFlags,
@@ -424,6 +642,11 @@ export class DockerSandbox {
        * (`sandbox/stdin-secrets.ts`) before the prompt — never env or argv.
        */
       stdinSecrets?: Record<string, string>;
+      /**
+       * The run's agent context (`RunAgentOpts.agentContext`): rides the same
+       * stdin frame, so nothing is written into the workspace for it.
+       */
+      agentContext?: StdinAgentContext;
       /** Called for each newline-terminated stdout line as it arrives. */
       onLine?: (line: string) => void;
       /** Kills the run like its timeout does, rejecting with `SandboxAbortedError` (`sandbox/abort.ts`). */
@@ -508,9 +731,10 @@ export class DockerSandbox {
       }
       extraArgs.push("--extension", path);
     }
-    if (opts.stdinSecrets !== undefined) extraArgs.push(STDIN_SECRETS_FLAG);
+    const frame = { secrets: opts.stdinSecrets, agentContext: opts.agentContext };
+    if (hasStdinFrame(frame)) extraArgs.push(STDIN_SECRETS_FLAG);
     // Built before the spawn so a bad name fails the turn with nothing started.
-    const stdin = agentStdin(prompt, opts.stdinSecrets);
+    const stdin = agentStdin(prompt, frame);
     if (!/^[A-Za-z0-9/_.-]+$/.test(model)) {
       throw new Error(`Refusing to pass model "${model}" — bad charset`);
     }
@@ -567,7 +791,7 @@ export class DockerSandbox {
       child.stdin.write(stdin);
       child.stdin.end();
       let stderrTail = "";
-      let buf = "";
+      const lines = opts?.onLine ? createLineSplitter(opts.onLine) : undefined;
       // Set once a timeout or abort starts stopping the run: the agent may exit
       // on the TERM below first, and that exit must not settle the promise.
       let stopping = false;
@@ -595,18 +819,8 @@ export class DockerSandbox {
 
       child.stdout.setEncoding("utf-8");
       child.stdout.on("data", (chunk: string) => {
-        if (!opts?.onLine) return;
-        // Emit complete lines to the caller as they arrive — keeps a partial
-        // tail in `buf` for the next chunk.
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.length > 0) {
-            try { opts.onLine(line); } catch { /* swallow listener errors */ }
-          }
-        }
+        // Emit complete (capped) lines to the caller as they arrive.
+        lines?.push(chunk);
       });
 
       child.stderr.setEncoding("utf-8");
@@ -629,10 +843,7 @@ export class DockerSandbox {
         clearTimeout(timer);
         detachAbort();
         // Flush any trailing partial line
-        if (buf.length > 0 && opts?.onLine) {
-          try { opts.onLine(buf); } catch { /* ignore */ }
-          buf = "";
-        }
+        lines?.flush();
         if (code === 0) {
           resolvePromise();
         } else {
@@ -711,19 +922,9 @@ export class DockerSandbox {
       stream: (argv, onLine) => {
         const child = spawn("docker", argsFor(argv), { stdio: ["pipe", "pipe", "pipe"] });
         child.stdin.end();
-        let buf = "";
+        const lines = createLineSplitter(onLine);
         child.stdout.setEncoding("utf-8");
-        child.stdout.on("data", (chunk: string) => {
-          buf += chunk;
-          let nl: number;
-          while ((nl = buf.indexOf("\n")) >= 0) {
-            const line = buf.slice(0, nl);
-            buf = buf.slice(nl + 1);
-            if (line.length > 0) {
-              try { onLine(line); } catch { /* a listener error must not end the stream */ }
-            }
-          }
-        });
+        child.stdout.on("data", (chunk: string) => lines.push(chunk));
         child.stderr.on("data", () => {});
         const done = new Promise<number>((r) => {
           child.on("close", (code) => r(code ?? 1));
@@ -788,7 +989,7 @@ export class DockerSandbox {
       const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
       let stdoutTail = "";
       let stderrTail = "";
-      let buf = "";
+      const lines = opts?.onLine ? createLineSplitter(opts.onLine) : undefined;
       let timedOut = false;
       let aborted = false;
 
@@ -805,16 +1006,7 @@ export class DockerSandbox {
       child.stdout.on("data", (chunk: string) => {
         stdoutTail += chunk;
         if (stdoutTail.length > STDOUT_TAIL_BYTES) stdoutTail = stdoutTail.slice(-STDOUT_TAIL_BYTES);
-        if (!opts?.onLine) return;
-        buf += chunk;
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.length > 0) {
-            try { opts.onLine(line); } catch { /* swallow listener errors */ }
-          }
-        }
+        lines?.push(chunk);
       });
 
       child.stderr.setEncoding("utf-8");
@@ -832,9 +1024,7 @@ export class DockerSandbox {
       child.on("close", (code) => {
         clearTimeout(timer);
         detachAbort();
-        if (buf.length > 0 && opts?.onLine) {
-          try { opts.onLine(buf); } catch { /* ignore */ }
-        }
+        lines?.flush();
         resolvePromise({
           exitCode: aborted ? ABORTED_EXIT_CODE : timedOut ? 124 : (code ?? 1),
           stdout: stdoutTail,
@@ -985,37 +1175,6 @@ export class DockerSandbox {
       await this.destroy(taskId);
     }
   }
-
-  private resolveGitMounts(worktreePath: string): string[] {
-    const gitPath = join(worktreePath, ".git");
-    if (!existsSync(gitPath)) return [];
-
-    try {
-      const content = readFileSync(gitPath, "utf-8").trim();
-      const match = content.match(/^gitdir:\s*(.+)$/);
-      if (match) {
-        // Resolve relative to the .git file location (not process cwd).
-        const gitdirPath = resolve(dirname(gitPath), match[1]);
-        const parentGitDir = resolve(gitdirPath, "..", "..");
-        const sandboxRoot = resolve(worktreePath, "..");
-        if (!isSubpath(sandboxRoot, parentGitDir)) {
-          log.warn("Blocking unsafe gitdir mount outside sandbox root", { parentGitDir });
-          return [];
-        }
-        if (!existsSync(parentGitDir)) {
-          log.warn("Skipping missing gitdir parent mount", { parentGitDir });
-          return [];
-        }
-        return [
-          `${gitPath}:${gitPath}`,
-          `${parentGitDir}:${parentGitDir}`,
-        ];
-      }
-    } catch { /* fall through */ }
-
-    // Normal repo clone with a real .git directory needs no extra mount.
-    return [];
-  }
 }
 
 function execCmd(cmd: string, args: string[], opts?: { timeout?: number }): string {
@@ -1028,11 +1187,6 @@ function execCmd(cmd: string, args: string[], opts?: { timeout?: number }): stri
 
 function execSafe(cmd: string, args: string[]): void {
   try { execFileSync(cmd, args, { stdio: "ignore" }); } catch { /* ignore */ }
-}
-
-function isSubpath(parent: string, child: string): boolean {
-  const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 /**

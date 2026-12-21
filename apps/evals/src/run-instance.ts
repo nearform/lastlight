@@ -227,8 +227,8 @@ export async function runInstance(inst: SweBenchInstance, opts: RunInstanceOptio
   // grade). Keeping these explicit avoids the old `!== "issue-triage"` binary
   // misclassifying pr-review as code-fix.
   const isPrReview = workflowName === "pr-review";
-  // `dependabot-pr-merge` decides a merge through the GitHub tools and never
-  // touches a checkout — production gives it no pre-clone either. Seeding it a
+  // `dependabot-pr-merge` reads the PR through the GitHub tools (the harness
+  // applies its labels and merge afterwards) and never touches a checkout — production gives it no pre-clone either. Seeding it a
   // workspace would be inventing a code path it does not have.
   const NO_WORKSPACE = new Set(["issue-triage", "dependabot-pr-merge"]);
   const isCodeFix = !isPrReview && !NO_WORKSPACE.has(workflowName);

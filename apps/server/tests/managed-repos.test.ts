@@ -20,6 +20,8 @@ import {
   REPO_APPROVAL_SETTING_KEY,
   setInstallationDiscoveryError,
   getInstallationDiscoveryFailures,
+  setStoredRepoIdPins,
+  repoIdConflict,
 } from '#src/managed-repos.js';
 import { setRuntimeConfig, resetRuntimeConfigForTests, type LastLightConfig } from '#src/config/config.js';
 
@@ -365,5 +367,39 @@ describe('installation discovery failures', () => {
     expect(getInstallationDiscoveryFailures()).toEqual(['other-org']);
     setInstallationRepos('7', ['other-org/x']);
     expect(getInstallationDiscoveryFailures()).toEqual([]);
+  });
+});
+
+describe('repository id pins (a reused owner/repo name)', () => {
+  afterEach(() => {
+    resetRuntimeConfigForTests();
+    resetInstallationReposForTests();
+  });
+
+  it('an approved name stops being managed once the grant lists it under another repository id', () => {
+    setRuntimeConfig({ managedRepos: ['acme/foo'], requireRepoApproval: true } as unknown as LastLightConfig);
+    setInstallationRepos('1', [{ name: 'acme/foo', id: 10 }]);
+    setStoredRepoIdPins({ 'acme/foo': 10 });
+    expect(isManagedRepo('acme/foo')).toBe(true);
+    expect(getAccessibleManagedRepos()).toEqual(['acme/foo']);
+
+    // The owner renamed or deleted it; someone else created the name and installed the App.
+    removeInstallationRepos('1', ['acme/foo']);
+    expect(isManagedRepo('acme/foo')).toBe(false);
+    addInstallationRepos('2', [{ name: 'acme/foo', id: 99 }]);
+    expect(isManagedRepo('acme/foo')).toBe(false);
+    expect(isManagedRepo('acme/foo', 99)).toBe(false);
+    expect(unmanagedReposInContext({ repo: 'acme/foo' })).toEqual(['acme/foo']);
+    expect(getAccessibleManagedRepos()).toEqual([]);
+    expect(repoIdConflict('acme/foo')).toBe(true);
+  });
+
+  it('a name with no pin, or a grant not loaded yet, is judged by name as before', () => {
+    setRuntimeConfig({ managedRepos: ['acme/foo'], requireRepoApproval: true } as unknown as LastLightConfig);
+    expect(isManagedRepo('acme/foo')).toBe(true);
+    setStoredRepoIdPins({ 'acme/foo': 10 });
+    expect(isManagedRepo('acme/foo')).toBe(true); // grant never loaded
+    setInstallationRepos('1', [{ name: 'acme/foo', id: 10 }]);
+    expect(isManagedRepo('acme/foo', 10)).toBe(true);
   });
 });

@@ -38,7 +38,7 @@
  */
 
 import { join, resolve, sep } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parseUntrustedYaml } from "./untrusted-yaml.js";
 import { providerByPrefix, oauthProviderByModelPrefix } from "./providers.js";
 import {
   DIAGNOSIS_CLASSES,
@@ -62,7 +62,7 @@ import {
   type NotificationsConfig,
   type ReviewPolicy,
 } from "./config-types.js";
-import { ImageAllowlist, parseServiceSpec } from "./sandbox-services.js";
+import { ImageAllowlist, MAX_SERVICE_PORTS, parseServiceSpec } from "./sandbox-services.js";
 import { isProfileName } from "./sandbox-profiles.js";
 
 // ---------------------------------------------------------------------------
@@ -595,7 +595,7 @@ export function parseRepoConfigYaml(
 ): { config?: Record<string, unknown>; warnings: RepoConfigWarning[] } {
   let parsed: unknown;
   try {
-    parsed = parseYaml(raw);
+    parsed = parseUntrustedYaml(raw);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return {
@@ -940,7 +940,8 @@ function sanitizeAutonomy(raw: unknown, policy: RepoConfigPolicy, warn: Warn): R
 // A handful of leaves are operator-only rather than clamped — they control spend
 // (`fix.escalateModelAfterAttempt`), a resource ceiling (`gate.maxTimeoutSeconds`,
 // `gate.phaseTimeoutSeconds`) or an escape hatch that a `max()` clamp would weld shut for CI-less repos
-// (`dependencies.minSettledChecks`). Those are reported as `key-not-allowed`,
+// (`dependencies.minSettledChecks`), or decide who the merge route acts for at all
+// (`dependencies.botLogins`). Those are reported as `key-not-allowed`,
 // the same code an operator narrowing `allowKeys` produces, because from the
 // repo's point of view it is the same answer: this key is not yours to set.
 
@@ -1195,10 +1196,15 @@ function sanitizeDependencies(
         break;
       }
       case "minSettledChecks":
-        // Operator-only (09 locked decision 18). §6.2 originally proposed
-        // `max(repo, operator)`, but that direction welds the escape hatch shut:
-        // a repo with no CI at all could only ever RAISE the number of settled
-        // checks an auto-merge needs, never lower it to 0.
+      // Operator-only (09 locked decision 18). §6.2 originally proposed
+      // `max(repo, operator)`, but that direction welds the escape hatch shut:
+      // a repo with no CI at all could only ever RAISE the number of settled
+      // checks an auto-merge needs, never lower it to 0.
+      case "botLogins":
+        // Operator-only: the list of PR authors the merge route acts for. There
+        // is no conservative direction a repo could be trusted with — adding a
+        // login admits that account's PRs to auto-merge, so the repo being
+        // merged into must never be the one that names who may be merged.
         warn(
           "key-not-allowed",
           path,
@@ -1518,7 +1524,7 @@ function sanitizeServices(
         `Ignored "${path}": the name must be lowercase alphanumeric with inner hyphens ` +
           `(no underscores — kubernetes rejects them as container names), and the service ` +
           `needs a literal "image" (no \${{ }} expressions), with optional string "env", ` +
-          `"ports" like "5433:5432", "healthCmd", "runAsUser".`,
+          `"ports" like "5433:5432" (at most ${MAX_SERVICE_PORTS}), "healthCmd", "runAsUser".`,
       );
       continue;
     }
@@ -1530,7 +1536,28 @@ function sanitizeServices(
       );
       continue;
     }
-    out[name] = value;
+    out[name] = serviceDeclaration(value as Record<string, unknown>);
+  }
+  return out;
+}
+
+/**
+ * A FRESH copy of a validated `services:` entry holding only the keys
+ * {@link parseServiceSpec} reads, so nothing else the repo wrote (an own
+ * `__proto__` key, an unknown nested block) reaches the merge or the run.
+ * The raw shape is kept (not the parsed spec) because consumers re-parse it.
+ */
+function serviceDeclaration(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of ["image", "ports", "healthCmd", "command", "runAsUser"] as const) {
+    if (!Object.hasOwn(value, key) || value[key] === undefined) continue;
+    const v = value[key];
+    out[key] = Array.isArray(v) ? [...v] : v;
+  }
+  if (isPlainObject(value.env)) {
+    const env: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value.env)) if (!isPrototypeKey(k)) env[k] = v;
+    out.env = env;
   }
   return out;
 }
@@ -1539,10 +1566,11 @@ function sanitizeServices(
  * `notifications:` — the only repo-settable block with NO clamp direction.
  *
  * Every other block here answers "is the repo asking to be looser than the
- * operator?". A Slack channel has no such ordering: it is routing, and the
- * repo's answer simply wins. What bounds it instead is the layer's trust rule
- * (default branch only, never a PR head) plus Slack itself — the bot can only
- * post where it has been invited. So the validation here is purely about
+ * operator?". A Slack channel has no such ordering: it is routing. What bounds
+ * it instead is the layer's trust rule (default branch only, never a PR head)
+ * plus the operator's allowlist, applied where the channel is resolved
+ * (core's `notify/repo-channel.ts`: the repo's `slack.repoChannels` entry or a
+ * `slack.allowedRepoChannels` listing). So the validation here is purely about
  * SHAPE: reject anything that isn't a plausible channel reference, so a typo
  * surfaces as a warning on the run row rather than as a silent `channel_not_found`
  * once a week.
@@ -1686,9 +1714,14 @@ export function mergeLayer(
   source: ConfigSource,
 ): void {
   for (const [key, incoming] of Object.entries(layer)) {
+    // A layer's keys come from YAML/JSON a repo wrote, where `__proto__` is an
+    // own key; recursing into it would merge onto Object.prototype.
+    if (isPrototypeKey(key)) continue;
     if (isPlainObject(incoming)) {
-      const childValue = isPlainObject(value[key]) ? (value[key] as Record<string, unknown>) : {};
-      const childSources = isPlainObject(sources[key]) ? (sources[key] as Record<string, unknown>) : {};
+      const ownValue = Object.hasOwn(value, key) ? value[key] : undefined;
+      const ownSources = Object.hasOwn(sources, key) ? sources[key] : undefined;
+      const childValue = isPlainObject(ownValue) ? ownValue : {};
+      const childSources = isPlainObject(ownSources) ? ownSources : {};
       mergeLayer(childValue, childSources, incoming, source);
       value[key] = childValue;
       sources[key] = childSources;
@@ -1789,6 +1822,8 @@ function shapeDependencies(raw: unknown): DependenciesConfig {
     requireSettledChecks: typeof node.requireSettledChecks === "boolean" ? node.requireSettledChecks : d.requireSettledChecks,
     minSettledChecks: num(node.minSettledChecks, d.minSettledChecks),
     auditComment: typeof node.auditComment === "boolean" ? node.auditComment : d.auditComment,
+    // Operator-only (dropped from a repo layer above), projected like the rest.
+    botLogins: Array.isArray(node.botLogins) ? stringList(node.botLogins).filter((l) => l.trim() !== "") : d.botLogins,
   };
 }
 
@@ -1940,6 +1975,11 @@ function sourceMap(raw: unknown): Record<string, ConfigSource> {
 
 function stringList(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** Keys whose assignment reaches an object's prototype chain instead of the object. */
+function isPrototypeKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

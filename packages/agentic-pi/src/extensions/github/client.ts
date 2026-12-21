@@ -69,6 +69,20 @@ function isLabelExisted(r: unknown): r is LabelExisted {
  * Strip those before spreading into an Octokit call so the API only sees
  * fields the agent meant to pass.
  */
+/**
+ * Copy only `keys` out of `opts`. Every client method that takes an options
+ * bag names the API parameters it forwards: a key nobody listed (for example
+ * Octokit's `baseUrl`, `headers`, `url` or `request` request options) never
+ * reaches the Octokit call.
+ */
+function pick(opts: Record<string, unknown> | undefined, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    if (opts && Object.prototype.hasOwnProperty.call(opts, k)) out[k] = opts[k];
+  }
+  return out;
+}
+
 function omitFalsy<T extends Record<string, unknown>>(opts: T | undefined): Partial<T> {
   const out: Partial<T> = {};
   for (const [k, v] of Object.entries(opts ?? {})) {
@@ -194,6 +208,25 @@ export interface GitHubClientOptions {
    * `github_*` calls mocked. Production leaves this unset.
    */
   baseUrl?: string;
+}
+
+/**
+ * A path in a signed-commit change set must be a plain repository-relative
+ * path: `/`-separated segments, none empty, `.` or `..`, no backslash and no
+ * leading `/`. git's own diff output always has this shape; anything else did
+ * not come from the working tree and is refused before any request.
+ */
+export function assertRepoRelativePath(path: string): void {
+  const bad =
+    typeof path !== "string" ||
+    path.length === 0 ||
+    path.includes("\\") ||
+    path.includes("\0") ||
+    path.startsWith("/") ||
+    path.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+  if (bad) {
+    throw new Error(`refusing to publish — ${JSON.stringify(path)} is not a plain repository-relative path. Nothing was published.`);
+  }
 }
 
 export class GitHubClient {
@@ -353,6 +386,7 @@ export class GitHubClient {
     additions: PublishAddition[];
     deletions: PublishDeletion[];
   }): Promise<SignedCommit> {
+    for (const { path } of [...opts.additions, ...opts.deletions]) assertRepoRelativePath(path);
     return this.withRetry(async () => {
       const ok = await this.octokit();
       try {
@@ -440,7 +474,7 @@ export class GitHubClient {
   async listIssues(owner: string, repo: string, opts: Record<string, unknown> = {}) {
     return this.withRetry(async () => {
       const ok = await this.octokit();
-      const cleaned = omitFalsy(opts);
+      const cleaned = omitFalsy(pick(opts, ["state", "labels", "sort", "direction", "page", "per_page"]));
       const perPage = Number(cleaned.per_page ?? 30);
       const pageNum = Number(cleaned.page ?? 1);
       const { data } = await ok.issues.listForRepo({
@@ -487,7 +521,7 @@ export class GitHubClient {
         repo,
         title,
         body,
-        ...omitFalsy(opts),
+        ...omitFalsy(pick(opts, ["labels"])),
       } as Parameters<typeof ok.issues.create>[0]);
       return data;
     });
@@ -505,7 +539,7 @@ export class GitHubClient {
         owner,
         repo,
         issue_number,
-        ...omitFalsy(updates),
+        ...omitFalsy(pick(updates, ["title", "body", "state", "labels", "assignees"])),
       } as Parameters<typeof ok.issues.update>[0]);
       return data;
     });
@@ -527,8 +561,8 @@ export class GitHubClient {
   ) {
     return this.withRetry(async () => {
       const ok = await this.octokit();
-      const { fullBodies, ...rest } = opts as { fullBodies?: boolean } & Record<string, unknown>;
-      const cleaned = omitFalsy(rest);
+      const fullBodies = opts.fullBodies === true;
+      const cleaned = omitFalsy(pick(opts, ["page", "per_page"]));
       const perPage = Number(cleaned.per_page ?? 30);
       const pageNum = Number(cleaned.page ?? 1);
       const { data } = await ok.issues.listComments({
@@ -634,7 +668,9 @@ export class GitHubClient {
     return this.withRetry(async () => {
       const ok = await this.octokit();
       const cleaned: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(opts)) {
+      for (const [k, v] of Object.entries(
+        pick(opts, ["state", "sort", "direction", "head", "base", "page", "per_page"]),
+      )) {
         if (v === "" || v === undefined || v === null) continue;
         cleaned[k] = v;
       }
@@ -817,7 +853,7 @@ export class GitHubClient {
         owner,
         repo,
         pull_number,
-        ...opts,
+        ...omitFalsy(pick(opts, ["commit_title", "commit_message", "merge_method"])),
       } as Parameters<typeof ok.pulls.merge>[0]);
       return data;
     });
@@ -891,10 +927,8 @@ export class GitHubClient {
   async listCommits(owner: string, repo: string, opts: Record<string, unknown> = {}) {
     return this.withRetry(async () => {
       const ok = await this.octokit();
-      const { fullMessages, ...rest } = opts as { fullMessages?: boolean } & Record<
-        string,
-        unknown
-      >;
+      const fullMessages = opts.fullMessages === true;
+      const rest = omitFalsy(pick(opts, ["sha", "path", "page", "per_page"]));
       const perPage = Number(rest.per_page ?? 30);
       const pageNum = Number(rest.page ?? 1);
       const { data } = await ok.repos.listCommits({
@@ -944,7 +978,8 @@ export class GitHubClient {
   ) {
     return this.actionsRead(async () => {
       const ok = await this.octokit();
-      const { workflow_id, ...filters } = opts;
+      const { workflow_id } = opts;
+      const filters = pick(opts, ["branch", "head_sha", "event", "status", "page", "per_page"]);
       const params = { owner, repo, per_page: 20, ...omitFalsy(filters) };
       const { data } =
         workflow_id !== undefined && workflow_id !== ""
@@ -978,7 +1013,7 @@ export class GitHubClient {
         repo,
         run_id,
         per_page: 50,
-        ...omitFalsy(opts),
+        ...omitFalsy(pick(opts, ["filter", "page", "per_page"])),
       } as Parameters<typeof ok.actions.listJobsForWorkflowRun>[0]);
       return {
         total_count: data.total_count,

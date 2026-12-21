@@ -93,7 +93,7 @@ export async function handleSlackReaction(
   if (!channel || !ts || !event.reaction) return false;
   if (event.item?.type && event.item.type !== "message") return false;
 
-  if (deps.allowedUsers?.length && event.user && !deps.allowedUsers.includes(event.user)) {
+  if (deps.allowedUsers?.length && (!event.user || !deps.allowedUsers.includes(event.user))) {
     log.info("Ignoring a reaction from an unauthorized user", { user: event.user });
     return false;
   }

@@ -199,10 +199,21 @@ layer applied, `context.repoConfig` additionally carries a `RepoConfigRunRecord`
 `repo`, `defaultBranch`, `treeSha`, `fetchedAt`, `applied` (only the leaves whose
 provenance is `repo` — models / variants / approval / disabled, plus the clamped
 leaves it won in the `fix` / `dependencies` / `review` policy blocks), `assets`,
-and `warnings`. The policy leaves are recorded already clamped, so a resume
-re-applies them over whatever the operator's block says *today*: a budget the
-operator has since tightened still binds the resumed run, and one they have
-loosened doesn't retroactively widen it. It is *persisted* rather than re-derived on read because the layer is
+and `warnings`. A resume re-clamps the recorded policy leaves against the
+operator's blocks *today* (`clampRepoPolicyLeaves`, the dispatch sanitizers):
+a leaf still within bounds is kept, so a budget the operator has since
+loosened doesn't retroactively widen the run, and a leaf the operator's new
+ceiling undercuts is dropped, so the tighter operator value binds the resumed
+run. Every execution also re-checks the recorded leaves against the operator's
+`repoConfig` policy *today* (`appliedUnderCurrentPolicy`): with `enabled: false`
+every applied leaf, the services and the asset tree are dropped; otherwise the
+model / variant / approval / autonomy-gate / disabled / notification / sandbox
+leaves go back through the dispatch sanitizer (`allowKeys`, `allowedModels`), a
+block whose key is no longer allowed is dropped, and `allowAssets: false` drops
+the asset tree and the run's composed agent-context snapshot. `context.runSettings` (`run-settings.ts`) records the ceilings the run was
+dispatched under (effective approval map, fix budgets, dependency merge
+bounds, review trigger / drafts / generated paths); admission compares them
+with the repo's current settings (see [Workflow engine](/spec/06-workflow-engine)). It is *persisted* rather than re-derived on read because the layer is
 TTL-cached and mutable: by the time anyone asks why a run picked a model, the
 repo's default branch may have moved on. **Resume reads this record instead of
 re-resolving**, so an edit made while a run was paused/queued/dead can't
@@ -662,7 +673,12 @@ First-class user identity, populated on every dashboard login (GitHub +
 Slack OAuth). An **additive enrichment** table: every actor column elsewhere
 (`workflow_runs.triggered_by`, `executions.triggered_by`,
 `workflow_approvals.responded_by`, `cron_overrides.updated_by`) stays free-text
-`login`, and this row is resolved by LEFT-JOIN on `login`. `github_id` /
+`login`, and this row is resolved by LEFT-JOIN on `login` — for a GitHub actor
+only (`trigger_actor_type` / `actor_type` `github`, or null on a legacy row):
+the run detail and the activity feed never describe a Slack, Jira, CLI, cron,
+admin or system handle with a GitHub row, since a Slack name can equal some
+GitHub login, and the dashboard's `ActorChip` drops a `users` identity for
+those types too. `github_id` /
 `slack_user_id` are the stable upsert keys; `email` is captured as the future
 outbound-email hook (nothing sends yet) and is **indexed but NOT unique**
 (shared corporate mailboxes + many null Slack-only rows would collide a UNIQUE
@@ -676,7 +692,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   email TEXT,                             -- future email hook; indexed, NOT unique
   avatar_url TEXT,
-  slack_user_id TEXT UNIQUE,              -- U… id, linked lazily on Slack match
+  slack_user_id TEXT UNIQUE,              -- U… id; set on Slack-only rows
   is_blocked INTEGER NOT NULL DEFAULT 0,
   email_is_placeholder INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -690,10 +706,14 @@ CREATE INDEX idx_users_slack ON users(slack_user_id);
 
 The GitHub OAuth callback upserts on `github_id` (falling back to
 `GET /user/emails` for the primary+verified address when the profile hides it);
-the Slack OAuth callback and the Slack connector match a user's email to an
-existing row and link `slack_user_id` onto it (else create a Slack-only row).
-The verified GitHub `login` then rides the session HMAC token so actor-hardcoded
-routes attribute an action to a real person. **Actor semantics:** a run's
+the Slack OAuth callback upserts a Slack-only row on `slack_user_id` (no
+`login`, no `github_id`). A Slack identity is **never linked to a GitHub row by
+email** — a Slack profile email is not proof of owning the address (workspace
+admins can set it) — and a GitHub row that an older version linked is detached
+on the user's next Slack login. GitHub frees a renamed account's old login, so a login is the soft join key only while no other GitHub id holds it: a GitHub sign-in, and every signed webhook's `sender` (login + numeric id, the connector's `onSender` hook), clear that login (case-insensitively) from any row of another `github_id` (`UserStore.detachLogin`); the stale row keeps its id, name and history and no longer lends them to the login. The verified GitHub `login` rides a GitHub
+session's HMAC token so actor-hardcoded routes attribute an action to a real
+person; a Slack session carries no `login`, and the Slack connector attributes
+a Slack-initiated run or approval to the Slack username. **Actor semantics:** a run's
 `triggered_by` is the ORIGINAL trigger; retry / cancel / approve actors land on
 the append-only `executions` ledger (and `workflow_approvals.responded_by`),
 never overwriting the run's origin value. See `src/state/user-store.ts`.
@@ -752,6 +772,8 @@ fall back to. No FK because the join to `users` is the same additive enrichment
 #205 chose, so a row survives an actor who never logged into the dashboard.
 
 **One action is not user-initiated, and it is the exception that proves the rule.** `autonomy.skip` records a gated autonomous build the harness **refused on a budget ceiling** — `repo-quota-exhausted` or `budget-exhausted`, written with `actorType: "system"`, `outcome: "denied"`, `targetType: "issue"`, `targetId: owner/repo#N` and the case name in `detail.case`. It is here rather than only in the log for the `pr-escalation.ts` reason: a refusal nobody can find afterwards is indistinguishable from the feature quietly not working, and these two cases are ceilings somebody configured and may want to raise. It is deliberately **not** written for `concurrency-exhausted`, which frees itself within minutes and fires on every sweep tick while it holds — a row per tick would be noise in the one stream whose value is that a human can read it. `ACTIVITY_ACTIONS` is a closed union in TypeScript over a plain string column, so adding a member is a code change and not a migration.
+
+**A second harness-written pair: `review.intent` / `review.post`.** The record of the formal pull-request reviews the harness posts (`src/workflows/handlers/review-record.ts`), written by the publish step with `actorType: "system"`, `targetType: "pr"`, `targetId: owner/repo#N`. `review.intent` (`detail.runId`, `detail.headSha`, `detail.nonce` — the marker the posted body ends with) is written before the POST, `review.post` after it (`outcome: "ok"` with `detail.reviewId`, or `"error"` when GitHub rejected it). The review guard of every run reads them, so a run does not dismiss a review another run posted on the same PR. It lives here rather than in a table of its own because it is the same kind of thing — an append-only, restart-safe record of an action, keyed on a target, that every process reads — and adds no migration; it is one or two rows per posted review, not per dispatch.
 
 **Read surface.** `GET /admin/api/activity` (paginated, filterable by
 `actor` / `action` / `target` / `since`, envelope `{ activity, total, users }`)
@@ -1059,7 +1081,7 @@ the same session id appends to the existing file. No file rotation.
 |---|---|---|
 | **Relational DB** (SQLite or Postgres) | Execution lifecycles, costs, phase history, approvals, scratch keys + pointers, schedule overrides, messaging session metadata | Indexed, fast list queries, small rows. The dashboard's list-view query is `ORDER BY <active-first>, started_at DESC LIMIT 20` polled every 5 s — it must return cheaply. The leading key is a `CASE` over `status` (running < paused < queued < terminal) so in-flight runs cannot be paginated off page 1 by a cron fan-out that enqueues a batch newer than the work actually executing — the Live filter hides queued rows, so a date-only sort rendered an empty tab mid-run. |
 | **JSONL** | Every agent event in order — assistant messages, tool calls, tool results, usage snapshots, errors | Append-only event stream, unbounded length, one file per session. Lets the dashboard render the full conversation without paging through SQLite blobs. |
-| **Build-assets files** (server mode only) | The per-phase handoff docs (`architect-plan.md`, `status.md`, `executor-summary.md`, …) — plus binary screenshot evidence (`*.png`) from the browser-QA phase — when `buildAssets.location = server` | Files under `$STATE_DIR/build-assets/<owner>/<repo>/<issueKey>/` so they're git-free (never committed into the target repo), editable, and servable by the admin Artifacts endpoints. Markdown is served `text/plain`; images via `readBuffer` + a MIME-typed response and rendered in the dashboard's image viewer. Image artifacts are **also** served by an unauthenticated, image-only route (`GET /admin/api/public/artifacts/<owner>/<repo>/<key>/<doc>`, registered on the parent app before the auth-gated `/admin/api` sub-app in `mountAdmin`) so browser-QA screenshots embed inline in a GitHub comment via `{{artifactBaseUrl}}`; non-image docs 404 there, keeping the text handoff docs behind auth. (Public-by-URL — acceptable for public repos; revisit before private.) In the default `repo` mode they live on the target repo's branch instead, not here. Store: `src/state/build-assets.ts`. |
+| **Build-assets files** (server mode only) | The per-phase handoff docs (`architect-plan.md`, `status.md`, `executor-summary.md`, …) — plus binary screenshot evidence (`*.png`) from the browser-QA phase — when `buildAssets.location = server` | Files under `$STATE_DIR/build-assets/<owner>/<repo>/<issueKey>/` so they're git-free (never committed into the target repo), editable, and servable by the admin Artifacts endpoints. Markdown is served `text/plain`; images via `readBuffer` + a MIME-typed response and rendered in the dashboard's image viewer. Image artifacts are **also** served by an unauthenticated, image-only route (`GET /admin/api/public/artifacts/<owner>/<repo>/<key>/<doc>`, registered on the parent app before the auth-gated `/admin/api` sub-app in `mountAdmin`) so browser-QA screenshots embed inline in a GitHub comment via `{{artifactBaseUrl}}`; non-image docs 404 there, keeping the text handoff docs behind auth. Each URL needs `?sig=`, an HMAC over owner/repo/key/doc that the harness adds when it posts a run's message (`src/admin/artifact-url.ts`); without a valid one the route answers 404, except that a URL with no `sig` at all is served for a managed repo GitHub reports public whose numeric id equals the one recorded in `<owner>/<repo>/.repo-id` with its artifacts (`src/admin/artifact-visibility.ts`, so comments posted before signing keep rendering; a private repo or a failed visibility read fails closed). In the default `repo` mode they live on the target repo's branch instead, not here. Store: `src/state/build-assets.ts`. |
 
 The dashboard's workflow-runs list endpoint excludes `context`,
 `scratch`, and `node_statuses` from the `SELECT` so the list query
@@ -1418,7 +1440,7 @@ precisely because of that.
 | `ExecutionStore` — `executions` table + ops | `src/state/execution-store.ts` |
 | `ApprovalStore` — `workflow_approvals` | `src/state/approval-store.ts` |
 | `CronRunStore` — `cron_runs`, one row per cron fire (issues #341/#327) | `src/state/cron-run-store.ts` |
-| `UserStore` — `users` identity + Slack/email matching | `src/state/user-store.ts` |
+| `UserStore` — `users` identity (GitHub rows, Slack-only rows) | `src/state/user-store.ts` |
 | `ActivityStore` — `activity_log`, one row per user action (issue #206) | `src/state/activity-store.ts` |
 | `FeedbackStore` — `feedback_anchors` + `feedback_signals` (issue #255) | `src/state/feedback-store.ts` |
 | `TeamStore` — the four `github_team*` / `github_visibility_sync` tables (issue #169) | `src/state/team-store.ts` |

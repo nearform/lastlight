@@ -2,12 +2,14 @@ import { Hono } from "hono";
 import { currentUsage, listUsageWaiting } from "../engine/usage-runtime.js";
 import type { Context } from "hono";
 import path from "node:path";
+import { closeSync, createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { timingSafeEqual, randomBytes, randomUUID } from "node:crypto";
-import { streamSSE } from "hono/streaming";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Slack, GitHub } from "arctic";
 import type { SessionSource, SessionMeta } from "./sessions.js";
 import { ApprovalNotPendingError, foreignEngineMessage, isOwnedRun, type StateDb, type WorkflowRun } from "../state/db.js";
+import type { TriggerActorType } from "../state/user-store.js";
 import type { DurableResponder } from "../workflows/durable/boot.js";
 import { rejectionNotice } from "../workflows/durable/notices.js";
 import { NO_ENGINE_ERROR } from "../workflows/durable/engine-less-runs.js";
@@ -31,7 +33,11 @@ import {
   getContainerLogs,
   streamContainerLogs,
 } from "./docker.js";
-import { authMiddleware, createToken, verifyTokenForRefresh, decodeToken, actorFromContext, actorTypeFromContext } from "./auth.js";
+import { authMiddleware, createToken, StaleSessionEpochError, verifyTokenForRefresh, actorFromContext, actorTypeFromContext, tokenKeys as buildTokenKeys, slackLoginEnabled, slackWorkspaceAllowed, NO_LOGIN_METHOD_ERROR, type TokenKeys } from "./auth.js";
+import { PasswordLoginBackoff } from "./password-backoff.js";
+import { OneTimeCodes, STREAM_TICKET_TTL_MS, LOGIN_CODE_TTL_MS } from "./one-time-codes.js";
+import { recheckIdentity } from "./session-recheck.js";
+import { bodyLimit } from "hono/body-limit";
 import { Cron } from "croner";
 import type { CronScheduler } from "../cron/scheduler.js";
 import {
@@ -224,6 +230,7 @@ import { getBoardItems, invalidateBoard, onBoardRevisionChange, BOARD_TTL_MS } f
 import { AUTONOMY_REPOS_SETTING_KEY, getAutonomyReposState, yamlAutonomyRepos } from "../autonomy-repos.js";
 import { boardSignature, BOARD_HEARTBEAT_MS } from "./board-stream.js";
 import { runChangeDrivenStream } from "./change-stream.js";
+import { sessionBoundSSE } from "./session-stream.js";
 import { reapSandboxWorkspace } from "../sandbox/reap.js";
 import { artifactStore } from "../sandbox/artifact-store.js";
 import { reclaimSandbox } from "../sandbox/k8s/reclaim.js";
@@ -260,8 +267,9 @@ export function binaryMimeForArtifact(name: string): string | null {
       return "image/gif";
     case ".webp":
       return "image/webp";
-    case ".svg":
-      return "image/svg+xml";
+    // No ".svg": an SVG is active content, so it is deliberately left off this
+    // list. The public route 404s it and the authenticated route serves it as
+    // text/plain.
     case ".mp4":
       return "video/mp4";
     case ".webm":
@@ -272,44 +280,55 @@ export function binaryMimeForArtifact(name: string): string | null {
 }
 
 /**
+ * Reduce an artifact filename to `[A-Za-z0-9._-]` for a `Content-Disposition`
+ * header, so nothing from the name can break out of the quoted value.
+ */
+export function safeArtifactFilename(name: string): string {
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const safe = base.replace(/[^A-Za-z0-9._-]/g, "_");
+  return safe.length > 0 ? safe : "artifact";
+}
+
+/**
+ * Headers every artifact response carries, on every status: no MIME sniffing,
+ * a CSP that disables script and sandboxes the document if it is opened
+ * directly, and an inline disposition with a sanitised filename.
+ */
+export function artifactSecurityHeaders(name: string): Record<string, string> {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Content-Disposition": `inline; filename="${safeArtifactFilename(name)}"`,
+  };
+}
+
+/**
  * Build an HTTP response for a binary artifact buffer, honoring a `Range`
  * request so <video> elements can seek/stream (GitHub's inline player and
  * browsers send `Range: bytes=…`; without 206 support, seeking — and some
  * players — break). Artifacts are small (≤ a few MB), so we slice the in-memory
  * buffer rather than streaming from disk. Returns 206 for a satisfiable range,
  * 416 for an unsatisfiable one, else 200 with the full body. `Accept-Ranges:
- * bytes` is always advertised.
+ * bytes` is always advertised, along with `artifactSecurityHeaders`.
  */
 export function rangeResponse(
   rangeHeader: string | undefined,
   buf: Buffer,
   mime: string,
   cacheControl: string,
+  filename: string,
 ): Response {
   const total = buf.length;
-  const baseHeaders: Record<string, string> = {
-    "Content-Type": mime,
-    "Accept-Ranges": "bytes",
-    "Cache-Control": cacheControl,
-  };
-  const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
-  if (m) {
-    let start = m[1] ? parseInt(m[1], 10) : 0;
-    let end = m[2] ? parseInt(m[2], 10) : total - 1;
-    if (Number.isNaN(start)) start = 0;
-    if (Number.isNaN(end) || end >= total) end = total - 1;
-    if (start > end || start >= total) {
-      return new Response(null, {
-        status: 416,
-        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
-      });
-    }
-    const chunk = buf.subarray(start, end + 1);
+  const baseHeaders = artifactBaseHeaders(mime, cacheControl, filename);
+  const range = parseByteRange(rangeHeader, total);
+  if (range === "unsatisfiable") return unsatisfiableRange(baseHeaders, total);
+  if (range) {
+    const chunk = buf.subarray(range.start, range.end + 1);
     return new Response(new Uint8Array(chunk), {
       status: 206,
       headers: {
         ...baseHeaders,
-        "Content-Range": `bytes ${start}-${end}/${total}`,
+        "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
         "Content-Length": String(chunk.length),
       },
     });
@@ -319,6 +338,87 @@ export function rangeResponse(
     headers: { ...baseHeaders, "Content-Length": String(total) },
   });
 }
+
+/**
+ * {@link rangeResponse} for an open file: only the requested bytes are read,
+ * streamed from `file.fd`, which this closes (at once for a 416). `onDone`
+ * runs once, when the body has been sent, failed or been abandoned.
+ */
+export function fileRangeResponse(
+  rangeHeader: string | undefined,
+  file: { fd: number; size: number },
+  mime: string,
+  cacheControl: string,
+  filename: string,
+  onDone: () => void = () => {},
+  opts: { headOnly?: boolean; maxStreamMs?: number } = {},
+): Response {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    onDone();
+  };
+  const total = file.size;
+  const baseHeaders = artifactBaseHeaders(mime, cacheControl, filename);
+  const range = parseByteRange(rangeHeader, total);
+  const span = range === "unsatisfiable" ? undefined : (range ?? (total > 0 ? { start: 0, end: total - 1 } : undefined));
+  const headers = {
+    ...baseHeaders,
+    ...(range && range !== "unsatisfiable" ? { "Content-Range": `bytes ${range.start}-${range.end}/${total}` } : {}),
+    "Content-Length": String(span ? span.end - span.start + 1 : 0),
+  };
+  const status = range ? 206 : 200;
+  // Nothing to stream (a HEAD request's body would never be read): close now.
+  if (range === "unsatisfiable" || !span || opts.headOnly) {
+    closeSync(file.fd);
+    finish();
+    if (range === "unsatisfiable") return unsatisfiableRange(baseHeaders, total);
+    return new Response(opts.headOnly ? null : new Uint8Array(0), { status, headers });
+  }
+  const stream = createReadStream("", { fd: file.fd, start: span.start, end: span.end, autoClose: true });
+  // A reader that never finishes still gives its file and its slot back.
+  const timer = setTimeout(() => stream.destroy(), opts.maxStreamMs ?? 10 * 60_000);
+  timer.unref();
+  const settle = () => {
+    clearTimeout(timer);
+    finish();
+  };
+  stream.once("end", settle);
+  stream.once("error", settle);
+  stream.once("close", settle);
+  return new Response(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>, { status, headers });
+}
+
+function artifactBaseHeaders(mime: string, cacheControl: string, filename: string): Record<string, string> {
+  return {
+    ...artifactSecurityHeaders(filename),
+    "Content-Type": mime,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": cacheControl,
+  };
+}
+
+function unsatisfiableRange(baseHeaders: Record<string, string>, total: number): Response {
+  return new Response(null, { status: 416, headers: { ...baseHeaders, "Content-Range": `bytes */${total}` } });
+}
+
+/** A `Range: bytes=a-b` header over `total` bytes: the inclusive span, "unsatisfiable", or undefined (serve it all). */
+function parseByteRange(rangeHeader: string | undefined, total: number): { start: number; end: number } | "unsatisfiable" | undefined {
+  const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
+  if (!m) return undefined;
+  let start = m[1] ? parseInt(m[1], 10) : 0;
+  let end = m[2] ? parseInt(m[2], 10) : total - 1;
+  if (Number.isNaN(start)) start = 0;
+  if (Number.isNaN(end) || end >= total) end = total - 1;
+  if (start > end || start >= total) return "unsatisfiable";
+  return { start, end };
+}
+
+/** Ceiling on any admin API request body (bytes). */
+export const ADMIN_API_MAX_BODY_BYTES = 25 * 1024 * 1024;
+/** Ceiling on one build-asset document written through the admin API (bytes). */
+export const ARTIFACT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 export interface AdminConfig {
   /**
@@ -337,6 +437,13 @@ export interface AdminConfig {
    */
   buildAssetsDir?: string;
   /**
+   * Most public media responses streaming at once (the unauthenticated
+   * `/admin/api/public/artifacts/...` route); more are answered 503. Default
+   * `PUBLIC_ARTIFACT_MAX_CONCURRENT` (256); each stream is destroyed after
+   * `PUBLIC_ARTIFACT_STREAM_DEADLINE_MS` (60 s).
+   */
+  publicArtifactMaxConcurrent?: number;
+  /**
    * Where build handoff docs live: "repo" (committed to the target repo) |
    * "server" (externalized to the store). Drives the focused approval view's
    * artifact ref: server mode → editable doc in the store; repo mode → a link
@@ -345,6 +452,20 @@ export interface AdminConfig {
   buildAssets?: BuildAssetsLocation;
   adminPassword: string;
   adminSecret: string;
+  /**
+   * The token keys resolved once at boot (`tokenKeys` in `auth.ts`), shared
+   * with `/api/*` so both check the same epoch. Absent (route tests): built
+   * here from the fields above with an in-memory session epoch.
+   */
+  tokenKeys?: TokenKeys;
+  /** The Slack bot token, for re-checking a Slack session at refresh (`users.info`). */
+  slackBotToken?: string;
+  /**
+   * `LASTLIGHT_AUTH_DISABLED=true`: with NO login method configured, run the
+   * API open instead of refusing every request. Ignored when a login method is
+   * configured. Local development (and route tests) only.
+   */
+  authDisabled?: boolean;
   publicConfig?: PublicConfigBundle;
   /** Built-in asset root (the lastlight checkout). Used to compute which
    *  overlay assets shadow a default vs add a new one (Config → Overrides). */
@@ -424,8 +545,13 @@ export interface AdminConfig {
   slackOAuthClientId?: string;
   slackOAuthClientSecret?: string;
   slackOAuthRedirectUri?: string;
-  /** Restrict login to this Slack workspace team_id or team domain */
+  /**
+   * The Slack workspace (team_id or team domain) allowed to sign in, or `*`
+   * for any. Slack sign-in stays disabled until it is set.
+   */
   slackAllowedWorkspace?: string;
+  /** Failed-password backoff; absent, one is created per route set (tests inject a fake clock). */
+  passwordBackoff?: PasswordLoginBackoff;
   /** GitHub OAuth config (optional — enables "Login with GitHub" on dashboard) */
   githubOAuthClientId?: string;
   githubOAuthClientSecret?: string;
@@ -452,6 +578,42 @@ export interface AdminConfig {
  * top of the list. Error-only runs still write an assistant error line, so
  * they keep a non-zero count and remain visible.
  */
+/** The bearer token on a request, if any. */
+function bearerToken(c: Context): string | undefined {
+  const header = c.req.header("Authorization");
+  return header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+}
+
+/**
+ * A login nonce: random, URL-safe, generated by the dashboard (kept in its
+ * sessionStorage) or the CLI (its `state`). A login-handoff code answers only
+ * with the nonce it was issued for.
+ */
+function isLoginNonce(v: unknown): v is string {
+  return typeof v === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(v);
+}
+
+const LOGIN_NONCE_COOKIE = "lastlight_login_nonce";
+
+/** Carry the dashboard's nonce across the OAuth round trip. */
+function setLoginNonceCookie(c: Context, nonce: string): void {
+  setCookie(c, LOGIN_NONCE_COOKIE, nonce, { httpOnly: true, sameSite: "Lax", path: "/", maxAge: 600 });
+}
+
+/** Read and clear the nonce cookie an OAuth `authorize` set. */
+function takeLoginNonceCookie(c: Context): string | undefined {
+  const nonce = getCookie(c, LOGIN_NONCE_COOKIE);
+  deleteCookie(c, LOGIN_NONCE_COOKIE, { path: "/" });
+  return isLoginNonce(nonce) ? nonce : undefined;
+}
+
+/** Constant-time string equality. */
+function sameString(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
 function hasContent(meta: SessionMeta): boolean {
   // A ledger-backed session (it knows `running`) always has a transcript —
   // every row with a session id wrote one — and a command phase legitimately
@@ -522,7 +684,7 @@ function mountSessionRoutes(
   app.get(`${prefix}/stream`, (c) => {
     const limit = Number(c.req.query("limit") ?? 200);
 
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       let prevSig: string | null = null; // null = nothing sent yet (covers empty-list initial push)
       await runChangeDrivenStream(stream, {
         subscribe,
@@ -584,7 +746,7 @@ function mountSessionRoutes(
       return c.json({ error: "session file not found" }, 404);
     }
 
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       let sentReady = false;
       let lastId = sinceIndex;
       let stopped = false;
@@ -616,8 +778,9 @@ function mountSessionRoutes(
         await stream.writeSSE({ event: "ready", data: JSON.stringify({ last_id: sinceIndex, source: "jsonl" }) });
       }
 
-      // Keep connection alive until client disconnects
-      while (!stopped) {
+      // Keep connection alive until the client disconnects or the session ends
+      // (`stream.aborted` covers an abort that landed before onAbort was set).
+      while (!stopped && !stream.aborted) {
         await stream.sleep(15000);
       }
       tailer.stop();
@@ -809,7 +972,15 @@ export function createAdminRoutes(
 ): Hono {
   const app = new Hono();
 
-  const slackOAuthEnabled = Boolean(config.slackOAuthClientId && config.slackOAuthClientSecret);
+  const slackOAuthEnabled = slackLoginEnabled(config);
+  if (config.slackOAuthClientId && config.slackOAuthClientSecret && !slackOAuthEnabled) {
+    oauthLog.error(
+      "Slack OAuth client id/secret are set but SLACK_ALLOWED_WORKSPACE is empty. " +
+      "Set it to your Slack team id (or domain) to restrict login to that workspace, or to \"*\" to " +
+      "explicitly allow any workspace. Slack OAuth is disabled until this is set.",
+    );
+  }
+  const passwordBackoff = config.passwordBackoff ?? new PasswordLoginBackoff({ log: oauthLog });
   const githubCredsSet = Boolean(config.githubOAuthClientId && config.githubOAuthClientSecret);
   const githubOAuthEnabled = githubCredsSet && Boolean(config.githubAllowedOrg);
   if (githubCredsSet && !config.githubAllowedOrg) {
@@ -829,13 +1000,36 @@ export function createAdminRoutes(
     github: config.github ?? null,
   });
 
-  // Auth is required when ANY login method is configured — a password OR a
-  // working OAuth provider. Gating on the password alone left the dashboard
-  // fully open whenever ADMIN_PASSWORD was cleared, even with OAuth set up.
-  const authEnabled = Boolean(config.adminPassword) || slackOAuthEnabled || githubOAuthEnabled;
+  // The mode the whole API is gated by (see `AuthMode`): "on" when ANY login
+  // method is configured — a password OR a working OAuth provider — "disabled"
+  // only with the explicit opt-out, otherwise "refuse" (fail closed).
+  const keys: TokenKeys =
+    config.tokenKeys ??
+    buildTokenKeys({
+      secret: config.adminSecret,
+      adminPassword: config.adminPassword,
+      slackOAuthClientId: config.slackOAuthClientId,
+      slackOAuthClientSecret: config.slackOAuthClientSecret,
+      slackAllowedWorkspace: config.slackAllowedWorkspace,
+      githubOAuthClientId: config.githubOAuthClientId,
+      githubOAuthClientSecret: config.githubOAuthClientSecret,
+      githubAllowedOrg: config.githubAllowedOrg,
+      authDisabled: config.authDisabled,
+    });
+  const authMode = keys.mode;
+
+  // One-time codes, held in this process (see one-time-codes.ts): SSE stream
+  // tickets (`POST /stream-ticket`), and login-handoff codes that carry a fresh
+  // session token to the dashboard after OAuth or to the CLI's loopback
+  // listener, exchanged by POST so a token never rides a URL.
+  const streamTickets = new OneTimeCodes<string>(STREAM_TICKET_TTL_MS);
+  const loginCodes = new OneTimeCodes<{ token: string; nonce: string }>(LOGIN_CODE_TTL_MS);
 
   // Auth middleware
-  app.use("/*", authMiddleware(authEnabled, config.adminSecret));
+  app.use("/*", authMiddleware(keys, { streamTickets }));
+  // A ceiling on every request body the admin API reads; routes that take a
+  // document set a tighter one of their own.
+  app.use("/*", bodyLimit({ maxSize: ADMIN_API_MAX_BODY_BYTES, onError: (c) => c.json({ error: "request body too large" }, 413) }));
 
   registerMcpAdminRoutes(app, db, config.mcpOAuth);
 
@@ -1318,7 +1512,11 @@ export function createAdminRoutes(
   // Auth endpoints
   app.get("/auth-required", (c) => {
     return c.json({
-      required: authEnabled,
+      // "refuse" counts as required: nothing is reachable without a login, and
+      // `mode` + `error` tell the dashboard there is no login to offer.
+      required: authMode !== "disabled",
+      mode: authMode,
+      ...(authMode === "refuse" ? { error: NO_LOGIN_METHOD_ERROR } : {}),
       password: Boolean(config.adminPassword),
       slackOAuth: slackOAuthEnabled,
       githubOAuth: githubOAuthEnabled,
@@ -1326,22 +1524,31 @@ export function createAdminRoutes(
   });
 
   app.post("/login", async (c) => {
+    if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
+    // The open-access token exists only under the explicit opt-out.
+    if (authMode === "disabled") return c.json({ token: createToken(keys), authDisabled: true });
     if (!config.adminPassword) {
-      // No password set. If OAuth is the active gate, password login is simply
-      // unavailable — never hand out a token here, or anyone could bypass OAuth.
-      // Only mint the open-access token when NO auth method is configured.
-      if (authEnabled) {
-        return c.json({ error: "password login is not configured; use OAuth" }, 400);
-      }
-      return c.json({ token: createToken(config.adminSecret), authDisabled: true });
+      // OAuth is the active gate, so password login is simply unavailable —
+      // never hand out a token here, or anyone could bypass OAuth.
+      return c.json({ error: "password login is not configured; use OAuth" }, 400);
     }
     const body = await c.req.json<{ password?: string }>();
     if (typeof body.password !== "string") {
       return c.json({ error: "password required" }, 400);
     }
+    // Backoff after repeated failures (`password-backoff.ts`). The check, the
+    // compare and the count run with no await between them, so parallel
+    // attempts cannot all slip past an engaging lock.
+    const retryAfter = passwordBackoff.retryAfterSeconds();
+    if (retryAfter > 0) {
+      c.header("Retry-After", String(retryAfter));
+      return c.json({ error: "too many failed password attempts; try again later", retryAfterSeconds: retryAfter }, 429);
+    }
     const a = Buffer.from(body.password);
     const b = Buffer.from(config.adminPassword);
     const ok = a.length === b.length && timingSafeEqual(a, b);
+    if (ok) passwordBackoff.recordSuccess();
+    else passwordBackoff.recordFailure();
     // A failed password attempt is one of the few things an audit stream is
     // unambiguously for. `actorType` is passed explicitly because there is no
     // token yet — the context this route runs in carries no actor at all, and
@@ -1355,26 +1562,106 @@ export function createAdminRoutes(
     if (!ok) {
       return c.json({ error: "invalid password" }, 401);
     }
-    return c.json({ token: createToken(config.adminSecret, "password") });
+    return c.json({ token: createToken(keys, "password") });
   });
 
-  // Slide an active session forward: mint a fresh full-TTL token. Runs OUTSIDE
-  // the strict authMiddleware (it's on the pass-through list) so a token that
-  // lapsed within REFRESH_GRACE_SECONDS can still renew — we re-check the
-  // signature + grace here via verifyTokenForRefresh. The login `method` is
-  // carried across so refreshed tokens keep their provenance.
-  app.post("/token/refresh", (c) => {
-    if (!authEnabled) {
-      // No auth configured — hand back the same open-access token login issues.
-      return c.json({ token: createToken(config.adminSecret), authDisabled: true });
+  // Slide an active session forward: mint a fresh token for the same session.
+  // Runs OUTSIDE the strict authMiddleware (it's on the pass-through list) so a
+  // token that lapsed within REFRESH_GRACE_SECONDS can still renew —
+  // verifyTokenForRefresh re-checks the signature, the claims (method enabled,
+  // epoch, 30-day ceiling) and the grace window. Then the identity is asked
+  // again (org membership / Slack user), failing closed: a refused refresh
+  // means sign in again. `sessionStart`, method and identity carry across.
+  app.post("/token/refresh", async (c) => {
+    if (authMode === "refuse") return c.json({ error: NO_LOGIN_METHOD_ERROR }, 503);
+    if (authMode === "disabled") {
+      // The explicit opt-out — hand back the same open-access token login issues.
+      return c.json({ token: createToken(keys), authDisabled: true });
     }
     const header = c.req.header("Authorization");
     const current = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-    if (!current || !verifyTokenForRefresh(current, config.adminSecret)) {
-      return c.json({ error: "unauthorized" }, 401);
+    const payload = current ? verifyTokenForRefresh(current, keys) : null;
+    if (!payload) {
+      return c.json({ error: "unauthorized", reloginRequired: true }, 401);
     }
-    const decoded = decodeToken(current);
-    return c.json({ token: createToken(config.adminSecret, decoded?.method, decoded?.login) });
+    const recheck = await recheckIdentity(payload, {
+      githubAllowedOrg: config.githubAllowedOrg,
+      isOrgMember: config.github ? (org, login) => config.github!.isOrgMember(org, login) : undefined,
+      slackBotToken: config.slackBotToken,
+      slackAllowedWorkspace: config.slackAllowedWorkspace,
+    });
+    if (!recheck.ok) {
+      oauthLog.warn("Token refresh refused: identity re-check failed", {
+        method: payload.method,
+        login: payload.login,
+        reason: recheck.reason,
+      });
+      return c.json({ error: "session can no longer be renewed — sign in again", reloginRequired: true }, 401);
+    }
+    // The re-check awaited the network: a revoke-all may have landed since the
+    // token was verified. `expectEpoch` makes the mint refuse unless the
+    // renewed token's epoch is still current — checked and stamped in one
+    // synchronous step, so no bump can fall between them.
+    let token: string;
+    try {
+      token = createToken(keys, payload.method, payload.login, {
+        sessionStart: payload.sessionStart,
+        expectEpoch: payload.epoch,
+        slackUserId: payload.slackUserId,
+        slackTeamId: payload.slackTeamId,
+        slackTeamDomain: payload.slackTeamDomain,
+      });
+    } catch (err) {
+      if (!(err instanceof StaleSessionEpochError)) throw err;
+      oauthLog.warn("Token refresh refused: sessions were revoked during the re-check", { method: payload.method, login: payload.login });
+      return c.json({ error: "unauthorized", reloginRequired: true }, 401);
+    }
+    return c.json({ token });
+  });
+
+  // A one-time stream ticket for the caller's session: `EventSource` cannot
+  // send a header, so the dashboard opens a stream with `?ticket=` (good once,
+  // for 60 s, on a `/stream` GET) rather than its session token in the URL.
+  app.post("/stream-ticket", (c) => {
+    const token = bearerToken(c);
+    if (!token) return c.json({ ticket: null });
+    return c.json({ ticket: streamTickets.issue(token), expiresInSeconds: STREAM_TICKET_TTL_MS / 1000 });
+  });
+
+  // Hand the caller's session token to another surface of the same person —
+  // the CLI's loopback listener (`lastlight login`) — as a one-time code bound
+  // to that surface's nonce (the CLI's `state`). The receiver redeems it at
+  // the public `POST /auth/exchange`.
+  app.post("/auth/login-code", async (c) => {
+    const token = bearerToken(c);
+    const body = (await c.req.json().catch(() => ({}))) as { nonce?: unknown };
+    if (!token) return c.json({ error: "no session token to hand over" }, 400);
+    if (!isLoginNonce(body.nonce)) return c.json({ error: "missing or invalid nonce" }, 400);
+    return c.json({ code: loginCodes.issue({ token, nonce: body.nonce }), expiresInSeconds: LOGIN_CODE_TTL_MS / 1000 });
+  });
+
+  // Redeem a login-handoff code (OAuth return or CLI handoff) for its session
+  // token. Public; the code is single-use, lives 60 s and only answers with the
+  // nonce it was bound to, so a code planted in someone else's browser (a
+  // crafted `/admin/?login_code=` link) is refused there.
+  app.post("/auth/exchange", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { code?: unknown; nonce?: unknown };
+    const entry = typeof body.code === "string" ? loginCodes.take(body.code) : undefined;
+    if (!entry || typeof body.nonce !== "string" || !sameString(entry.nonce, body.nonce)) {
+      return c.json({ error: "invalid or expired login code" }, 400);
+    }
+    return c.json({ token: entry.token });
+  });
+
+  // "Revoke all sessions": bump the session epoch, so every token minted before
+  // now — the caller's own included — stops working at once.
+  app.post("/auth/revoke-all", async (c) => {
+    keys.epoch.bump();
+    await recordActivityFor(c, db, { action: "auth.revoke-all" });
+    return c.json({
+      revoked: true,
+      message: "Every session is signed out, including this one. Sign in again.",
+    });
   });
 
   // Slack OAuth routes (only active when Slack OAuth env vars are configured)
@@ -1387,6 +1674,9 @@ export function createAdminRoutes(
       config.slackOAuthClientSecret!,
       config.slackOAuthRedirectUri ?? "",
     );
+    const nonce = c.req.query("nonce");
+    if (!isLoginNonce(nonce)) return c.json({ error: "missing or invalid nonce" }, 400);
+    setLoginNonceCookie(c, nonce);
     const state = randomBytes(16).toString("hex");
     setCookie(c, "slack_oauth_state", state, {
       httpOnly: true,
@@ -1407,9 +1697,10 @@ export function createAdminRoutes(
     }
     const storedState = getCookie(c, "slack_oauth_state");
     deleteCookie(c, "slack_oauth_state", { path: "/" });
+    const loginNonce = takeLoginNonceCookie(c);
     const { code, state } = c.req.query() as { code?: string; state?: string };
 
-    if (!storedState || !state || storedState !== state) {
+    if (!storedState || !state || storedState !== state || !loginNonce) {
       return c.json({ error: "invalid state parameter" }, 400);
     }
     if (!code) {
@@ -1449,54 +1740,49 @@ export function createAdminRoutes(
       const teamId = userInfo["https://slack.com/team_id"];
       const teamDomain = userInfo["https://slack.com/team_domain"];
 
-      // Workspace restriction check
-      if (config.slackAllowedWorkspace) {
-        const allowed = config.slackAllowedWorkspace;
-        const matchesId = teamId === allowed;
-        const matchesDomain = teamDomain === allowed;
-        if (!matchesId && !matchesDomain) {
-          oauthLog.warn("Slack login rejected: workspace not in allowlist", {
-            workspace: teamDomain ?? teamId ?? "unknown",
-            allowed,
-          });
-          return c.json({ error: "workspace not allowed" }, 403);
-        }
+      // The workspace the user signed in through (`team_id`) must be the
+      // allowed one; `*` admits any.
+      if (!slackWorkspaceAllowed(config.slackAllowedWorkspace, teamId, teamDomain)) {
+        oauthLog.warn("Slack login rejected: workspace not in allowlist", {
+          workspace: teamDomain ?? teamId ?? "unknown",
+          allowed: config.slackAllowedWorkspace,
+        });
+        return c.json({ error: "workspace not allowed" }, 403);
       }
 
-      // Capture / match a first-class user identity (issue #205): match the
-      // Slack email to an existing (GitHub) `users` row and link the Slack id
-      // onto it, else create a Slack-only row. When matched, the person's
-      // GitHub login rides the token so a Slack dashboard session attributes to
-      // the same user. Best-effort — never block a valid login on it.
-      let matchedLogin: string | undefined;
+      // Record the Slack identity (issue #205) as its own `users` row. It is
+      // never linked to a GitHub identity by email — a Slack profile email is
+      // not proof of owning the address (workspace admins can set it) — so a
+      // Slack session carries no GitHub login. Best-effort: never block a
+      // valid login on it.
       const slackUserId = userInfo["https://slack.com/user_id"];
       if (slackUserId) {
         try {
-          const user = await db.users.upsertSlackUser({
+          await db.users.upsertSlackUser({
             slackUserId,
             name: userInfo.name ?? null,
             email: userInfo.email ?? null,
           });
-          matchedLogin = user.login;
         } catch (err: unknown) {
           oauthLog.warn("Failed to persist Slack user", { slackUserId, err });
         }
       }
 
-      const token = createToken(config.adminSecret, "slack", matchedLogin);
-      // `actorLogin` is the MATCHED GitHub login, or null when the email did not
-      // resolve to a `users` row — the same degradation #205 documents for the
-      // Slack connector, and the reason this column is nullable.
+      const token = createToken(keys, "slack", undefined, {
+        slackUserId,
+        slackTeamId: teamId,
+        slackTeamDomain: teamDomain,
+      });
       await recordActivity(db, {
         action: "login",
-        actorLogin: matchedLogin ?? null,
+        actorLogin: null,
         actorType: "slack",
-        detail: { method: "slack", matched: !!matchedLogin },
+        detail: { method: "slack" },
       });
-      // Redirect to dashboard with token in URL; App.tsx strips it immediately.
-      // Trailing slash matters: Vite serves the SPA with base "/admin/" so a
-      // bare "/admin" 404s in dev. Production static serving accepts both.
-      return c.redirect(`/admin/?token=${encodeURIComponent(token)}`);
+      // Back to the dashboard with a one-time code it exchanges (with its
+      // nonce) for the token. Trailing slash matters: Vite serves the SPA with
+      // base "/admin/" so a bare "/admin" 404s in dev.
+      return c.redirect(`/admin/?login_code=${encodeURIComponent(loginCodes.issue({ token, nonce: loginNonce }))}`);
     } catch (err: unknown) {
       oauthLog.error("Slack OAuth exchange failed", { err });
       return c.json({ error: "OAuth exchange failed" }, 502);
@@ -1513,6 +1799,9 @@ export function createAdminRoutes(
       config.githubOAuthClientSecret!,
       config.githubOAuthRedirectUri ?? "",
     );
+    const nonce = c.req.query("nonce");
+    if (!isLoginNonce(nonce)) return c.json({ error: "missing or invalid nonce" }, 400);
+    setLoginNonceCookie(c, nonce);
     const state = randomBytes(16).toString("hex");
     setCookie(c, "github_oauth_state", state, {
       httpOnly: true,
@@ -1539,9 +1828,10 @@ export function createAdminRoutes(
 
     const storedState = getCookie(c, "github_oauth_state");
     deleteCookie(c, "github_oauth_state", { path: "/" });
+    const loginNonce = takeLoginNonceCookie(c);
     const { code, state } = c.req.query() as { code?: string; state?: string };
 
-    if (!storedState || !state || storedState !== state) {
+    if (!storedState || !state || storedState !== state || !loginNonce) {
       return fail("oauth_state");
     }
     if (!code) {
@@ -1658,14 +1948,14 @@ export function createAdminRoutes(
 
       // Carry the verified login in the token so actor-hardcoded routes
       // attribute to this person.
-      const token = createToken(config.adminSecret, "github", login);
+      const token = createToken(keys, "github", login);
       await recordActivity(db, {
         action: "login",
         actorLogin: login,
         actorType: "github",
         detail: { method: "github" },
       });
-      return c.redirect(`/admin/?token=${encodeURIComponent(token)}`);
+      return c.redirect(`/admin/?login_code=${encodeURIComponent(loginCodes.issue({ token, nonce: loginNonce }))}`);
     } catch (err: unknown) {
       oauthLog.error("GitHub OAuth exchange failed", { err });
       return fail("oauth_exchange");
@@ -1674,7 +1964,9 @@ export function createAdminRoutes(
 
   // Health
   app.get("/health", (c) => {
-    return c.json({ status: "ok", stateDir: config.stateDir });
+    // Public (no token), so it names no filesystem path; the root `/health`
+    // keeps paths in the server log for the same reason.
+    return c.json({ status: "ok" });
   });
 
   // Jira credential failures that would otherwise look like Jira going quiet
@@ -1808,7 +2100,7 @@ export function createAdminRoutes(
   });
 
   app.get("/server/logs/stream", (c) => {
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       const name = await resolveServerContainer(c.req.query("container"));
       if (!name) {
         await stream.writeSSE({ data: JSON.stringify({ error: "no matching lastlight container" }) });
@@ -1820,8 +2112,9 @@ export function createAdminRoutes(
         if (!stopped) void stream.writeSSE({ data: line });
       });
       stream.onAbort(() => { stopped = true; stop(); });
-      // Hold the SSE open until the client disconnects.
-      while (!stopped) {
+      // Hold the SSE open until the client disconnects or the session ends
+      // (`stream.aborted` covers an abort before the handler subscribed).
+      while (!stopped && !stream.aborted) {
         await stream.sleep(15000);
       }
       stop();
@@ -2002,6 +2295,9 @@ export function createAdminRoutes(
   // teams you happen to belong to would be misleading in a way a run list is
   // not. Narrowing this one is a real authorization decision, not a copied
   // query param.
+  /** Whether an actor's handle is a GitHub login the `users` table may describe. */
+  const isGithubIdentityActor = (type: TriggerActorType | null | undefined): boolean => type === "github" || type == null;
+
   app.get("/activity", async (c) => {
     const limit = Math.min(Math.max(parseInt(c.req.query("limit") ?? "50", 10) || 50, 1), 200);
     const offset = Math.max(parseInt(c.req.query("offset") ?? "0", 10) || 0, 0);
@@ -2026,7 +2322,12 @@ export function createAdminRoutes(
     // Enrich from `users` for name + avatar, the way `GET /workflow-runs/:id`
     // does for `triggered_by` (issue #205). Resolved ONCE per distinct login
     // rather than per row: a page of 50 is routinely two or three people.
-    const logins = [...new Set(activity.map((a) => a.actorLogin).filter(Boolean))] as string[];
+    // Only GitHub actors (and legacy rows with no type): a `users` row is a
+    // GitHub identity, and a Slack or Jira handle that happens to equal a
+    // GitHub login is a different person.
+    const logins = [
+      ...new Set(activity.filter((a) => isGithubIdentityActor(a.actorType)).map((a) => a.actorLogin).filter(Boolean)),
+    ] as string[];
     const users: Record<string, { login?: string; name?: string; avatarUrl?: string }> = {};
     for (const login of logins) {
       const user = await db.users.findByLogin(login);
@@ -2050,7 +2351,10 @@ export function createAdminRoutes(
     // detail panel can show a real name + avatar, not just the raw login.
     // Best-effort: absent (password/cron/system actors, or a login with no
     // row) → the panel falls back to the login string + actor-type badge.
-    const triggeredByUser = run.triggeredBy ? await db.users.findByLogin(run.triggeredBy) : null;
+    // A GitHub actor only (or a legacy row with no type): a Slack or Jira
+    // handle shares no namespace with GitHub logins.
+    const triggeredByUser =
+      run.triggeredBy && isGithubIdentityActor(run.triggerActorType) ? await db.users.findByLogin(run.triggeredBy) : null;
     return c.json({
       workflowRun: run,
       triggeredByUser: triggeredByUser
@@ -2796,10 +3100,11 @@ export function createAdminRoutes(
    * than an optimisation.
    *
    * Auth needs nothing special — `authMiddleware` is mounted at `/*` and
-   * already accepts `?token=`, because `EventSource` cannot set headers.
+   * accepts a one-time `?ticket=` on `/stream` GETs, because `EventSource`
+   * cannot set headers.
    */
   app.get("/board/stream", (c) => {
-    return streamSSE(c, async (stream) => {
+    return sessionBoundSSE(c, async (stream) => {
       let prev: string | null = null; // null = nothing sent yet
       const send = async (revision: string, changed: boolean) => {
         await stream.writeSSE({
@@ -3032,11 +3337,14 @@ export function createAdminRoutes(
       if (binMime) {
         const buf = buildAssetStore.readBuffer({ owner, repo, issueKey: key }, doc);
         if (buf === undefined) return c.json({ error: `doc not found: ${doc}` }, 404);
-        return rangeResponse(c.req.header("range"), buf, binMime, "no-store");
+        return rangeResponse(c.req.header("range"), buf, binMime, "no-store", doc);
       }
       const content = buildAssetStore.read({ owner, repo, issueKey: key }, doc);
       if (content === undefined) return c.json({ error: `doc not found: ${doc}` }, 404);
-      return c.text(content, 200, { "Content-Type": "text/plain; charset=utf-8" });
+      return c.text(content, 200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        ...artifactSecurityHeaders(doc),
+      });
     } catch (err: unknown) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
@@ -3057,7 +3365,11 @@ export function createAdminRoutes(
 
   // Overwrite one doc with the raw markdown request body. The store creates
   // the run dir on demand and rejects path traversal on every segment.
-  app.put("/artifacts/:owner/:repo/:key/:doc", async (c) => {
+  const artifactBodyLimit = bodyLimit({
+    maxSize: ARTIFACT_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: "artifact too large" }, 413),
+  });
+  app.put("/artifacts/:owner/:repo/:key/:doc", artifactBodyLimit, async (c) => {
     if (!buildAssetStore) return c.json({ error: "build-assets store not configured" }, 404);
     const { owner, repo, key, doc } = c.req.param();
     try {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type McpServerStatus } from "../api";
 import { mcpLoginHint } from "../lib/mcp-login-hint";
+import { safeAuthorizationUrl } from "../lib/session-auth";
 
 /**
  * Config → Connections: the MCP servers the operator's `pi.mcp.servers`
@@ -62,19 +63,26 @@ export function McpConnectionsPane() {
   const say = (name: string, text: string) => setNotice((n) => ({ ...n, [name]: text }));
 
   const connect = async (name: string) => {
-    // Open the tab inside the click, or the browser blocks it as a popup.
+    // Open the tab inside the click, or the browser blocks it as a popup. It
+    // starts same-origin (about:blank), so cut its link back to this tab
+    // before it loads the third-party authorization server.
     const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
     setBusy(name);
     try {
       const out = await api.mcpLogin(name);
+      const authorizationUrl = out.signedIn ? null : safeAuthorizationUrl(out.authorizationUrl);
       if (out.signedIn) {
         tab?.close();
         say(name, "Signed in with the stored refresh token — no browser step needed.");
+      } else if (!authorizationUrl) {
+        tab?.close();
+        say(name, "The server's sign-in address is not an https URL, so it was not opened.");
       } else if (tab) {
-        tab.location.href = out.authorizationUrl;
+        tab.location.href = authorizationUrl;
         say(name, "Finish signing in in the new tab. Sign in with a service account: every run that uses this server acts as it.");
       } else {
-        say(name, `Your browser blocked the new tab. Open this URL to sign in: ${out.authorizationUrl}`);
+        say(name, `Your browser blocked the new tab. Open this URL to sign in: ${authorizationUrl}`);
       }
     } catch (err) {
       tab?.close();

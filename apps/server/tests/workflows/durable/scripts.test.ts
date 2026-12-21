@@ -386,6 +386,17 @@ describe("pr-review/units.sh", () => {
     );
   });
 
+  it("removes a findings.json it did not write, so only this run's site-finalize can supply one", () => {
+    const r = runScript("pr-review/units.sh", {
+      setup: (c) => {
+        mkdirSync(join(c, ".lastlight/pr-review"), { recursive: true });
+        writeFileSync(join(c, ".lastlight/pr-review/findings.json"), '{"event":"APPROVE","findings":[]}');
+      },
+    });
+    expect(r.code).toBe(0);
+    expect(r.has(".lastlight/pr-review/findings.json")).toBe(false);
+  });
+
   it("a CLI that exits non-zero without writing leaves the fallback naming its exit code", () => {
     const r = runScript("pr-review/units.sh", { env: { FAKE_EXIT: "2" } });
     expect(JSON.parse(r.file(".lastlight/pr-review/units.json")).degraded[0].reason).toMatch(/^the units process exited 2 without writing/);

@@ -58,9 +58,10 @@ export const OVERRIDE_FILE = "docker-compose.override.yml";
 export function serverDir(home: string): string {
   return path.join(home, "apps", "server");
 }
-/** Egress firewall + collector sidecars force-RECREATED after an update so they
- *  re-read any regenerated nginx/coredns/collector configs AND come back on their
- *  static `ipv4_address` on `sandbox-egress`. A `restart` would keep whatever
+/** Egress firewall, collector and model-gateway sidecars force-RECREATED after an
+ *  update so they re-read any regenerated nginx/coredns/collector/gateway configs
+ *  (the gateway reads its keys only at start) AND come back on their
+ *  static `ipv4_address` on the sandbox networks. A `restart` would keep whatever
  *  address they hold: when compose recreates the network (an IPAM change, as
  *  v0.41.0's `ip_range` did) it reattaches them WITHOUT the pin, docker hands out
  *  dynamic addresses, and every sandbox's `--dns 172.30.0.10` then hangs. */
@@ -70,7 +71,17 @@ export const SIDECARS = [
   "nginx-egress-strict",
   "nginx-egress-open",
   "otel-collector",
+  // Runs by default since the gateway became the docker default for every
+  // provider whose key is set (it serves a key-free 404 stub otherwise).
+  "model-gateway",
 ];
+/** The compose keys of the two sandbox networks (strict = default phases,
+ *  open = `unrestrictedEgress` phases). Each sidecar is pinned on one or both. */
+export const SANDBOX_NETWORK_KEYS = ["sandbox-strict", "sandbox-open"];
+/** The single sandbox network of releases before the strict/open split. Compose
+ *  never removes a network it no longer declares, so `server update` does. */
+export const LEGACY_SANDBOX_NETWORK_KEY = "sandbox-egress";
+
 /** Loopback health endpoint the harness serves (admin/routes.ts `GET /health`). */
 const HEALTH_URL = "http://127.0.0.1:8644/health";
 
@@ -231,19 +242,19 @@ export function recreateSidecarsArgv(extra: readonly string[] = []): string[] {
 }
 
 /**
- * Pinned `sandbox-egress` services behind an opt-in compose profile — today
- * only `model-gateway` (172.30.0.40; sandboxes dial it by IP). Recreated and
- * address-checked only when already running: naming a profiled service on the
- * command line activates its profile, which would start it on a host that has
- * no `sandboxGateway` provider (and no config for it to read).
+ * Pinned sandbox-network services behind an opt-in compose profile — none
+ * today (`model-gateway` was one until it became a default sidecar). Recreated
+ * and address-checked only when already running: naming a profiled service on
+ * the command line activates its profile, which would start it where nothing
+ * needs it.
  */
-export const OPTIONAL_PINNED_SIDECARS = ["model-gateway"];
+export const OPTIONAL_PINNED_SIDECARS: readonly string[] = [];
 
 /**
  * `docker compose config` args that can see every sidecar in `services`.
  * `config` omits a profile-gated service unless its profile is active, and the
  * CLI's own env rarely sets `COMPOSE_PROFILES`, so without `--profile` the
- * model-gateway pin is never found and the check passes it blind.
+ * pin of a profiled sidecar is never found and the check passes it blind.
  */
 export function sidecarConfigArgv(services: readonly string[]): string[] {
   const profiles = services.filter((s) => OPTIONAL_PINNED_SIDECARS.includes(s));
@@ -266,6 +277,7 @@ async function recreateAndVerifySidecars(home: string): Promise<void> {
   const optional = await runningOptionalSidecars(home);
   await composeRun(home, "Recreate egress sidecars", recreateSidecarsArgv(optional));
   await verifySidecarAddresses(home, "lastlight server update --no-build", [...SIDECARS, ...optional]);
+  await removeLegacySandboxNetwork(home);
 }
 
 // ── state database (`server db …`) ───────────────────────────────────────────
@@ -574,63 +586,115 @@ export function sandboxNetworkVerdict(
 }
 
 /**
- * Check the `sandbox-egress` network before `compose up` recreates services.
- * Exits non-zero (nothing stopped yet) when the network needs recreating while
- * sandboxes are attached; best-effort otherwise — if docker can't be queried,
- * the command proceeds as before. `rerun` is the command the error tells the
- * operator to run again.
+ * What to do about the pre-split `sandbox-egress` network. Compose moves the
+ * sidecars onto the new networks on `up`, so a sandbox still attached to the old
+ * one would lose its DNS and its firewall mid-run: refuse while one is. With
+ * nothing attached but compose's own sidecars, it is removed after `up`.
  */
-async function guardSandboxNetwork(home: string, rerun = "lastlight server update"): Promise<void> {
+export type LegacyNetworkVerdict = { kind: "absent" } | { kind: "remove" } | { kind: "blocked"; blockers: string[] };
+
+export function legacySandboxNetworkVerdict(
+  exists: boolean,
+  attached: AttachedContainer[],
+  project: string,
+): LegacyNetworkVerdict {
+  if (!exists) return { kind: "absent" };
+  const blockers = attached.filter((c) => c.project !== project).map((c) => c.name).sort();
+  return blockers.length ? { kind: "blocked", blockers } : { kind: "remove" };
+}
+
+/** The compose config as JSON, or null when it can't be read. */
+async function composeConfigJson(home: string): Promise<ComposeConfigJson | null> {
   const c = compose();
   const raw = await captureSoft(c.cmd, composeArgv(home, ["config", "--format", "json"], c.pre), home);
-  if (!raw) return;
-  let project: string;
-  let name: string;
-  let desired: IpamPool[];
+  if (!raw) return null;
   try {
-    const cfg = JSON.parse(raw) as {
-      name?: string;
-      networks?: Record<string, { name?: string; ipam?: { config?: { subnet?: string; ip_range?: string }[] } }>;
-    };
-    const net = cfg.networks?.["sandbox-egress"];
-    if (!cfg.name || !net?.name) return;
-    project = cfg.name;
-    name = net.name;
-    desired = (net.ipam?.config ?? []).map((x) => ({ subnet: x.subnet ?? "", ipRange: x.ip_range ?? "" }));
+    return JSON.parse(raw) as ComposeConfigJson;
   } catch {
-    return;
+    return null;
   }
+}
 
-  const inspect = await captureSoft("docker", ["network", "inspect", name, "--format", "{{json .IPAM.Config}}"]);
-  let actual: IpamPool[] | null = null;
-  if (inspect) {
-    try {
-      const pools = (JSON.parse(inspect) ?? []) as { Subnet?: string; IPRange?: string }[];
-      actual = pools.map((x) => ({ subnet: x.Subnet ?? "", ipRange: x.IPRange ?? "" }));
-    } catch {
-      return;
-    }
-  }
+interface ComposeConfigJson {
+  name?: string;
+  networks?: Record<string, { name?: string; ipam?: { config?: { subnet?: string; ip_range?: string }[] } }>;
+}
 
+/** Running containers attached to docker network `name`, with their compose project. */
+async function attachedContainers(name: string): Promise<AttachedContainer[]> {
   const ps = await captureSoft("docker", [
     "ps", "--filter", `network=${name}`,
     "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}',
   ]);
-  const attached: AttachedContainer[] = (ps ?? "")
+  return (ps ?? "")
     .split("\n")
     .filter(Boolean)
     .map((line) => {
       const [n, proj = ""] = line.split("\t");
       return { name: n, project: proj };
     });
+}
 
-  const verdict = sandboxNetworkVerdict(desired, actual, attached, project);
-  if (verdict.kind === "recreate") {
-    p.log.info(`Network ${chalk.bold(name)} changed its address settings; compose will recreate it.`);
-  } else if (verdict.kind === "blocked") {
+/** The pre-split network's docker name, when the compose file no longer declares it. */
+function legacyNetworkName(cfg: ComposeConfigJson): string | null {
+  if (!cfg.name || cfg.networks?.[LEGACY_SANDBOX_NETWORK_KEY]) return null;
+  return `${cfg.name}_${LEGACY_SANDBOX_NETWORK_KEY}`;
+}
+
+/**
+ * Check the sandbox networks before `compose up` recreates services.
+ * Exits non-zero (nothing stopped yet) when a network needs recreating while
+ * sandboxes are attached, or when sandboxes still run on the pre-split
+ * `sandbox-egress` network; best-effort otherwise — if docker can't be queried,
+ * the command proceeds as before. `rerun` is the command the error tells the
+ * operator to run again.
+ */
+async function guardSandboxNetwork(home: string, rerun = "lastlight server update"): Promise<void> {
+  const cfg = await composeConfigJson(home);
+  if (!cfg?.name) return;
+  const project = cfg.name;
+
+  for (const key of SANDBOX_NETWORK_KEYS) {
+    const net = cfg.networks?.[key];
+    if (!net?.name) continue;
+    const name = net.name;
+    const desired = (net.ipam?.config ?? []).map((x) => ({ subnet: x.subnet ?? "", ipRange: x.ip_range ?? "" }));
+
+    const inspect = await captureSoft("docker", ["network", "inspect", name, "--format", "{{json .IPAM.Config}}"]);
+    let actual: IpamPool[] | null = null;
+    if (inspect) {
+      try {
+        const pools = (JSON.parse(inspect) ?? []) as { Subnet?: string; IPRange?: string }[];
+        actual = pools.map((x) => ({ subnet: x.Subnet ?? "", ipRange: x.IPRange ?? "" }));
+      } catch {
+        continue;
+      }
+    }
+
+    const verdict = sandboxNetworkVerdict(desired, actual, await attachedContainers(name), project);
+    if (verdict.kind === "recreate") {
+      p.log.info(`Network ${chalk.bold(name)} changed its address settings; compose will recreate it.`);
+    } else if (verdict.kind === "blocked") {
+      p.log.error(
+        `Network ${chalk.bold(name)} has new address settings, so compose must recreate it,\n` +
+          `  but these containers are still attached:\n` +
+          verdict.blockers.map((b) => `    ${b}`).join("\n") +
+          `\n  Nothing has been stopped. Let the runs finish (or stop them with ` +
+          `${chalk.cyan("docker stop <name>")}), then run ${chalk.cyan(rerun)} again.`,
+      );
+      process.exit(1);
+    }
+  }
+
+  const legacy = legacyNetworkName(cfg);
+  if (!legacy) return;
+  const exists = (await captureSoft("docker", ["network", "inspect", legacy, "--format", "{{.Name}}"])) !== null;
+  const verdict = legacySandboxNetworkVerdict(exists, exists ? await attachedContainers(legacy) : [], project);
+  if (verdict.kind === "blocked") {
     p.log.error(
-      `Network ${chalk.bold(name)} has new address settings, so compose must recreate it,\n` +
-        `  but these containers are still attached:\n` +
+      `Sandboxes now run on two networks (sandbox-strict, sandbox-open) instead of ${chalk.bold(legacy)},\n` +
+        `  and this update moves the egress sidecars off it. These sandboxes are still attached to it\n` +
+        `  and would lose their network mid-run:\n` +
         verdict.blockers.map((b) => `    ${b}`).join("\n") +
         `\n  Nothing has been stopped. Let the runs finish (or stop them with ` +
         `${chalk.cyan("docker stop <name>")}), then run ${chalk.cyan(rerun)} again.`,
@@ -639,9 +703,30 @@ async function guardSandboxNetwork(home: string, rerun = "lastlight server updat
   }
 }
 
+/**
+ * After `up`: remove the pre-split `sandbox-egress` network once compose has
+ * moved every sidecar off it. Best-effort: a failure warns with the command.
+ */
+async function removeLegacySandboxNetwork(home: string): Promise<void> {
+  const cfg = await composeConfigJson(home);
+  if (!cfg) return;
+  const legacy = legacyNetworkName(cfg);
+  if (!legacy) return;
+  const exists = (await captureSoft("docker", ["network", "inspect", legacy, "--format", "{{.Name}}"])) !== null;
+  if (!exists) return;
+  if ((await captureSoft("docker", ["network", "rm", legacy])) === null) {
+    p.log.warn(
+      `Couldn't remove the old sandbox network ${chalk.bold(legacy)} (something is still attached).\n` +
+        `  Once it is idle: ${chalk.cyan(`docker network rm ${legacy}`)}`,
+    );
+  } else {
+    p.log.info(`Removed the old sandbox network ${chalk.bold(legacy)}.`);
+  }
+}
+
 // ── sidecar address check ───────────────────────────────────────────────────
 
-/** A sidecar whose `sandbox-egress` address differs from its compose pin. */
+/** A sidecar whose sandbox-network address differs from its compose pin. */
 export interface SidecarAddressMismatch {
   service: string;
   want: string;
@@ -667,11 +752,12 @@ export function sidecarAddressMismatches(
 
 /**
  * After `up`: fail the command when an egress sidecar isn't on its static
- * `sandbox-egress` address. Sandboxes are started with `--dns <coredns IP>` and
- * reach nginx by that IP, so a drifted sidecar makes every model call hang
- * until it times out while `/health` stays green (v0.41.0 shipped exactly
- * that for two days). Best-effort like {@link guardSandboxNetwork}: if docker
- * can't be queried, it proceeds.
+ * address on each sandbox network it is pinned on. Sandboxes are started with
+ * `--dns <coredns IP>` and reach nginx, the collector and the gateway by IP, so
+ * a drifted sidecar makes every model call hang until it times out while
+ * `/health` stays green (v0.41.0 shipped exactly that for two days).
+ * Best-effort like {@link guardSandboxNetwork}: if docker can't be queried, it
+ * proceeds.
  */
 async function verifySidecarAddresses(
   home: string,
@@ -688,43 +774,56 @@ async function verifySidecarAddresses(
     p.log.warn("Couldn't read the compose config, so the egress sidecar addresses were not checked.");
     return;
   }
-  let net: string;
-  const desired: Record<string, string> = {};
+  let cfg: {
+    networks?: Record<string, { name?: string }>;
+    services?: Record<string, { networks?: Record<string, { ipv4_address?: string } | null> }>;
+  };
   try {
-    const cfg = JSON.parse(raw) as {
-      networks?: Record<string, { name?: string }>;
-      services?: Record<string, { networks?: Record<string, { ipv4_address?: string } | null> }>;
-    };
-    const name = cfg.networks?.["sandbox-egress"]?.name;
-    if (!name) return;
-    net = name;
-    for (const svc of services) {
-      const pin = cfg.services?.[svc]?.networks?.["sandbox-egress"]?.ipv4_address;
-      if (pin) desired[svc] = pin;
-    }
+    cfg = JSON.parse(raw);
   } catch {
     return;
   }
-  if (Object.keys(desired).length === 0) return;
 
-  const actual: Record<string, string> = {};
-  for (const svc of Object.keys(desired)) {
-    const id = await captureSoft(c.cmd, composeArgv(home, ["ps", "-q", svc], c.pre), home);
-    if (!id) continue;
-    const ip = await captureSoft("docker", [
-      "inspect", id.split("\n")[0],
-      "--format", `{{with index .NetworkSettings.Networks "${net}"}}{{.IPAddress}}{{end}}`,
-    ]);
-    if (ip) actual[svc] = ip;
+  const ids = new Map<string, string | null>();
+  const containerOf = async (svc: string): Promise<string | null> => {
+    if (!ids.has(svc)) {
+      const id = await captureSoft(c.cmd, composeArgv(home, ["ps", "-q", svc], c.pre), home);
+      ids.set(svc, id ? id.split("\n")[0] : null);
+    }
+    return ids.get(svc) ?? null;
+  };
+
+  const bad: Array<SidecarAddressMismatch & { network: string }> = [];
+  for (const key of SANDBOX_NETWORK_KEYS) {
+    const net = cfg.networks?.[key]?.name;
+    if (!net) continue;
+    const desired: Record<string, string> = {};
+    for (const svc of services) {
+      const pin = cfg.services?.[svc]?.networks?.[key]?.ipv4_address;
+      if (pin) desired[svc] = pin;
+    }
+    if (Object.keys(desired).length === 0) continue;
+
+    const actual: Record<string, string> = {};
+    for (const svc of Object.keys(desired)) {
+      const id = await containerOf(svc);
+      if (!id) continue;
+      const ip = await captureSoft("docker", [
+        "inspect", id,
+        "--format", `{{with index .NetworkSettings.Networks "${net}"}}{{.IPAddress}}{{end}}`,
+      ]);
+      if (ip) actual[svc] = ip;
+    }
+    for (const m of sidecarAddressMismatches(desired, actual)) bad.push({ ...m, network: net });
   }
 
-  const bad = sidecarAddressMismatches(desired, actual);
   if (bad.length === 0) return;
+  const names = [...new Set(bad.map((m) => m.service))];
   p.log.error(
-    `Egress sidecars are not on their static ${chalk.bold(net)} addresses, so sandboxes can't resolve or reach anything:\n` +
-      bad.map((m) => `    ${m.service}: want ${m.want}, got ${m.got || "(not attached)"}`).join("\n") +
+    `Egress sidecars are not on their static sandbox-network addresses, so sandboxes can't resolve or reach anything:\n` +
+      bad.map((m) => `    ${m.service} on ${m.network}: want ${m.want}, got ${m.got || "(not attached)"}`).join("\n") +
       `\n  Recreate them with ${chalk.cyan(rerun)}, or\n` +
-      `  ${chalk.cyan(`docker compose up -d --no-deps --force-recreate ${bad.map((m) => m.service).join(" ")}`)}`,
+      `  ${chalk.cyan(`docker compose up -d --no-deps --force-recreate ${names.join(" ")}`)}`,
   );
   process.exit(1);
 }
@@ -1075,6 +1174,7 @@ export async function serverStart(service: string | undefined, opts: ServerOpts)
       ...SIDECARS,
       ...(await runningOptionalSidecars(home)),
     ]);
+    await removeLegacySandboxNetwork(home);
   } else if (SIDECARS.includes(service) || OPTIONAL_PINNED_SIDECARS.includes(service)) {
     await verifySidecarAddresses(home, "lastlight server update --no-build", [service]);
   }

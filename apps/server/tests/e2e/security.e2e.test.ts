@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition as securityReview } from "#workflows/security-review.js";
 import { definition as securityFeedback } from "#workflows/security-feedback.js";
-import { startHarness, type Harness } from "./harness.js";
+import { BOT_NAME, startHarness, type Harness } from "./harness.js";
 import { issueComment } from "./payloads.js";
 import { twins } from "./twins.js";
 
@@ -20,6 +20,8 @@ const SUMMARY = {
   title: "Security scan — 2 findings",
   body: "<!-- lastlight:security-scan v1 -->\n- [ ] H1 High: hard-coded token in `src/config.ts:3`",
   labels: ["security", "security-scan"],
+  // Only an issue the bot opened is a scan summary.
+  author: `${BOT_NAME}[bot]`,
 };
 
 const finished = (workflow: string) => (runs: Array<{ workflowName: string; status: string }>) =>

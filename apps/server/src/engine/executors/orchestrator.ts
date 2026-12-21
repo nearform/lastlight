@@ -40,7 +40,6 @@ import { COMMAND_POLICY_ENV } from "agentic-pi/dist/command-policy.js";
 import {
   AGENTIC_PROFILE_FOR,
   agentContextFor,
-  provideAgentContext,
   type ExecutorConfig,
   type ExecutionResult,
   type GitSandboxAccess,
@@ -61,6 +60,7 @@ import { AgentSpanTree, recordPiEvent } from "../../telemetry/pi-events.js";
 import { OI, llmTokenAttributes } from "../../telemetry/openinference.js";
 import { logger } from "../../logging/logger.js";
 import { appendFileSync, chmodSync, readFileSync, rmSync } from "fs";
+import { ensureAgentDir, removeAgentPath, writeAgentFile } from "../../sandbox/agent-fs.js";
 import { gitAuthEnv } from "agentic-pi/dist/extensions/github/credentials.js";
 import {
   CLAUDE_CODE_DEFAULTS,
@@ -90,6 +90,7 @@ import {
   skillBundleKey,
   snapshotArtifacts,
   stageArtifactsIn,
+  recordArtifactRepo,
   UnsafeBundlePathError,
 } from "./shared.js";
 
@@ -117,7 +118,7 @@ const log = logger("executor");
 
 /** Shared run context threaded into the orchestrator by the executors. */
 /** Run once the workspace exists, before any turn (see `AgentRunOpts.afterProvision`). */
-export type AfterProvision = (workspace: { hostAgentCwd: string; backend: string }) => Promise<void>;
+export type AfterProvision = (workspace: { hostAgentCwd: string; hostStateDir?: string; backend: string }) => Promise<void>;
 
 export interface SandboxRunContext {
   config: ExecutorConfig;
@@ -303,7 +304,11 @@ export async function withSandbox<T>(
   let provisioned: ProvisionResult | undefined;
   try {
     provisioned = await sandbox.provision(ctx.prePopulate);
-    await ctx.afterProvision?.({ hostAgentCwd: provisioned.hostAgentCwd, backend: ctx.backend });
+    await ctx.afterProvision?.({
+      hostAgentCwd: provisioned.hostAgentCwd,
+      hostStateDir: provisioned.hostStateDir,
+      backend: ctx.backend,
+    });
     return await fn(sandbox, provisioned);
   } finally {
     if (provisioned) await sandbox.dispose();
@@ -311,63 +316,41 @@ export async function withSandbox<T>(
 }
 
 /**
- * Deliver the run's agent context (the bot's persona + hard rules) to the agent
- * as `AGENTS.md`.
+ * The run's agent context (the bot's persona + hard rules) for agentic-pi, with
+ * the sandbox path it notionally lives at — the workspace root's `AGENTS.md`.
  *
- * ONE composition, two deliveries. The text comes from {@link agentContextFor},
+ * ONE composition, every backend. The text comes from {@link agentContextFor},
  * which prefers the value the runner resolved for this run — the only one that
  * includes the target repo's additive `agent-context/*.md` (issue #180) — and
- * falls back to the module-level loader when no repo layer applies. Composing it
- * here rather than in each delivery path is what keeps the host-shared and
- * kubernetes backends from drifting apart, and what stops a repo's own
- * `security.md` sneaking in unfiltered: the additive-only rule was applied once,
- * upstream, to the value we are handed.
+ * falls back to the module-level loader when no repo layer applies. It is used
+ * verbatim, so a repo's own `security.md` never sneaks in unfiltered.
  *
- *   - host-shared backends (docker/gondolin/none/smol): written into the
- *     workspace ROOT, a sibling of any checkout — never into the checkout, so a
- *     repo-write phase's `git add -A` can't commit the bot's own persona.
+ * It is handed over as TEXT (`RunAgentOpts.agentContext`): `run({ agentContext })`
+ * in process, the first line of stdin (the frame, `sandbox/stdin-secrets.ts`)
+ * on docker / smol / kubernetes. Nothing is written into the workspace: its root
+ * is writable by the agent (and by the checkout's own install/test code), and a
+ * host write there would follow whatever link was left in its place.
  *
- *     **Why the agent still sees it, one level above its cwd.** pi's resource
- *     loader walks UP from `cwd` collecting `AGENTS.md`/`CLAUDE.md` and INLINES
- *     each one into the system prompt at session construction (see
- *     `DefaultResourceLoader.getAgentsFiles`). That walk runs in whichever
- *     process hosts pi — the harness itself on gondolin/none, the container on
- *     docker/smol — as a plain `fs.readFileSync`. The agent never reads the file
- *     with a tool, so **the sandbox's mount boundary is irrelevant to it**. This
- *     is the whole reason gondolin works despite mounting ONLY `cwd`: `AGENTS.md`
- *     arrives as prompt text, not as a readable path. Contrast `stageSkills`,
- *     which DOES have to stage gondolin's bundle under `cwd` — a `SKILL.md` is
- *     read on demand *by the agent*, through the sandboxed `read` tool, and
- *     `toGuestPath` throws "path escapes workspace" for anything above `cwd`.
- *     The invariant this delivery depends on is therefore
- *     `hostWorkspaceDir` being an ANCESTOR of `hostAgentCwd`
- *     (`tests/sandbox/agent-context-visibility.test.ts` pins it; the pi-side half
- *     is pinned by `packages/agentic-pi/test/context-file-walk.test.ts`).
- *
- *     An empty context writes no file. The docker sandbox image's entrypoint has
- *     a baked `cat /app/agent-context/*.md > $WORKSPACE/AGENTS.md` fallback for
- *     that case — but it covers **docker only** (`deploy/sandbox-entrypoint.sh`
- *     runs for no other backend), so it is not what makes gondolin work.
- *   - kubernetes: `hostWorkspaceDir` is an in-pod path that doesn't exist on the
- *     harness host, so a write here would always ENOENT. The adapter takes the
- *     text through the {@link provideAgentContext} sink instead and serves it
- *     over its own per-run init-fetch channel (see `KubernetesSandbox.runAgent`).
- *     Offered even when empty, so the adapter never falls back to re-composing a
- *     value we have already resolved.
+ * **Why the agent still sees it as it did.** pi walks UP from `cwd` collecting
+ * `AGENTS.md`/`CLAUDE.md` and inlines each into the system prompt. agentic-pi
+ * places this text exactly where that walk would have found a file at `path`
+ * (one level above a pre-cloned checkout) and drops any file the walk finds in
+ * that directory — so the prompt is byte-identical to the old written file,
+ * ahead of the repo's own `AGENTS.md`, and a stale or planted
+ * `<workspace>/AGENTS.md` neither duplicates nor overrides it. The pi half is
+ * pinned by `packages/agentic-pi/test/context-file-walk.test.ts`; the path's
+ * place on the walk by `tests/sandbox/agent-context-visibility.test.ts`.
  *
  * Best-effort: a failure here degrades the agent's context, it must never fail
- * the phase.
+ * the phase. An empty context is no context.
  */
-function deliverAgentContext(sandbox: Sandbox, ctx: SandboxRunContext, prov: ProvisionResult): void {
+function agentContextOpt(sandbox: Sandbox, ctx: SandboxRunContext): RunAgentOpts["agentContext"] {
   try {
-    const md = agentContextFor(ctx.config);
-    if (ctx.backend === "kubernetes") {
-      provideAgentContext(sandbox, md);
-      return;
-    }
-    if (md) writeFileSync(join(prov.hostWorkspaceDir, "AGENTS.md"), md);
+    const content = agentContextFor(ctx.config);
+    return content ? { path: sandbox.sandboxPathFor("AGENTS.md"), content } : undefined;
   } catch (err: unknown) {
-    log.warn("Could not deliver AGENTS.md", { err });
+    log.warn("Could not compose the agent context", { err });
+    return undefined;
   }
 }
 
@@ -702,6 +685,7 @@ export async function runAgentIn(
         const timeoutSeconds = ctx.agentTimeoutSeconds ?? getSandboxTimeouts().agentTimeoutSeconds;
         piTurn = await piTurnFor(sandbox, config, timeoutSeconds, ctx.taskId);
         const pi = piDelivery(piTurn, ctx.backend, credentialEnv);
+        const agentContext = agentContextOpt(sandbox, ctx);
         returned = await sandbox.runAgent(
         ctx.taskId,
         prompt,
@@ -720,6 +704,7 @@ export async function runAgentIn(
             ...pi.sandboxEnv,
           },
           ...pi.opts,
+          ...(agentContext ? { agentContext } : {}),
           agentCwd: prov.agentCwd,
           skillDirs,
           webSearch: config.webSearch === true,
@@ -1215,28 +1200,25 @@ async function claudeCodeFailure(
 }
 
 /**
- * Deliver `AGENTS.md` and bracket the server-mode build-asset stage/harvest
- * around `fn` — the two per-WORKSPACE steps {@link runAgentIn} deliberately
- * leaves out. Both wrappers ({@link runSandboxedAgent}, {@link withSandboxSession})
- * go through here so a fan-out cannot accidentally do either N times.
+ * Bracket the server-mode build-asset stage/harvest around `fn` — the
+ * per-WORKSPACE step {@link runAgentIn} deliberately leaves out. Both wrappers
+ * ({@link runSandboxedAgent}, {@link withSandboxSession}) go through here so a
+ * fan-out cannot accidentally do it N times.
  *
  * The harvest is a `finally` rather than a call on each exit path: the extracted
  * code harvested once on the error path and once on the success path, which is
  * what a `finally` is.
  */
 async function withWorkspaceArtifacts<T>(
-  sandbox: Sandbox,
   prov: ProvisionResult,
   ctx: SandboxRunContext,
   fn: () => Promise<T>,
 ): Promise<T> {
-  // AGENTS.md — composed once, delivered the way this backend needs it
-  // (workspace write, or the k8s adapter's own init-fetch channel).
-  deliverAgentContext(sandbox, ctx, prov);
   const artifacts = serverArtifacts(
     ctx.config,
     hostRepoDirFor(prov, ctx.prePopulate, ctx.config.buildAssetsRelocated === true),
   );
+  await recordArtifactRepo(artifacts);
   stageArtifactsIn(artifacts);
   try {
     return await fn();
@@ -1259,6 +1241,7 @@ async function withCommandArtifacts<T>(
     ctx.config,
     hostRepoDirFor(prov, ctx.prePopulate, ctx.config.buildAssetsRelocated === true),
   );
+  await recordArtifactRepo(artifacts);
   const before = snapshotArtifacts(artifacts);
   try {
     return await fn();
@@ -1311,7 +1294,7 @@ export async function runSandboxedAgent(
   return withSandbox(ctx, async (sandbox, prov) =>
     withSandboxUsage(
       sandbox,
-      await withWorkspaceArtifacts(sandbox, prov, ctx, () =>
+      await withWorkspaceArtifacts(prov, ctx, () =>
         runAgentIn(sandbox, prov, prompt, ctx, { span, startTime }),
       ),
     ),
@@ -1356,6 +1339,18 @@ const SCRIPT_EXT: Record<"js" | "ts" | "python", string> = { js: "mjs", ts: "mts
  * beside the skills and is never written inside any checked-out repo's git tree.
  */
 const SCRIPT_BUNDLE_ROOT = ".lastlight-scripts";
+
+/**
+ * Clear and re-make `<workspace>/<dir>/inputs` for a script step: a reused
+ * per-PR workspace must not hand this run the last one's inputs. Every
+ * component is the harness's, so a link or file at one is replaced, never
+ * followed, and the clear never leaves the workspace.
+ */
+function stageScriptDir(workspace: string, dir: string): void {
+  ensureAgentDir(workspace, SCRIPT_BUNDLE_ROOT, { replace: true });
+  removeAgentPath(workspace, dir);
+  ensureAgentDir(workspace, `${dir}/inputs`, { replace: true });
+}
 
 /** Build the shell invocation + on-disk filename for a script spec. */
 function scriptInvocation(spec: Extract<CommandSpec, { kind: "script" }>): {
@@ -1414,13 +1409,14 @@ function stageShellFile(
     return { command: spec.source, env, display: `$ sh -c <${spec.path}>\n${note}`, toolInput: toolInput(`sh -c <${spec.path}>`) };
   }
   const dir = `${SCRIPT_BUNDLE_ROOT}/${spec.name}`;
-  const hostDir = join(prov.hostWorkspaceDir, dir);
-  rmSync(hostDir, { recursive: true, force: true });
-  mkdirSync(join(hostDir, "inputs"), { recursive: true });
   const file = basename(spec.path);
-  writeFileSync(join(hostDir, file), spec.source);
+  // The workspace is agent-writable (and reused per PR): `.lastlight-scripts`
+  // and `<name>` are the harness's, so whatever sits at either is replaced,
+  // never followed, and every file is written by replace-by-rename.
+  stageScriptDir(prov.hostWorkspaceDir, dir);
+  writeAgentFile(prov.hostWorkspaceDir, `${dir}/${file}`, spec.source);
   for (const [k, content] of Object.entries(inputs)) {
-    writeFileSync(join(hostDir, "inputs", k), content);
+    writeAgentFile(prov.hostWorkspaceDir, `${dir}/inputs/${k}`, content);
     env[k] = sandbox.sandboxPathFor(`${dir}/inputs/${k}`);
   }
   const command = `sh ${sandbox.sandboxPathFor(`${dir}/${file}`)}`;
@@ -1526,8 +1522,9 @@ export async function runCommandIn(
         displayPrompt = staged.display;
       } else {
         const { fileName, run } = scriptInvocation(spec);
-        mkdirSync(join(prov.hostWorkspaceDir, scriptDir), { recursive: true });
-        writeFileSync(join(prov.hostWorkspaceDir, scriptDir, fileName), spec.script);
+        ensureAgentDir(prov.hostWorkspaceDir, SCRIPT_BUNDLE_ROOT, { replace: true });
+        ensureAgentDir(prov.hostWorkspaceDir, scriptDir, { replace: true });
+        writeAgentFile(prov.hostWorkspaceDir, `${scriptDir}/${fileName}`, spec.script);
         command = run(sandbox.sandboxPathFor(`${scriptDir}/${fileName}`));
         toolInput = { command, runtime: spec.runtime };
       }
@@ -1640,7 +1637,7 @@ export interface SandboxSession {
  * dodges the blocker list in `docs/plans/deterministic-pr-levers.md` §WP5:
  * every one of B1 / D1 / D2 / D3 / D7 exists because each PHASE provisions its
  * own sandbox against a shared workspace. Here there is exactly one provision,
- * one `AGENTS.md` write, one artifact stage/harvest and one dispose, no matter
+ * one artifact stage/harvest and one dispose, no matter
  * how many turns run inside.
  *
  * **Concurrency is the caller's to bound.** This bracket imposes none: the
@@ -1652,7 +1649,7 @@ export async function withSandboxSession<T>(
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
   return withSandbox(ctx, (sandbox, prov) =>
-    withWorkspaceArtifacts(sandbox, prov, ctx, () => {
+    withWorkspaceArtifacts(prov, ctx, () => {
       const session: SandboxSession = {
         hostAgentCwd: prov.hostAgentCwd,
         runAgent: (prompt, config, opts) =>

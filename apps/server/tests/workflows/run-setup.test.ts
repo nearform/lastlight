@@ -186,7 +186,7 @@ describe("run-identity consistency — no-issue derivations must not drift (#501
   // When §6 keys these on a stable subject ref instead, re-parameterize this to
   // vary the subject rather than the run id (same-subject re-triggers then share).
   const derive = (id: string) => ({
-    task: durableTaskId({ policy: BUILD_POLICY, workflow: "build", repo: "widget", runId: id }),
+    task: durableTaskId({ policy: BUILD_POLICY, workflow: "build", owner: "acme", repo: "widget", runId: id }),
     asset: buildAssetIssueKey("build", undefined, id),
     branch: resolveRunBranch({ workflowName: "build", workflowId: id }).branch,
   });
