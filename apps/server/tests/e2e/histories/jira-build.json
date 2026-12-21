@@ -80,7 +80,8 @@
     "POST /graphql",
     "POST /graphql",
     "POST /graphql",
-    "POST /repos/acme/widgets/pulls"
+    "POST /repos/acme/widgets/pulls",
+    "POST /repos/acme/widgets/issues/77/reactions"
   ],
   "jira": [
     {

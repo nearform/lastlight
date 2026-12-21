@@ -7,8 +7,11 @@
  *   the gate → architect → PAUSE at post_architect, its message on the ticket
  *   → a second build request is pointed at the first → a typed
  *   `@<bot> approve` on the ticket resumes it → executor → reviewer → pr: the
- *   PR on FakeGitHub, its body naming the ticket. Then the PR's own webhooks:
- *   opened → the ticket links the PR and moves to "In Review"; merged → "Done".
+ *   PR on FakeGitHub, its body naming the ticket. Then two PRs that name the
+ *   ticket but aren't the bot's own (someone else's, and one from a fork) are
+ *   opened and closed: the ticket doesn't change. Then the bot's PR's own
+ *   webhooks: opened → the ticket links the PR and moves to "In Review";
+ *   merged → "Done".
  *
  * The agents do real work in the sandbox checkout and publish with
  * `github_publish`, as in `build.e2e.test.ts`, whose scripted turns these are,
@@ -140,6 +143,28 @@ for (const twin of twins("jira-build", definition)) {
         baseSha: h.mainSha(),
         author: `${BOT_NAME}[bot]`,
       };
+      // First, two PRs that name the ticket but aren't the bot's own (#611
+      // review): one by someone else, one by the bot's login on a fork. Each
+      // carries the marker and the jira- branch; neither may touch the ticket.
+      const before = { status: jira.statusOf(TICKET.key), links: Object.keys(jira.remoteLinks(TICKET.key)), notes: jira.botComments(TICKET.key).length };
+      const impostors = [
+        pullRequest(r, "opened", { ...fields, number: 77, author: "mallory" }),
+        (() => {
+          const e = pullRequest(r, "opened", { ...fields, number: 78 });
+          const p = e.pull_request as Record<string, any>;
+          return { ...e, pull_request: { ...p, head: { ...p.head, repo: { ...p.head.repo, full_name: "mallory/widgets" } } } };
+        })(),
+      ];
+      for (const e of impostors) {
+        await h.deliverWebhook("pull_request", e);
+        const p = e.pull_request as Record<string, unknown>;
+        await h.deliverWebhook("pull_request", { ...e, action: "closed", pull_request: { ...p, state: "closed", merged: false } });
+      }
+      // A rejected PR makes no Jira call, so there's nothing to wait for; a
+      // regression would call the local FakeJira, which takes milliseconds.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect({ status: jira.statusOf(TICKET.key), links: Object.keys(jira.remoteLinks(TICKET.key)), notes: jira.botComments(TICKET.key).length }).toEqual(before);
+
       const openedEvent = pullRequest(r, "opened", fields);
       await h.deliverWebhook("pull_request", openedEvent);
       await eventually(() => expect(jira.statusOf(TICKET.key)).toBe("In Review"), "the ticket to follow the PR");
