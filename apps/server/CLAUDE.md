@@ -908,7 +908,11 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   gitignored `secrets/` subdir (`.env`, `*.pem`). It's never baked into the
   image (no rebuild needed). Applying an edit: `config.yaml` and
   adding/changing an `.env` value take effect on `docker compose restart agent`
-  (the entrypoint re-sources `.env`). **Removing** an `.env` value needs a
+  (the entrypoint re-sources `.env`). Code that reads a `.env` itself (core's
+  `loadDotEnv`, the eval harness) parses it with `parseDotEnv`
+  (`src/config/dotenv.ts`), which reads the file as the shell and compose do —
+  an inline `#` comment needs whitespace before it (#636) — except that it
+  never expands `$VAR`; don't add another parser. **Removing** an `.env` value needs a
   recreate — `docker compose up -d agent` / `lastlight server start agent` —
   because compose injects `env_file` vars at container *creation* and a restart
   can't unset them. The dashboard `/config` endpoint surfaces Default / Overlay
