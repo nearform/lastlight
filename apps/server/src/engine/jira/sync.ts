@@ -88,17 +88,42 @@ export function ticketOfPullRequest(pr: PullRequestEvent["pull_request"]): strin
 }
 
 export class JiraSync {
+  /**
+   * Each ticket's sync steps, in order. The run-start step and the PR hook are
+   * both fired and not awaited, so without this a slow start step could read
+   * the ticket's status, then move it after a PR event had moved it on (the
+   * `notFrom` guard's read and the transition are separate calls). Per ticket
+   * only, so tickets don't wait on each other; an entry lives while its ticket
+   * has steps in flight. In-process, which a single-instance server is.
+   */
+  private readonly queues = new Map<string, Promise<void>>();
+
   constructor(private readonly deps: JiraSyncDeps) {}
+
+  /** Run `fn` after every earlier step for this ticket has settled. */
+  private serial(key: string, fn: () => Promise<void>): Promise<void> {
+    const next = (this.queues.get(key) ?? Promise.resolve()).then(fn, fn);
+    const settled = next.catch(() => {});
+    this.queues.set(key, settled);
+    void settled.then(() => {
+      if (this.queues.get(key) === settled) this.queues.delete(key);
+    });
+    return next;
+  }
 
   /** A run's first admission: a build on this site's ticket moves it and links the run. */
   async onRunStart(run: WorkflowRun): Promise<void> {
     if (run.workflowName !== BUILD) return;
     const ticket = parseJiraTrigger(run.triggerId);
     if (!ticket || ticket.site !== this.deps.site) return;
-    await this.step("link the run", ticket.key, async () => {
+    await this.serial(ticket.key, () => this.runStarted(run, ticket.key));
+  }
+
+  private async runStarted(run: WorkflowRun, key: string): Promise<void> {
+    await this.step("link the run", key, async () => {
       const url = runDashboardUrl(this.deps.publicUrl, run.id, run.workflowName);
       if (!url) return;
-      await this.deps.client.addRemoteLink(ticket.key, {
+      await this.deps.client.addRemoteLink(key, {
         globalId: `lastlight-run:${run.id}`,
         url,
         title: `Last Light build run`,
@@ -108,7 +133,7 @@ export class JiraSync {
     // Jira its move could land after the PR's; it never takes a ticket back
     // from a PR status. (A person still can.)
     const { prOpened, merged } = this.deps.transitions;
-    await this.moveTo(ticket.key, this.deps.transitions.started, { notFrom: [prOpened, merged] });
+    await this.moveTo(key, this.deps.transitions.started, { notFrom: [prOpened, merged] });
   }
 
   /** A PR opened or closed in a managed repo: follow it on its ticket, if it has one. */
@@ -130,7 +155,16 @@ export class JiraSync {
       });
       return;
     }
-    if (event.action === "opened") {
+    await this.serial(key, () => this.pullRequestMoved(event.action, pr, key, repo));
+  }
+
+  private async pullRequestMoved(
+    action: string,
+    pr: NonNullable<PullRequestEvent["pull_request"]>,
+    key: string,
+    repo: string,
+  ): Promise<void> {
+    if (action === "opened") {
       await this.step("link the PR", key, async () => {
         if (!pr.html_url) return;
         await this.deps.client.addRemoteLink(key, {
@@ -140,9 +174,9 @@ export class JiraSync {
         });
       });
       await this.moveTo(key, this.deps.transitions.prOpened);
-    } else if (event.action === "closed" && pr.merged) {
+    } else if (action === "closed" && pr.merged) {
       await this.moveTo(key, this.deps.transitions.merged);
-    } else if (event.action === "closed") {
+    } else if (action === "closed") {
       await this.step("note the closed PR", key, async () => {
         const build = await this.deps.db.runs.latestForTrigger([BUILD], `jira:${this.deps.site}:${key}`);
         const parentId = build ? jiraThreadRootOf(build) : undefined;

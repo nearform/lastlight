@@ -170,3 +170,55 @@ describe("JiraSync.onPullRequest", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("JiraSync: a ticket's steps run in order (#611 review)", () => {
+  /** A ticket whose status really changes, on a board where each status offers these moves. */
+  function liveTicket(slowFirstRead: boolean) {
+    const moves: Record<string, string[]> = {
+      "To Do": ["In Progress", "In Review"],
+      "In Progress": ["In Review"],
+      "In Review": ["In Progress", "Done"],
+    };
+    let status = "To Do";
+    const history: string[] = [];
+    let reads = 0;
+    const client = {
+      getIssue: vi.fn(async () => {
+        const seen = status;
+        // The run-start step's read is slow: by the time it returns, the PR step has run.
+        if (slowFirstRead && reads++ === 0) await new Promise((r) => setTimeout(r, 50));
+        return { status: seen };
+      }),
+      getTransitions: vi.fn(async () => (moves[status] ?? []).map((to, i) => ({ id: `${to}#${i}`, name: to, toStatus: to }))),
+      transition: vi.fn(async (_key: string, id: string) => {
+        status = id.split("#")[0]!;
+        history.push(status);
+      }),
+      addRemoteLink: vi.fn(async () => {}),
+      addComment: vi.fn(async () => "1"),
+    };
+    return { client, history, status: () => status };
+  }
+
+  it("a run start and a PR opened at once: the start finishes first, and the ticket ends In Review", async () => {
+    const t = liveTicket(true);
+    const s = sync(t.client);
+    await Promise.all([s.onRunStart(run()), s.onPullRequest(pr("opened"))]);
+    expect(t.history).toEqual(["In Progress", "In Review"]);
+    expect(t.status()).toBe("In Review");
+  });
+
+  it("steps for different tickets don't wait for each other", async () => {
+    const t = liveTicket(true);
+    const s = sync(t.client);
+    const order: string[] = [];
+    await Promise.all([
+      s.onRunStart(run()).then(() => order.push("KAN-7 start")),
+      s.onPullRequest(pr("opened", { body: "<!-- lastlight:jira KAN-9 -->", head: { ref: "x", repo: { full_name: "acme/widget" } } })).then(() =>
+        order.push("KAN-9 PR"),
+      ),
+    ]);
+    // KAN-7's start is the slow one; KAN-9's PR doesn't queue behind it.
+    expect(order).toEqual(["KAN-9 PR", "KAN-7 start"]);
+  });
+});
