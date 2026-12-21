@@ -104,7 +104,11 @@ export class JiraSync {
         title: `Last Light build run`,
       });
     });
-    await this.moveTo(ticket.key, this.deps.transitions.started);
+    // One way: the start step isn't awaited at a run's start, so with a slow
+    // Jira its move could land after the PR's; it never takes a ticket back
+    // from a PR status. (A person still can.)
+    const { prOpened, merged } = this.deps.transitions;
+    await this.moveTo(ticket.key, this.deps.transitions.started, { notFrom: [prOpened, merged] });
   }
 
   /** A PR opened or closed in a managed repo: follow it on its ticket, if it has one. */
@@ -150,16 +154,20 @@ export class JiraSync {
 
   /**
    * Move the ticket to the status named `status`: nothing when none is
-   * configured or it's already there; the first transition the ticket's
-   * workflow offers straight to it (names compared without case); otherwise
-   * logged and skipped.
+   * configured, it's already there, or it's in one of `notFrom`; the first
+   * transition the ticket's workflow offers straight to it (names compared
+   * without case); otherwise logged and skipped.
    */
-  async moveTo(key: string, status: string | undefined): Promise<void> {
+  async moveTo(key: string, status: string | undefined, opts: { notFrom?: Array<string | undefined> } = {}): Promise<void> {
     if (!status) return;
     await this.step(`move to "${status}"`, key, async () => {
       const want = status.toLowerCase();
       const current = (await this.deps.client.getIssue(key)).status;
       if (current?.toLowerCase() === want) return;
+      if (opts.notFrom?.some((s) => s && s.toLowerCase() === current?.toLowerCase())) {
+        log.info("Ticket is already past that status; leaving it", { key, from: current, to: status });
+        return;
+      }
       const transition = (await this.deps.client.getTransitions(key)).find((t) => t.toStatus?.toLowerCase() === want);
       if (!transition) {
         log.warn("No transition to that status from where the ticket is; leaving it", { key, from: current, to: status });

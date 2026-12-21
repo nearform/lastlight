@@ -104,6 +104,17 @@ describe("JiraSync.onRunStart", () => {
     ]);
   });
 
+  it.each([["In Review"], ["done"]])(
+    "never takes a ticket back to started from a PR status (%s): a late start step can't undo the PR's move",
+    async (status) => {
+      const { client, calls } = fakeJira(status, ["In Progress", "To Do"]);
+      await sync(client).onRunStart(run());
+      // The run link is still added; the status isn't touched.
+      expect(calls.filter((c) => c.startsWith("transition"))).toEqual([]);
+      expect(client.getTransitions).not.toHaveBeenCalled();
+    },
+  );
+
   it("leaves every other run alone: another workflow, a GitHub issue, another site", async () => {
     const { client, calls } = fakeJira("To Do", ["In Progress"]);
     const s = sync(client);
