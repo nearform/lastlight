@@ -176,6 +176,28 @@ const issueRun = (id: string, workflow: string) => ({
 });
 
 describe("durable checklist on GitHub", () => {
+  it("doesn't hold a run's start for the ticket sync: a Jira that never answers can't delay the first turn (#501, phase 3)", async () => {
+    const gh = fakeGitHub();
+    const def = define("checklist-hung", true);
+    let told = false;
+    const { boot, admission } = start({
+      defs: [def],
+      agent: agent(RESULT),
+      github: gh.github,
+      ticketSync: {
+        onRunStart: () => {
+          told = true;
+          return new Promise<void>(() => {}); // never settles
+        },
+      },
+    });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-h1", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => !!(await pending("wr-h1")) && (await status("wr-h1")) === "paused", "the run to reach its gate");
+    expect(told).toBe(true);
+  });
+
   it("tells the ticket sync a run started even when starting its checklist throws (#501, phase 3)", async () => {
     // A failed post is swallowed by the notifier (best effort); what throws is
     // the checklist's own state write, here failing once.

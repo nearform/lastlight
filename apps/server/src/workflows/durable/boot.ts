@@ -281,7 +281,10 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     } finally {
       // The ticket's start (status, run link) doesn't depend on the checklist
       // posting: the bridge starts the run either way, and nothing retries this.
-      await deps.ticketSync?.onRunStart(run);
+      // Not awaited: the bridge waits for onStart before the run starts, and a
+      // slow Jira (several calls, each with its timeout and retries) must not
+      // hold up the first turn for something best effort.
+      void deps.ticketSync?.onRunStart(run).catch((err: unknown) => log.warn("Jira ticket sync failed at run start", { runId: run.id, err }));
     }
   };
   const clearLeftoverBranch = async (run: WorkflowRun): Promise<void> => {
