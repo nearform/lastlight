@@ -1546,6 +1546,38 @@ describe("GitHubWebhookConnector — pull-request lifecycle hook", () => {
     expect(json.filtered).toBe(true);
   });
 
+  it("is not told about a same-name repository that isn't the one approved (its id), as dispatch isn't", async () => {
+    setRuntimeConfig({ managedRepos: [REPO], requireRepoApproval: true } as unknown as LastLightConfig);
+    setInstallationRepos("1", [{ name: REPO, id: 11 }]);
+    setStoredRepoIdPins({ [REPO]: 11 });
+    try {
+      const hook = vi.fn();
+      const conn = hooked(hook);
+      const deliver = async (id: number) => {
+        const body = JSON.stringify({
+          action: "opened",
+          installation: { id: 1 },
+          repository: { id, full_name: REPO, owner: { login: "acme" } },
+          sender: { login: BOT_LOGIN, type: "Bot" },
+          pull_request: { number: 109, title: "t", body: "<!-- lastlight:jira KAN-7 -->", labels: [], user: { login: BOT_LOGIN } },
+        });
+        await conn.honoApp.request("/webhooks/github", {
+          method: "POST",
+          headers: { "x-hub-signature-256": sign(body), "x-github-event": "pull_request", "x-github-delivery": `pr-${id}`, "content-type": "application/json" },
+          body,
+        });
+        await new Promise((r) => setImmediate(r));
+      };
+      await deliver(99);
+      expect(hook).not.toHaveBeenCalled();
+      await deliver(11);
+      expect(hook).toHaveBeenCalledTimes(1);
+    } finally {
+      setStoredRepoIdPins({});
+      resetInstallationReposForTests();
+    }
+  });
+
   it("is not told about other PR actions", async () => {
     const hook = vi.fn();
     await postPullRequest(hooked(hook), { action: "ready_for_review", authorLogin: "alice", senderLogin: "alice" });

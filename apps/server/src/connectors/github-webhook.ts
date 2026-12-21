@@ -424,7 +424,9 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
         eventType === "pull_request" &&
         (action === "opened" || action === "closed") &&
         repoFullName &&
-        isManagedRepo(repoFullName) &&
+        // With the delivery's repository id, as dispatch checks it below: a
+        // same-name repository that isn't the one approved is not managed.
+        isManagedRepo(repoFullName, payload.repository?.id) &&
         this.config.onPullRequestLifecycle
       ) {
         Promise.resolve()
