@@ -16,7 +16,9 @@ import {
   issueIsWork,
   issueRunLimited,
   notDependencyPr,
+  oneBuildPerIssue,
   oneBuildPerTicket,
+  slackBuildTarget,
   oneExplorationPerTicket,
   resetRunRateLimiterForTests,
   reporterRetriage,
@@ -76,6 +78,7 @@ interface Probe {
   matchers?: string[];
   classified?: GuardInput["classified"];
   command?: GuardInput["command"];
+  surface?: GuardInput["surface"];
   deps?: GuardDeps;
 }
 
@@ -88,6 +91,7 @@ function input(p: Probe = {}): GuardInput {
     workflow: { name: p.workflow ?? "wf" } as WorkflowDefinition,
     classified: p.classified,
     command: p.command,
+    ...(p.surface ? { surface: p.surface } : {}),
     deps: p.deps ?? {},
     facts: createEventFacts(event, {
       issueIntent: async () => {
@@ -492,5 +496,48 @@ describe("one active run per Jira ticket (#501)", () => {
   it("lets anything off Jira through, and runs when it can't look", async () => {
     expect(await oneBuildPerTicket.evaluate(input({ workflow: "build", deps: { db: db({ id: "x" }) } }))).toEqual({ run: true });
     expect(await oneBuildPerTicket.evaluate(input({ workflow: "build", event: { source: "jira", jira } }))).toEqual({ run: true });
+  });
+});
+
+describe("one build per GitHub issue (#633)", () => {
+  const lookups: Array<[string[], string]> = [];
+  const db = (active: unknown) =>
+    ({
+      runs: {
+        activeForTrigger: async (names: string[], triggerId: string) => {
+          lookups.push([names, triggerId]);
+          return active;
+        },
+      },
+    }) as unknown as GuardDeps["db"];
+  const busyReply = (where: string) => ({ reply: `A build is already in progress ${where}. I can start another once it's done.` });
+
+  it("runs when the issue has no build in progress, and points at it when it has one", async () => {
+    lookups.length = 0;
+    const event = { repo: REPO, issueNumber: 12 };
+    expect(await oneBuildPerIssue.evaluate(input({ workflow: "build", surface: "issue", event, deps: { db: db(null) } }))).toEqual({ run: true });
+    expect(lookups).toEqual([[["build"], "acme/app#12"]]);
+    expect(await oneBuildPerIssue.evaluate(input({ workflow: "build", surface: "issue", event, deps: { db: db({ id: "run-1" }) } }))).toEqual(
+      busyReply("on this issue: follow it above"),
+    );
+  });
+
+  it("on Slack, checks the issue the request names, and the repo gate comes first", async () => {
+    lookups.length = 0;
+    const slack = { workflow: "build", surface: "slack" as const, event: { source: "slack" as const } };
+    expect(
+      await slackBuildTarget.evaluate(input({ ...slack, classified: { repo: REPO, issueNumber: 12 }, deps: { db: db({ id: "run-1" }) } })),
+    ).toEqual(busyReply("on [acme/app#12](https://github.com/acme/app/issues/12): follow it there"));
+    expect(lookups).toEqual([[["build"], "acme/app#12"]]);
+    // No repo: skipped for chat; an unmanaged one: refused. Neither looks a run up.
+    lookups.length = 0;
+    expect(await slackBuildTarget.evaluate(input({ ...slack, deps: { db: db({ id: "x" }) } }))).toEqual({ run: false, reason: "no repo named" });
+    expect(await slackBuildTarget.evaluate(input({ ...slack, classified: { repo: "evil/x", issueNumber: 1 }, deps: { db: db({ id: "x" }) } }))).toHaveProperty("reply");
+    expect(lookups).toEqual([]);
+  });
+
+  it("lets through a request naming no issue, and runs when it can't look", async () => {
+    expect(await slackBuildTarget.evaluate(input({ workflow: "build", surface: "slack", classified: { repo: REPO }, deps: { db: db({ id: "x" }) } }))).toEqual({ run: true });
+    expect(await oneBuildPerIssue.evaluate(input({ workflow: "build", surface: "issue", event: { repo: REPO, issueNumber: 12 } }))).toEqual({ run: true });
   });
 });

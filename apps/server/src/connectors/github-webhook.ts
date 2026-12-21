@@ -409,7 +409,8 @@ export class GitHubWebhookConnector extends EventEmitter implements Connector {
       // it. NOTE AND CONTINUE: no `return` — the delivery goes on to normalize
       // and dispatch exactly as before. See `onBoardChanged` for why it sits
       // above the filter rather than below it.
-      if (repoFullName && isManagedRepo(repoFullName) && isBoardRelevant(eventType, action)) {
+      // By id too, as below: a same-name repo that isn't the approved one clears nothing.
+      if (repoFullName && isManagedRepo(repoFullName, payload.repository?.id) && isBoardRelevant(eventType, action)) {
         try {
           this.config.onBoardChanged?.(repoFullName);
         } catch (err: unknown) {
