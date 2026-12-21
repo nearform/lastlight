@@ -1396,6 +1396,63 @@ dependencies:
 		</tbody>
 	</table>
 
+	<h2>Jira (optional)</h2>
+
+	<p>
+		Read only when <code>jira.enabled</code> is <code>true</code> in the overlay's <code>config.yaml</code>, and then
+		required: a missing one stops the server from starting. See <a href="/docs/jira">Jira integration</a> for setup.
+	</p>
+
+	<table class="docs-table config-table">
+		<colgroup>
+			<col class="col-var" />
+			<col class="col-req" />
+			<col class="col-default" />
+			<col class="col-desc" />
+		</colgroup>
+		<thead>
+			<tr><th>Variable</th><th>Required</th><th>Default</th><th>Description</th></tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td><code>JIRA_SITE_URL</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The Jira Cloud site, e.g. <code>https://acme.atlassian.net</code>, with no trailing slash.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_EMAIL</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The bot account's login email.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_API_TOKEN</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The bot account's API token: a scoped token (with <code>JIRA_CLOUD_ID</code>) or a classic one.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_WEBHOOK_SECRET</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The secret Jira signs webhook deliveries with, set on the webhook by <code>lastlight jira webhook sync</code>. At least 16 characters, not a placeholder; generate one with <code>openssl rand -hex 32</code>.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_CLOUD_ID</code></td>
+				<td>No</td>
+				<td>—</td>
+				<td>Only for a scoped API token (scopes <code>read:jira-work</code>, <code>write:jira-work</code>, <code>read:jira-user</code>): the site's cloud id, from <code>https://&lt;site&gt;/_edge/tenant_info</code>. Requests then go through Atlassian's API gateway. Leave unset for a classic token.</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<p>
+		Two more are never stored in the deployment: <code>JIRA_ADMIN_EMAIL</code> and <code>JIRA_ADMIN_TOKEN</code>, a
+		Jira site admin's credential, set in your shell only while <code>lastlight jira webhook sync</code> or
+		<code>status</code> runs.
+	</p>
+
 	<h2>OpenTelemetry (optional)</h2>
 
 	<p>
