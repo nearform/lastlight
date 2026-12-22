@@ -73,6 +73,14 @@ export interface TriageReport {
 const MARKER = "TRIAGE_COMPLETE";
 
 /**
+ * Posted when the triage fails, as `answer` and `issue-comment` post theirs: a
+ * failed triage was otherwise silent on the issue or ticket. On Jira, where
+ * someone asked for it, it says how to ask again.
+ */
+export const FAILURE_NOTE = "I couldn't triage this — see the logs for details.";
+export const JIRA_FAILURE_NOTE = `${FAILURE_NOTE} Mention me and ask for triage to try again.`;
+
+/**
  * Read the sign-off line. Throws when there is none, which becomes the step's
  * `parseError`. Like the YAML's `requires_marker`, the marker may sit anywhere
  * in the output; the counts are best-effort (the YAML never read them).
@@ -111,19 +119,23 @@ export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueT
     access: "read",
     parse: parseTriageReport,
   });
-  if (!triage.success) return { success: false, summary: triage.error || `triage failed (${triage.stopReason ?? "unknown"})` };
-  if (!triage.value) return { success: false, summary: triage.parseError ?? `missing completion marker "${MARKER}"` };
+  const failed = async (summary: string): Promise<WorkflowOutcome> => {
+    await ctx.notify("failure-note", isJiraRun(ctx.vars) ? JIRA_FAILURE_NOTE : FAILURE_NOTE);
+    return { success: false, summary };
+  };
+  if (!triage.success) return failed(triage.error || `triage failed (${triage.stopReason ?? "unknown"})`);
+  if (!triage.value) return failed(triage.parseError ?? `missing completion marker "${MARKER}"`);
   const { triaged, labelled, commented } = triage.value;
   const { text, actions } = parseIssueActions(triageCommentText(triage.output));
   if (isJiraRun(ctx.vars)) {
     // The effect applies the state labels and the comment, and refuses anything else (a close included).
     if (text || hasIssueActions(actions)) {
       const applied = (await ctx.effect("apply", JIRA_TICKET_ACTIONS_EFFECT, issueActionsArgs(actions, text))) as unknown as JiraTicketActionsResult;
-      if (!applied.ok) return { success: false, summary: `Could not apply the triage to the ticket: ${applied.error}` };
+      if (!applied.ok) return failed(`Could not apply the triage to the ticket: ${applied.error}`);
     }
   } else if (typeof ctx.vars.issueNumber === "number" && ctx.vars.issueNumber > 0 && (text || hasIssueActions(actions))) {
     const applied = (await ctx.effect("apply", ISSUE_ACTIONS_EFFECT, issueActionsArgs(actions, text))) as unknown as IssueActionsResult;
-    if (!applied.ok) return { success: false, summary: `Could not apply the triage to the issue: ${applied.error}` };
+    if (!applied.ok) return failed(`Could not apply the triage to the issue: ${applied.error}`);
   }
   return {
     success: true,

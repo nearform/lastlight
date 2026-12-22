@@ -795,7 +795,8 @@ reach **`issue-triage`** (#501 phase 4), one triage per ticket at a time: the
 turn reads the ticket from its context and the harness applies its verdict,
 the canonical state labels and one comment, through the Jira client
 (`JIRA_TICKET_ACTIONS_EFFECT`). It never closes a ticket, adds a category label
-(the issue type is the category) or touches the trigger label. A Jira
+(the issue type is the category) or touches the trigger label. A triage that
+fails says so on the ticket (or issue), with how to ask again on Jira. A Jira
 request no workflow declares is answered "`<intent>` isn't available from
 Jira yet". Disabling a workflow simply removes its triggers; nothing else has
 to be remapped.

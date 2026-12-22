@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { definition, parseTriageReport } from "#workflows/issue-triage.js";
+import { definition, parseTriageReport, FAILURE_NOTE, JIRA_FAILURE_NOTE } from "#workflows/issue-triage.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 import { ISSUE_ACTIONS_EFFECT } from "#src/workflows/durable/lib/issue-actions.js";
 import { JIRA_TICKET_ACTIONS_EFFECT } from "#src/workflows/durable/lib/jira.js";
@@ -102,6 +102,8 @@ describe("issue-triage port: run", () => {
       const services = { effects: { [JIRA_TICKET_ACTIONS_EFFECT]: (async () => ({ ok: false, error: "Jira 400", applied: [] })) as never } };
       const t = workflowTest(definition, { vars: jiraVars, services, agents: { triage: verdict } });
       expect((await t.run()).outcome).toEqual({ success: false, summary: "Could not apply the triage to the ticket: Jira 400" });
+      // Asked for on the ticket, so the note says how to ask again.
+      expect(t.notifications).toEqual([JIRA_FAILURE_NOTE]);
     });
   });
 
@@ -109,6 +111,7 @@ describe("issue-triage port: run", () => {
     const services = { effects: { [ISSUE_ACTIONS_EFFECT]: (async () => ({ ok: false, error: "403", applied: [] })) as never } };
     const t = workflowTest(definition, { vars, services, agents: { triage: DONE } });
     expect((await t.run()).outcome).toEqual({ success: false, summary: "Could not apply the triage to the issue: 403" });
+    expect(t.notifications).toEqual([FAILURE_NOTE]);
   });
 
   it("leaves model and variant to the executor when the options are empty", async () => {
@@ -124,6 +127,8 @@ describe("issue-triage port: run", () => {
     expect(r.status).toBe("completed");
     expect(r.outcome?.success).toBe(false);
     expect(r.outcome?.summary).toContain('missing completion marker "TRIAGE_COMPLETE"');
+    // Not silent on the issue (the KAN-11 case: a turn that never signed off).
+    expect(t.notifications).toEqual([FAILURE_NOTE]);
   });
 
   it("fails on a failed turn, with its error", async () => {

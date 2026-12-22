@@ -25,8 +25,9 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<code>ready-for-agent</code>, <code>ready-for-human</code>, <code>needs-triage</code>,
 			<code>wontfix</code> or <code>duplicate</code>) and a comment saying why, or asking for what's
 			missing. Reply to its question in its thread (keeping the mention Jira adds) and it triages
-			again with your answer; or mention the bot and ask it to triage at any time. It doesn't close
-			tickets, change their issue type, or look for duplicates.
+			again with your answer; or mention the bot and ask it to triage at any time. If a triage
+			fails, it says so on the ticket. It doesn't close tickets, change their issue type, or look
+			for duplicates.
 		</li>
 		<li>
 			<strong>Explores.</strong> Ask it to explore an idea and it works through it with you,

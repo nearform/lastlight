@@ -1,18 +1,21 @@
 {
   "issue-triage port: run > fails a turn that succeeds without the TRIAGE_COMPLETE marker (the YAML's requires_marker)": [
     [
-      "agent:triage"
+      "agent:triage",
+      "notify:notify:failure-note"
     ]
   ],
   "issue-triage port: run > fails on a failed turn, with its error": [
     [
-      "agent:triage"
+      "agent:triage",
+      "notify:notify:failure-note"
     ]
   ],
   "issue-triage port: run > fails the run when the harness could not apply the triage": [
     [
       "agent:triage",
-      "step:apply"
+      "step:apply",
+      "notify:notify:failure-note"
     ]
   ],
   "issue-triage port: run > leaves model and variant to the executor when the options are empty": [
@@ -24,7 +27,8 @@
   "issue-triage port: run > on a Jira ticket (#501 phase 4) > fails the run when the ticket couldn't be updated": [
     [
       "agent:triage",
-      "step:apply"
+      "step:apply",
+      "notify:notify:failure-note"
     ]
   ],
   "issue-triage port: run > on a Jira ticket (#501 phase 4) > reads the ticket from its context, read-only on GitHub, and the Jira effect applies the verdict": [
