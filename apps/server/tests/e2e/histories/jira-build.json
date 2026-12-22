@@ -98,7 +98,7 @@
       "comments": [
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] please build this"
+          "markdown": "@acct-bot please build this"
         },
         {
           "from": "bot",
@@ -107,12 +107,12 @@
         },
         {
           "from": "bot",
-          "markdown": "**Architect analysis complete** — approval required before implementation.\n\n- Branch: `lastlight/jira-kan-12`\n- Plan: `.lastlight/jira-kan-12/architect-plan.md`\n\n**Review & decide:** http://127.0.0.1/admin/?approval=<id> **Or comment:** `@last-light approve` / `@last-light reject [reason]`",
+          "markdown": "**Architect analysis complete** — approval required before implementation.\n\n- Branch: `lastlight/jira-kan-12`\n- Plan: `.lastlight/jira-kan-12/architect-plan.md`\n\n**Review & decide:** http://127.0.0.1/admin/?approval=<id> **Or comment:** @acct-bot `approve` / @acct-bot `reject [reason]`",
           "inThread": 0
         },
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] build it again"
+          "markdown": "@acct-bot build it again"
         },
         {
           "from": "bot",
@@ -121,7 +121,7 @@
         },
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] approve"
+          "markdown": "@acct-bot approve"
         },
         {
           "from": "bot",

@@ -159,7 +159,9 @@ export const PROMPT_VARS: Readonly<Record<string, PromptVarClass>> = {
   priorReviewState: trusted(REVIEW_STATE),
   artifactBaseUrl: trusted(HARNESS_URL),
   publicUrl: trusted(HARNESS_URL),
-  botMention: trusted(re(/^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/)),
+  // The GitHub handle, or on a Jira run the bot's Jira account as a mention
+  // token (#639) — the same account-id charset the converter accepts.
+  botMention: trusted(re(/^(?:@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?|\[~accountid:[A-Za-z0-9:_-]{1,128}\])$/)),
   sender: trusted(isGithubLogin),
   bootstrapLabel: trusted(CONFIG_TEXT),
   subjectRef: trusted(re(new RegExp(`^${SUBJECT_REF.source}$`))),

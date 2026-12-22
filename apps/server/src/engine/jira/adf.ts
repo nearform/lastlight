@@ -247,8 +247,42 @@ function listItem(text: string): AdfNode {
   return { type: "listItem", content: [{ type: "paragraph", content: parseInline(text) }] };
 }
 
-const INLINE_PATTERNS: Array<{ re: RegExp; kind: "code" | "link" | "strong" | "em" }> = [
+/**
+ * A Jira mention in markdown: Jira's own text form, `[~accountid:<id>]`. The
+ * harness writes the bot's (`botMention` on a Jira run, #639), so a "comment
+ * `@<bot> approve`" line names the bot as Jira knows it.
+ */
+const MENTION = /\[~accountid:([A-Za-z0-9:_-]+)\]/;
+
+function mentionNode(accountId: string): AdfNode {
+  return { type: "mention", attrs: { id: accountId } };
+}
+
+/** Whether `node` holds a mention anywhere. */
+export function hasMention(node: AdfNode | AdfDoc): boolean {
+  return node.type === "mention" || (node.content ?? []).some(hasMention);
+}
+
+/**
+ * `doc` with each mention of an account not in `allowed` turned back into its
+ * text token. A mention notifies the account, so the bot may mention only
+ * itself (#639): a token for anyone else in the agent's output, from an
+ * injected ticket or not, stays plain text.
+ */
+export function restrictMentions(doc: AdfDoc, allowed: ReadonlySet<string>): AdfDoc {
+  const visit = (node: AdfNode): AdfNode => {
+    if (node.type === "mention") {
+      const id = String(node.attrs?.id ?? "");
+      return allowed.has(id) ? node : { type: "text", text: `[~accountid:${id}]` };
+    }
+    return node.content ? { ...node, content: node.content.map(visit) } : node;
+  };
+  return { ...doc, content: doc.content.map(visit) };
+}
+
+const INLINE_PATTERNS: Array<{ re: RegExp; kind: "code" | "link" | "strong" | "em" | "mention" }> = [
   { re: /`([^`]+)`/g, kind: "code" },
+  { re: new RegExp(MENTION.source, "g"), kind: "mention" },
   // A link's text holds no bracket and its URL no bracket, parenthesis or
   // space, so each character is read by at most one candidate opener and the
   // search stays linear on a run of `[` or `](`.
@@ -316,6 +350,11 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
     for (let m = all.exec(text); m !== null; m = all.exec(text)) {
       inlineMatchesForTests++;
       if (kind === "code" || kind === "link") return (next[k] = m);
+      // A mention in a code span is handled with the span (below).
+      if (kind === "mention") {
+        if (!inCode(m.index)) return (next[k] = m);
+        continue;
+      }
       // The closing marker is what follows the content (`*`, `**` or `_`).
       const closes = m.index + m[0].indexOf(m[1]) + m[1].length;
       if (!inCode(m.index) && !inCode(closes)) return (next[k] = m);
@@ -337,7 +376,20 @@ function parseInline(text: string, marks: AdfMark[] = []): AdfNode[] {
       // ADF lets `code` combine only with `link`: Jira refuses the whole comment
       // (400 INVALID_INPUT) for a code span inside bold or italic, so it keeps
       // only a link it sits in.
-      nodes.push(textNode(m[1], [...marks.filter((mk) => mk.type === "link"), { type: "code" }]));
+      const codeMarks = [...marks.filter((mk) => mk.type === "link"), { type: "code" }];
+      // A command written with its mention (`` `[~accountid:…] approve` ``):
+      // code shows its text literally, so the mention comes out of the span as
+      // a real mention and the rest stays code.
+      const lead = new RegExp(`^${MENTION.source}\\s*`).exec(m[1]);
+      if (lead) {
+        nodes.push(mentionNode(lead[1]));
+        const rest = m[1].slice(lead[0].length);
+        if (rest) nodes.push(textNode(" ", marks), textNode(rest, codeMarks));
+      } else {
+        nodes.push(textNode(m[1], codeMarks));
+      }
+    } else if (kind === "mention") {
+      nodes.push(mentionNode(m[1]));
     } else if (kind === "link") {
       // Only a web link becomes a link mark; any other scheme (`javascript:`,
       // `data:`, a relative path) keeps its markdown as plain text.

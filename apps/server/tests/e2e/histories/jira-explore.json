@@ -72,7 +72,7 @@
       "comments": [
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] explore how we'd add SSO"
+          "markdown": "@acct-bot explore how we'd add SSO"
         },
         {
           "from": "bot",
@@ -90,7 +90,7 @@
         },
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] explore audit logging too"
+          "markdown": "@acct-bot explore audit logging too"
         },
         {
           "from": "bot",

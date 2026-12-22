@@ -107,7 +107,7 @@ for (const twin of twins("jira-build", definition)) {
       await eventually(() => {
         const gate = jira.botComments(TICKET.key).find((c) => c.markdown.includes("approval required before implementation"));
         expect(gate).toMatchObject({ parentId: asked.id });
-        expect(gate!.markdown).toContain(`@${BOT_NAME} approve`);
+        expect(gate!.markdown).toContain(`@${JIRA_BOT_ACCOUNT_ID} \`approve\``);
       }, "the gate's message");
       expect(jira.botComments(TICKET.key)[0]).toMatchObject({ parentId: asked.id });
 

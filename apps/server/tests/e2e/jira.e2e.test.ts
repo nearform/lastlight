@@ -143,19 +143,49 @@ for (const twin of twins("jira-issue-comment", issueComment)) {
         "the follow-up in the same thread",
       );
 
+      // A person's mention is a real mention node on the ticket, read back as `@<account>`.
       const history = await h.recordHistory();
       expect(history.runs.map((r) => r.workflow)).toEqual(["issue-comment", "issue-comment"]);
       expect(history.jira).toEqual([
         {
           key: ASKED.key,
           comments: [
-            { from: ALICE.accountId, markdown: `${MENTION} why is login slow?` },
+            { from: ALICE.accountId, markdown: `@${JIRA_BOT_ACCOUNT_ID} why is login slow?` },
             { from: "bot", markdown: REPLY, inThread: 0 },
-            { from: ALICE.accountId, markdown: `${MENTION} which table?`, inThread: 0 },
+            { from: ALICE.accountId, markdown: `@${JIRA_BOT_ACCOUNT_ID} which table?`, inThread: 0 },
             { from: "bot", markdown: FOLLOW_UP, inThread: 0 },
           ],
         },
       ]);
+    });
+
+    it("names the bot by its Jira account when it suggests a command (#639)", async () => {
+      const jira = h.jira!;
+      // What the agent writes when it follows the skill: the command with the prompt's botMention.
+      // A token for anyone else (an injected ticket could ask for one) must not notify them.
+      const suggest = `To start one, comment \`${MENTION} build\` on this ticket. cc [~accountid:${ALICE.accountId}]`;
+      const turn = registerScript("comment", [{ text: suggest, usage: { input: 900, output: 30 } }]);
+      const asked = jira.addHumanComment(ASKED.key, ALICE.accountId, `${MENTION} how do I get you to fix it?`);
+      const earlier = new Set((await h.runs()).map((r) => r.id));
+
+      await h.deliverJiraWebhook(
+        jiraCommentCreated(ASKED.key, { id: asked.id, body: `${MENTION} how do I get you to fix it?`, author: ALICE }),
+      );
+      const run = await h.waitForRun(
+        (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+        { label: "the third issue-comment to finish" },
+      );
+      expect(run.status).toBe("succeeded");
+      turn.assertConsumed();
+      // On a Jira run the bot's handle is its Jira account, as a mention token…
+      expect(turn.calls.at(-1)!.prompt).toContain(`botMention: ${MENTION}`);
+      // …which the ticket gets as a real mention beside the command, not the token as text.
+      await eventually(() => {
+        const reply = jira.botRepliesOn(ASKED.key).at(-1)!.markdown;
+        expect(reply).toBe(
+          `To start one, comment @${JIRA_BOT_ACCOUNT_ID} \`build\` on this ticket. cc [~accountid:${ALICE.accountId}]`,
+        );
+      }, "the reply naming the bot");
     });
   });
 }

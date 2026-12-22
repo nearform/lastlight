@@ -1053,7 +1053,12 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         skipAgentPublish: config.buildAssets === "server",
         ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}),
         artifactBaseUrl: publicBase ? `${publicBase}/admin/api/public/artifacts/${owner}/${repo}/${issue.issueKey}` : "",
-        botMention: `@${getBotName()}`,
+        // How messages and skills tell people to address the bot (#639): on a
+        // Jira run the bot's Jira account, as a mention the converter renders
+        // (`[~accountid:…]`); the GitHub handle elsewhere, and as the fallback.
+        // GitHub-only workflows (security-feedback derives the bot's login
+        // from it) never run on Jira, so they always get the handle.
+        botMention: (triggerId.startsWith("jira:") && (await jiraBotMention?.())) || `@${getBotName()}`,
         // Always written, last over the caller's context: a resolved profile,
         // or `undefined` — which the vars' JSON round-trip drops — so no
         // caller-supplied `sandboxProfile` can survive even if the
@@ -1484,6 +1489,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // Jira connector (issue #501) — only when `jira.enabled`; otherwise no route
   // is mounted and no Jira call is made.
   let jiraClient: JiraClient | null = null;
+  /** The bot's Jira account as a mention (`[~accountid:…]`); undefined when it can't be looked up. */
+  let jiraBotMention: (() => Promise<string | undefined>) | null = null;
   let jiraHealth: JiraHealth | null = null;
   if (config.jira) {
     // Rejected signatures and a rejected runtime token, counted for the admin
@@ -1491,6 +1498,11 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
     jiraHealth = new JiraHealth();
     const health = jiraHealth;
     jiraClient = new JiraClient(config.jira, { onAuthError: () => health.tokenRejected() });
+    const client = jiraClient;
+    jiraBotMention = async () => {
+      const id = await client.selfAccountId();
+      return id ? `[~accountid:${id}]` : undefined;
+    };
     // A build's ticket follows it: its statuses and links (#501 plan §8).
     jiraSync = new JiraSync({
       client: jiraClient,
