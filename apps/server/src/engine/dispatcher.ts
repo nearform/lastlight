@@ -408,28 +408,10 @@ async function dispatchRoute(
   });
   if (prState) context._prState = prState;
 
-  // Guard against double-dispatching the same work. Everything past this
-  // point is a workflow dispatch (or a resume of one), so a run already in
-  // flight for this trigger is a no-op.
-  //
-  // For a PR-scoped workflow the authority is the snapshot's `runInFlight`
-  // (09 → S4), NOT `db.executions.isRunning`. **That guard has never worked at
-  // all for them**: it is called with a bare workflow name and a bare issue
-  // number, while every step ledger row is written (`durable/projection.ts`)
-  // with `skill = "<workflow>:<phase>"` and `trigger_id = "owner/repo#N"`, so
-  // no row can ever match on both and it always returns false. The lock
-  // now lives in the DECISION functions (`runLockDrop`), so the cron fan-out
-  // and `/api/run` obey it too — it used to be read here and in
-  // `resolveReviewTrigger` only, which left `fix-red-dependency-prs` free to
-  // dispatch `dependabot-ci-fix` onto a PR with a live `pr-fix` run.
-  const triggerId = String(envelope.issueNumber || envelope.id);
-  if (!prState && (await deps.db.executions.isRunning(handler, triggerId))) {
-    eventLog.info("Skipping — already running", { handler, triggerId });
-    if (envelope.type === "message") {
-      await envelope.reply(`That task is already running. Use /status to check progress.`);
-    }
-    return { kind: "skipped", reason: `${handler} already running for ${triggerId}` };
-  }
+  // A run already in flight is each workflow's own business: the PR run lock
+  // (`runLockDrop`, `pr-decisions.ts`) for PR-scoped workflows, a trigger guard
+  // elsewhere (`oneBuildPerIssue`, `oneBuildPerTicket`). The generic
+  // `executions.isRunning` check that sat here never matched a row (#633).
 
   // Should we spend a run on this PR at all? One pure decision over the
   // snapshot, replacing `dependencyDedupSkip` (the `requires-human` +

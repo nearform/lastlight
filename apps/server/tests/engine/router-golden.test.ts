@@ -396,6 +396,7 @@ const CASES: Case[] = [
 
   // ── comment.created: classified issue comments ───────────────────────────
   { name: "issue intent build → build", envelope: issueComment("@last-light build this"), comment: { intent: "build" } },
+  { name: "issue intent build with a build in progress → reply (#633)", envelope: issueComment("@last-light build this"), comment: { intent: "build" }, deps: { activeBuilds: [`${REPO}#7`] } },
   { name: "issue intent explore → explore", envelope: issueComment("@last-light explore options"), comment: { intent: "explore" } },
   { name: "issue intent verify → verify", envelope: issueComment("@last-light is this still broken?"), comment: { intent: "verify" } },
   { name: "issue intent qa-test → qa-test", envelope: issueComment("@last-light try the flow"), comment: { intent: "qa-test" } },
@@ -428,6 +429,7 @@ const CASES: Case[] = [
   { name: "slack: build with no repo → chat", envelope: slack("delete my files"), comment: { intent: "build" } },
   { name: "slack: build on an unmanaged repo → reply", envelope: slack("build evil/elsewhere#1"), comment: { intent: "build", repo: UNMANAGED, issueNumber: 1 } },
   { name: "slack: build → build (no triggerId)", envelope: slack("build acme/app#4"), comment: { intent: "build", repo: REPO, issueNumber: 4 } },
+  { name: "slack: build of an issue with a build in progress → reply (#633)", envelope: slack("build acme/app#4"), comment: { intent: "build", repo: REPO, issueNumber: 4 }, deps: { activeBuilds: [`${REPO}#4`] } },
   { name: "slack: triage with no repo → reply", envelope: slack("triage something"), comment: { intent: "triage" } },
   { name: "slack: triage on an unmanaged repo → reply", envelope: slack("triage evil/elsewhere#2"), comment: { intent: "triage", repo: UNMANAGED, issueNumber: 2 } },
   { name: "slack: triage with no issue → reply", envelope: slack("triage acme/app"), comment: { intent: "triage", repo: REPO } },

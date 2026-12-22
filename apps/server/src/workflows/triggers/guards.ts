@@ -299,6 +299,17 @@ export function slackRepoTarget(options: SlackRepoTargetOptions): Guard {
   });
 }
 
+/**
+ * A Slack build request: a managed repo, as {@link slackRepoTarget} with
+ * `noRepo: "skip"`, and not an issue that already has a build in progress
+ * ({@link oneBuildPerIssue}).
+ */
+export const slackBuildTarget: Guard = defineGuard("slackBuildTarget", async (input) => {
+  const target = await SLACK_BUILD_REPO.evaluate(input);
+  return "run" in target && target.run ? oneBuildPerIssue.evaluate(input) : target;
+});
+const SLACK_BUILD_REPO = slackRepoTarget({ noRepo: "skip" });
+
 /** A Slack request whose repo is optional — but a named one must be managed (an overlay intent, #164). */
 export const slackRepoOptional: Guard = defineGuard("slackRepoOptional", ({ classified }) => {
   const repo = classified?.repo;
@@ -348,3 +359,23 @@ export const oneBuildPerTicket: Guard = onePerTicket(
   "A build is already in progress on this ticket",
   "follow it",
 );
+
+/**
+ * One build per GitHub issue at a time (#633), the issue half of
+ * {@link oneBuildPerTicket}: a second build would delete the first one's
+ * checkout (`build`'s workspace is `per-target-recreate`, keyed on the issue)
+ * while it waits at a gate, and push to the same branch. The issue is the
+ * event's on GitHub, or the one a Slack request names; both builds are keyed
+ * `owner/repo#N` (the dispatcher's `handleBuild` passes no Slack trigger id).
+ * A request naming no issue is not this guard's to stop.
+ */
+export const oneBuildPerIssue: Guard = defineGuard("oneBuildPerIssue", async ({ event, surface, classified, workflow, deps }) => {
+  const fromSlack = surface === "slack";
+  const repo = fromSlack ? classified?.repo : event.repo;
+  const issue = fromSlack ? classified?.issueNumber : event.issueNumber;
+  if (!repo || !issue || !deps.db) return { run: true };
+  const active = await deps.db.runs.activeForTrigger([workflow.name], `${repo}#${issue}`);
+  if (!active) return { run: true };
+  const where = fromSlack ? `on [${repo}#${issue}](https://github.com/${repo}/issues/${issue}): follow it there` : "on this issue: follow it above";
+  return { reply: `A build is already in progress ${where}. I can start another once it's done.` };
+});
