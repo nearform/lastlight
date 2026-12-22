@@ -87,8 +87,11 @@ same; what you can see and change differs:
   and `reopen` out of the block.
 - **No duplicate search.** You can't search the project's tickets. Mark a
   duplicate only when the ticket or its comments name the original.
-- **Asked again?** A later mention asking for triage runs you again: re-read the
-  whole ticket and update the labels, as in [1a](#1a-reporter-answered-or-added-information).
+- **Run again?** A reply in your earlier triage's thread (the reporter answering
+  your `needs-info` questions) or a mention asking for triage runs you again: the
+  triggering comment is that reply or request. Re-read the whole ticket and
+  update the labels, as in [1a](#1a-reporter-answered-or-added-information). If
+  the reply asks you something back, answer it in your comment.
 - **Call the ticket by its key** (`KAN-1`), never by an issue number.
 
 ## 1. Triage a specific issue

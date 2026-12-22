@@ -2091,6 +2091,44 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
   });
 
+  describe('a reply answering triage (#501 phase 4)', () => {
+    /** Deps whose latest triage on the ticket roots thread `root`, with or without a build started. */
+    const triageDeps = (root: string | null, opts: { build?: boolean; failing?: boolean } = {}) => {
+      const deps = makeDeps(opts.build);
+      const latest = opts.failing
+        ? vi.fn().mockRejectedValue(new Error('db down'))
+        : vi.fn().mockResolvedValue(root === null ? null : { id: 'wr-triage', context: {}, scratch: { notifier: { jiraThreadRootId: root } } });
+      (deps.db as unknown as { runs: Record<string, unknown> }).runs.latestForTrigger = latest;
+      return deps;
+    };
+    const reply = (labels: string[], threadRootId = '10500') =>
+      jiraEnvelope({ body: "@last-light it's the CSV export, and it fails with a 500", labels, jira: { ...ticket, commentId: '10501', threadRootId } });
+
+    it('runs triage again for a mentioned reply in its thread while the ticket has needs-info, without classifying it', async () => {
+      mockClassifyComment.mockClear();
+      const result = await routeEvent(reply(['lastlight', 'needs-info']), triageDeps('10500'));
+      if (result.action !== 'handler') throw new Error('expected a handler');
+      expect(result.handler).toBe('issue-triage');
+      expect(result.context.commentBody).toContain("it's the CSV export");
+      expect(mockClassifyComment).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the ticket has no needs-info', reply(['lastlight']), triageDeps('10500')],
+      ['the reply is in another thread', reply(['needs-info'], '10777'), triageDeps('10500')],
+      ['there is no triage on the ticket', reply(['needs-info']), triageDeps(null)],
+      ['a build has started', reply(['needs-info']), triageDeps('10500', { build: true })],
+      ['the lookup fails', reply(['needs-info']), triageDeps('10500', { failing: true })],
+    ])('classifies it like any mention when %s', async (_case, envelope, deps) => {
+      mockClassifyComment.mockClear();
+      mockClassifyComment.mockResolvedValue({ intent: 'question' });
+      const result = await routeEvent(envelope, deps);
+      expect(mockClassifyComment).toHaveBeenCalledTimes(1);
+      if (result.action !== 'handler') throw new Error('expected a handler');
+      expect(result.handler).toBe('issue-comment');
+    });
+  });
+
   it('routes a mention asking for triage to issue-triage, whatever the ticket has been through (#501 phase 4)', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'triage' });
     const result = await routeEvent(jiraEnvelope({ labels: ['lastlight', 'needs-info'] }), makeDeps());

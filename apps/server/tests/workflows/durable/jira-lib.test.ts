@@ -11,6 +11,7 @@ import {
 } from "#src/workflows/durable/lib/jira.js";
 import type { JiraClient } from "#src/engine/jira/client.js";
 import { markdownToAdf, restrictMentions, type AdfDoc, type AdfNode } from "#src/engine/jira/adf.js";
+import { jiraThreadRootOf } from "#src/notify/run-subject.js";
 import { makeTestDb } from "../../helpers/state-db.js";
 
 describe("githubAccess", () => {
@@ -188,8 +189,9 @@ describe(`the ${JIRA_TICKET_ACTIONS_EFFECT} effect (#501 phase 4)`, () => {
     } as never);
     const effect = jiraEffects({ client: client as JiraClient | null, db })[JIRA_TICKET_ACTIONS_EFFECT]!;
     const vars = { triggerId: "jira:acme.atlassian.net:KAN-7", jira: { key: "KAN-7", ...(threadRootId ? { threadRootId } : {}) } };
-    return (args: Record<string, unknown>) =>
+    const apply = (args: Record<string, unknown>) =>
       effect({ runId: "run-t", step: "apply", args: args as never, input: { vars, options: {} } as never, signal: new AbortController().signal }) as unknown as Promise<JiraTicketActionsResult>;
+    return Object.assign(apply, { db });
   }
 
   it("applies the state labels in one edit and posts the comment top-level, refusing any other label", async () => {
@@ -210,6 +212,16 @@ describe(`the ${JIRA_TICKET_ACTIONS_EFFECT} effect (#501 phase 4)`, () => {
     const apply = await setup(client, "10050");
     await apply({ addLabels: ["ready-for-agent"], comment: "Ready." });
     expect(client.addComment).toHaveBeenCalledWith("KAN-7", markdownToAdf("Ready."), { parentId: "10050" });
+    // Its thread is the mention's, already on the run: nothing to save.
+    expect((await apply.db.runs.getRun("run-t"))?.scratch?.notifier).toBeUndefined();
+  });
+
+  it("saves a top-level comment as the run's thread root, so a reply there answers it", async () => {
+    const { client } = ticket();
+    const apply = await setup(client);
+    await apply({ addLabels: ["needs-info"], comment: "Which format?" });
+    const run = await apply.db.runs.getRun("run-t");
+    expect(jiraThreadRootOf(run!)).toBe("10400");
   });
 
   it("adopts the comment a crashed attempt already landed in that thread, rather than posting it twice", async () => {

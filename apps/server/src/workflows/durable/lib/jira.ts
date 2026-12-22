@@ -7,6 +7,7 @@ import type { AppEffect, Json, WorkflowContext } from "lastlight-workflow-engine
 import type { JiraClient } from "../../../engine/jira/client.js";
 import { adfToMarkdown, markdownToAdf, restrictMentions, type AdfDoc } from "../../../engine/jira/adf.js";
 import { parseJiraTrigger } from "../../../notify/run-subject.js";
+import { notifierHandleSaver } from "../../../notify/transport-for.js";
 import type { StateDb } from "../../../state/db.js";
 import { logger } from "../../../logging/logger.js";
 
@@ -123,6 +124,9 @@ async function applyTicketActions(
     const posted = await postOnTicket(deps, runId, comment, thread);
     if (!posted.ok) return { ok: false, error: posted.error, applied, ...withRefused };
     applied.push("comment");
+    // A top-level comment roots the run's thread, as a label-started run's
+    // first post does (`jiraThreadRootOf`): a reply there is an answer to it.
+    if (!thread) await notifierHandleSaver(deps.db, runId, log).save({ jiraThreadRootId: posted.commentId });
   }
   return { ok: true, applied, ...withRefused };
 }

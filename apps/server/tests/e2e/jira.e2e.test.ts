@@ -237,35 +237,61 @@ for (const twin of twins("jira-triage", issueTriage)) {
       expect(jira.labelsOf(LABELLED.key)).toEqual(["lastlight", "needs-info"]);
     });
 
-    it("triages again when a mention asks for it, replying in that mention's thread", async () => {
+    it("triages again when the reporter answers in its thread, keeping the mention Jira adds", async () => {
       const jira = h.jira!;
       const turn = registerScript("triage", [
         { text: verdict(READY, "add-label: ready-for-agent", "remove-label: needs-info"), usage: { input: 1500, output: 80 } },
       ]);
-      const asked = jira.addHumanComment(LABELLED.key, ALICE.accountId, `${MENTION} triage this again, I added the details`);
+      // The reply to triage's question: no "triage" in it, so only its thread makes it an answer.
+      const root = jira.botComments(LABELLED.key)[0]!.id;
+      const answer = `${MENTION} It's the CSV export, and it fails with a 500.`;
+      const asked = jira.addHumanComment(LABELLED.key, ALICE.accountId, answer, root);
       const earlier = new Set((await h.runs()).map((r) => r.id));
 
-      await h.deliverJiraWebhook(
-        jiraCommentCreated(LABELLED.key, { id: asked.id, body: `${MENTION} triage this again, I added the details`, author: ALICE }),
-      );
+      await h.deliverJiraWebhook(jiraCommentCreated(LABELLED.key, { id: asked.id, body: answer, author: ALICE }));
       const run = await h.waitForRun(
         (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
-        { label: "the second issue-triage to finish" },
+        { label: "the re-triage to finish" },
       );
       expect(run.workflowName).toBe("issue-triage");
       expect(run.status).toBe("succeeded");
       turn.assertConsumed();
-      // The ticket as it now stands: the first triage's label is in the prompt.
+      // The ticket as it now stands, and the reporter's answer.
       expect(turn.calls.at(-1)!.prompt).toContain("Labels: lastlight, needs-info");
+      expect(turn.calls.at(-1)!.prompt).toContain("It's the CSV export");
 
       await eventually(
-        () => expect(jira.botRepliesOn(LABELLED.key).at(-1)).toEqual({ markdown: READY, parentId: asked.id }),
-        "the second triage, in the mention's thread",
+        () => expect(jira.botRepliesOn(LABELLED.key).at(-1)).toEqual({ markdown: READY, parentId: root }),
+        "the re-triage, in triage's thread",
+      );
+      expect(jira.labelsOf(LABELLED.key)).toEqual(["lastlight", "ready-for-agent"]);
+    });
+
+    it("triages again when a mention asks for it, replying in that mention's thread", async () => {
+      const jira = h.jira!;
+      const STILL_READY = "Still ready: nothing has changed since the last triage.";
+      const turn = registerScript("triage", [{ text: verdict(STILL_READY), usage: { input: 1500, output: 40 } }]);
+      const asked = jira.addHumanComment(LABELLED.key, ALICE.accountId, `${MENTION} please triage this again`);
+      const earlier = new Set((await h.runs()).map((r) => r.id));
+
+      await h.deliverJiraWebhook(
+        jiraCommentCreated(LABELLED.key, { id: asked.id, body: `${MENTION} please triage this again`, author: ALICE }),
+      );
+      const run = await h.waitForRun(
+        (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+        { label: "the requested triage to finish" },
+      );
+      expect(run.workflowName).toBe("issue-triage");
+      expect(run.status).toBe("succeeded");
+      turn.assertConsumed();
+      await eventually(
+        () => expect(jira.botRepliesOn(LABELLED.key).at(-1)).toEqual({ markdown: STILL_READY, parentId: asked.id }),
+        "the requested triage, in the mention's thread",
       );
       expect(jira.labelsOf(LABELLED.key)).toEqual(["lastlight", "ready-for-agent"]);
 
       const history = await h.recordHistory();
-      expect(history.runs.map((r) => r.workflow)).toEqual(["issue-triage", "issue-triage"]);
+      expect(history.runs.map((r) => r.workflow)).toEqual(["issue-triage", "issue-triage", "issue-triage"]);
     });
   });
 }

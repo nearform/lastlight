@@ -36,6 +36,24 @@
         }
       ],
       "approvals": []
+    },
+    {
+      "workflow": "issue-triage",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-triage:triage",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "triage",
+          "success": true
+        }
+      ],
+      "approvals": []
     }
   ],
   "github": [],
@@ -49,12 +67,22 @@
         },
         {
           "from": "acct-alice",
-          "markdown": "@acct-bot triage this again, I added the details"
+          "markdown": "@acct-bot It's the CSV export, and it fails with a 500.",
+          "inThread": 0
         },
         {
           "from": "bot",
           "markdown": "That's enough to go on: the CSV export times out past 10k rows.",
-          "inThread": 1
+          "inThread": 0
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "@acct-bot please triage this again"
+        },
+        {
+          "from": "bot",
+          "markdown": "Still ready: nothing has changed since the last triage.",
+          "inThread": 3
         }
       ]
     }

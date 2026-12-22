@@ -728,6 +728,28 @@ async function routeMessage(scope: Scope): Promise<Routing> {
  * process, with read-only GitHub access on a Jira run, plan §10a). Any other ask gets one
  * comment saying it isn't available from Jira yet.
  */
+/**
+ * Whether a Jira comment answers the ticket's latest triage: it's in that
+ * triage's thread, the ticket has `needs-info`, and no build has started. A
+ * lookup that fails says no, and the comment is classified as any other.
+ */
+async function isTriageAnswer(
+  deps: RouterDeps,
+  triggerId: string,
+  threadRootId: string | undefined,
+  labels: readonly string[] | undefined,
+): Promise<boolean> {
+  if (!deps.db || !threadRootId || !(labels ?? []).includes("needs-info")) return false;
+  try {
+    const triage = await deps.db.runs.latestForTrigger(["issue-triage"], triggerId);
+    if (!triage || jiraThreadRootOf(triage) !== threadRootId) return false;
+    return !(await deps.db.runs.hasRunForTrigger(triggerId, "build"));
+  } catch (err) {
+    log.warn("Couldn't check whether a Jira comment answers its triage; classifying it", { triggerId, err });
+    return false;
+  }
+}
+
 async function routeJiraTicket(scope: Scope): Promise<Routing> {
   const { event: envelope, defs, deps } = scope;
   const jira = envelope.jira;
@@ -788,6 +810,12 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
       reason: rejectMatch ? rejectMatch[1]!.trim() || undefined : undefined,
     });
   }
+  // The reporter answering triage (#501 phase 4): a reply in the latest
+  // triage's thread while the ticket waits on `needs-info` runs triage again,
+  // ahead of classification, as a reporter's comment does on GitHub. Jira puts
+  // the mention in a reply, so keeping it is answering the bot; a reply that
+  // removed it never got this far. Not once a build has started.
+  const answersTriage = isComment && (await isTriageAnswer(deps, triggerId, jira.threadRootId, envelope.labels));
   // The ticket as the reader sees it. The run gets no Jira tools, so this is all
   // it knows of the ticket; all of it is screened along with the comment.
   const ticket = formatTicketContext({
@@ -804,10 +832,10 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
   });
   const full = isComment ? `${ticket}\n\nComment from ${envelope.sender}:\n${comment}` : ticket;
   const [classification, screen] = await Promise.all([
-    isComment ? classifyComment(comment, { issueTitle: envelope.title }) : Promise.resolve(undefined),
+    isComment && !answersTriage ? classifyComment(comment, { issueTitle: envelope.title }) : Promise.resolve(undefined),
     screenForInjection(full),
   ]);
-  const intent = classification?.intent;
+  const intent = answersTriage ? "triage" : classification?.intent;
   log.info("Jira ticket routed", {
     key: jira.key,
     type: envelope.type,
