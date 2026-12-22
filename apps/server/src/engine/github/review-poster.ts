@@ -17,6 +17,8 @@
  * a function out of a YAML string.
  */
 
+import { findingFingerprint, fpMarker } from "../review-ledger.js";
+
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 export type ReviewSide = "LEFT" | "RIGHT";
 
@@ -1356,7 +1358,9 @@ export function tierFindings(
 }
 
 function commentBody(f: ReviewFinding): string {
+  const fp = typeof f.path === "string" && f.path ? fpMarker(findingFingerprint(f.path, f.existingCode, f.title)) + "\n" : "";
   let b =
+    fp +
     "**[" +
     (f.severity || "Important") +
     "] " +

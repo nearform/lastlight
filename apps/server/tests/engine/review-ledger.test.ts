@@ -12,6 +12,7 @@ import {
   coerceLedger,
   findingFingerprint,
   foldReviewLedger,
+  fpMarker,
   MAX_LEDGER_FINDINGS,
   MAX_LEDGER_LINE_CHARS,
   priorReviewOf,
@@ -19,6 +20,7 @@ import {
   renderLedgerStatus,
   type DispositionRow,
   type FoldInput,
+  type LedgerThread,
   type ReviewLedger,
 } from "#src/engine/review-ledger.js";
 import { deriveReviewLedger, prStateForRun, type PrState } from "#src/engine/pr-state.js";
@@ -30,6 +32,9 @@ const row = (tier: DispositionRow["tier"], path: string, code: string, title: st
   reason,
   finding: { path, line: 10, existingCode: code, title, severity: "Minor", importance: "worth-mentioning", ...extra },
 });
+
+/** A maintainer whose resolution closes a finding (main's trusted-resolver rule). */
+const TRUSTED: ReadonlySet<string> = new Set(["maintainer"]);
 
 function fold(over: Partial<FoldInput>): ReviewLedger {
   return foldReviewLedger({
@@ -156,11 +161,251 @@ describe("folding a review into the ledger", () => {
     expect(folded.findings[0]!.status).toBe("open");
   });
 
-  it("re-finding the same code refreshes the entry; a withheld one that posts is open from then on", () => {
-    const first = fold({ dispositions: [row("internal", "src/a.ts", "a()", "Was withheld", {}, "body-budget")] });
-    const second = fold({ prior: first, head: "h2", dispositions: [row("body", "src/a.ts", "a()", "Now posted", {}, "overflow")] });
+  it("re-finding the same code refreshes the entry; a withheld one that posts refreshes title, location, and foundAt", () => {
+    const first = fold({
+      dispositions: [row("internal", "src/a.ts", "a()", "The phase-label removal in L0185-L0190…", { line: 185, severity: "Minor", importance: "nit" }, "body-budget")],
+    });
+    const second = fold({
+      prior: first,
+      head: "h2",
+      dispositions: [row("body", "src/a.ts", "a()", "Now posted", { line: 190, severity: "Important", importance: "worth-mentioning" }, "overflow")],
+    });
     expect(second.findings).toHaveLength(1);
-    expect(second.findings[0]).toMatchObject({ status: "open", tier: "body", reason: "overflow", foundAt: "h1", lastSeenAt: "h2", title: "Was withheld" });
+    expect(second.findings[0]).toMatchObject({
+      status: "open",
+      tier: "body",
+      reason: "overflow",
+      foundAt: "h2",
+      lastSeenAt: "h2",
+      title: "Now posted",
+      line: 190,
+      severity: "Important",
+      importance: "worth-mentioning",
+    });
+    // Never printed as "Still open" on the review that posted it for the first time.
+    expect(renderLedgerStatus(second)).toBe("");
+  });
+
+  it("matches a resolved thread by its fingerprint marker even when the ledger holds a different title and lines shifted", () => {
+    const code = "stale_labels=$(gh issue view \"$num\" --json labels)";
+    const first = fold({
+      head: "h1",
+      dispositions: [row("internal", ".github/workflows/sync.yml", code, "The phase-label removal in L0185-L0190…", { line: 185 })],
+    });
+    // Simulate a legacy/unrefreshed open entry carrying the old internal title,
+    // plus shifted lines on the PR thread.
+    const prior: ReviewLedger = {
+      ...first,
+      findings: first.findings.map((f) => ({ ...f, status: "open", tier: "inline" })),
+    };
+    const fp = prior.findings[0]!.fp;
+    const thread: LedgerThread = {
+      path: ".github/workflows/sync.yml",
+      isResolved: true,
+      resolvedBy: "maintainer",
+      isOutdated: false,
+      comments: [
+        {
+          author: "last-light",
+          isBot: true,
+          body: `${fpMarker(fp)}\n**[Important] Phase parent issues can lose their own phase label and milestone**\n\nBody text.`,
+        },
+      ],
+    };
+    const resolved = fold({
+      prior,
+      head: "h2",
+      excerptPresent: () => true, // code shifted down, still present at head
+      trustedResolvers: TRUSTED,
+      threads: [thread],
+    });
+    expect(resolved.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+    expect(renderLedgerStatus(resolved)).not.toContain("Still open");
+    expect(carriedOpen(resolved)).toEqual([]);
+  });
+
+  it("never matches a thread carrying a different finding's fingerprint marker, even if title or line matches", () => {
+    const first = fold({
+      dispositions: [row("inline", "src/a.ts", "a()", "Same title", { line: 10 })],
+    });
+    const otherFp = findingFingerprint("src/a.ts", "other()", "Same title");
+    const folded = fold({
+      prior: first,
+      head: "h2",
+      trustedResolvers: TRUSTED,
+      threads: [
+        {
+          path: "src/a.ts",
+          isResolved: true,
+          resolvedBy: "maintainer",
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(otherFp)}\n**[Minor] Same title**` }],
+        },
+      ],
+    });
+    expect(folded.findings[0]!.status).toBe("open");
+  });
+
+  it("matches a thread posted before the marker by the old rule: same file, our first comment carrying the title", () => {
+    const code = "stale_labels=$(gh issue view \"$num\")";
+    const first = fold({ dispositions: [row("inline", "src/a.ts", code, "Phase parent issues lose their label", { line: 185 })] });
+    const unmarked = (body: string) => ({
+      path: "src/a.ts",
+      isResolved: true,
+      resolvedBy: "maintainer",
+      isOutdated: false,
+      comments: [{ author: "last-light", isBot: true, body }],
+    });
+    const byTitle = fold({
+      prior: first,
+      head: "h2",
+      trustedResolvers: TRUSTED,
+      threads: [unmarked("**[Important] Phase parent issues lose their label**")],
+    });
+    expect(byTitle.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+    // No marker and another title: nothing ties the thread to the finding.
+    const otherTitle = fold({
+      prior: first,
+      head: "h2",
+      trustedResolvers: TRUSTED,
+      threads: [unmarked("**[Important] Something else entirely**")],
+    });
+    expect(otherTitle.findings[0]!.status).toBe("open");
+  });
+
+  it("does not close an entry whose quoted code merely shifted when its thread is NOT resolved", () => {
+    const code = "stale_labels=$(gh issue view \"$num\")";
+    const first = fold({
+      dispositions: [row("inline", "src/a.ts", code, "Phase parent issues", { line: 190 })],
+    });
+    const fp = first.findings[0]!.fp;
+    const stillOpen = fold({
+      prior: first,
+      head: "h2",
+      excerptPresent: () => true,
+      trustedResolvers: TRUSTED,
+      threads: [
+        {
+          path: "src/a.ts",
+          isResolved: false,
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Phase parent issues**` }],
+        },
+      ],
+    });
+    expect(stillOpen.findings[0]!.status).toBe("open");
+    expect(carriedOpen(stillOpen)).toHaveLength(1);
+    expect(renderLedgerStatus(stillOpen)).toBe("**Still open:** Phase parent issues (`src/a.ts`)");
+  });
+
+  it("does not close an unmarked finding on a thread with another title, nor a body finding via an inline thread", () => {
+    const first = fold({
+      dispositions: [
+        row("inline", "src/a.ts", "newCode()", "New inline bug", { line: 10 }),
+        row("body", "src/b.ts", "bodyCode()", "Body-only bug", { line: 10 }),
+      ],
+    });
+    const folded = fold({
+      prior: first,
+      head: "h2",
+      trustedResolvers: TRUSTED,
+      threads: [
+        {
+          path: "src/a.ts",
+          isResolved: true,
+          resolvedBy: "maintainer",
+          isOutdated: true,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: "**[Minor] Older bug**"
+            },
+          ],
+        },
+        {
+          path: "src/b.ts",
+          isResolved: true,
+          resolvedBy: "maintainer",
+          isOutdated: false,
+          comments: [{ author: "last-light", isBot: true, body: "**[Minor] Some inline point in b**" }],
+        },
+      ],
+    });
+    expect(folded.findings.map((f) => [f.title, f.status])).toEqual([
+      ["New inline bug", "open"],
+      ["Body-only bug", "open"],
+    ]);
+  });
+
+  it("prefers the newest thread carrying the marker, reads it only at the start, and never title-matches a marked thread", () => {
+    const reposted = fold({ dispositions: [row("inline", "src/a.ts", "saveDraft();", "Draft unsaved", { line: 13 })] });
+    const fp = reposted.findings[0]!.fp;
+    const thread = (resolved: boolean, body: string) => ({
+      path: "src/a.ts",
+      isResolved: resolved,
+      ...(resolved ? { resolvedBy: "maintainer" } : {}),
+      isOutdated: false,
+      comments: [{ author: "last-light", isBot: true, body }],
+    });
+    const folded = (threads: ReturnType<typeof thread>[]) =>
+      fold({ prior: reposted, head: "h2", trustedResolvers: TRUSTED, threads }).findings[0]!.status;
+
+    // An older resolved thread and a newer open one, same marker: the newer decides.
+    expect(folded([thread(true, `${fpMarker(fp)}\n**[Important] Earlier title**`), thread(false, `${fpMarker(fp)}\n**[Important] Draft unsaved**`)])).toBe("open");
+    // A marker quoted mid-body is not ours.
+    expect(folded([thread(true, `Quoted example:\n${fpMarker(fp)}`)])).toBe("open");
+    // Another finding's marker: its thread is that finding's, whatever its title says.
+    expect(folded([thread(true, `${fpMarker("0123456789abcdef")}\n**[Important] Draft unsaved**`)])).toBe("open");
+  });
+
+  it("full #600 lifecycle: withheld internal title → promoted inline → shifted & resolved → no Still open", () => {
+    const code = "stale_labels=$(gh issue view \"$num\" --json labels -q '.labels[].name')";
+    const r1 = fold({
+      head: "4a7278e",
+      dispositions: [row("internal", ".github/workflows/sync.yml", code, "The phase-label removal in L0185-L0190…", { line: 185 }, "nit")],
+    });
+    expect(r1.findings[0]!.status).toBe("withheld");
+
+    const r2 = fold({
+      prior: r1,
+      head: "6509844",
+      dispositions: [row("inline", ".github/workflows/sync.yml", code, "Phase parent issues can lose their own phase label and milestone", { line: 190, severity: "Important" })],
+    });
+    expect(r2.findings[0]).toMatchObject({
+      status: "open",
+      tier: "inline",
+      title: "Phase parent issues can lose their own phase label and milestone",
+      line: 190,
+      foundAt: "6509844",
+    });
+    expect(renderLedgerStatus(r2)).toBe("");
+
+    const fp = r2.findings[0]!.fp;
+    const r3 = fold({
+      prior: r2,
+      head: "fecbf0e",
+      excerptPresent: () => true,
+      trustedResolvers: TRUSTED,
+      threads: [
+        {
+          path: ".github/workflows/sync.yml",
+          isResolved: true,
+          resolvedBy: "maintainer",
+          isOutdated: false,
+          comments: [
+            {
+              author: "last-light",
+              isBot: true,
+              body: `${fpMarker(fp)}\n**[Important] Phase parent issues can lose their own phase label and milestone**\n\nExplanation.`,
+            },
+          ],
+        },
+      ],
+    });
+    expect(r3.findings[0]).toMatchObject({ status: "resolved", closedAt: "fecbf0e" });
+    expect(carriedOpen(r3)).toEqual([]);
+    expect(renderLedgerStatus(r3)).toBe("**Addressed since the last review:** Phase parent issues can lose their own phase label and milestone (`.github/workflows/sync.yml`)");
   });
 
   it("replaces the units with this review's, and carries them when it cut none", () => {

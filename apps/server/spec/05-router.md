@@ -699,14 +699,17 @@ it would make it read as having served the ask it was written to defer.
   produced — posted or withheld — keyed by a fingerprint of its file and
   quoted code. Statuses come only from structured signals: `addressed` when
   the quoted code is gone at the new head, `resolved` when a maintainer
-  resolved our thread (matched by file and our own first comment's title,
-  never a reply). A maintainer here is the thread's GraphQL `resolvedBy`
+  resolved our thread (matched 1-to-1 by the `<!-- lastlight:fp … -->`
+  marker leading our first comment, newest thread first; a thread posted
+  before the marker existed, by file and our first comment's title — never
+  a reply). A maintainer here is the thread's GraphQL `resolvedBy`
   with write access (`GET …/collaborators/{user}/permission`: admin or
   write) who is not the PR's author; GitHub lets an author resolve any
   thread on their own PR, so an author-resolved (or unknown-resolver)
   thread leaves the finding open and the APPROVE floor in place
   (`trustedThreadResolvers` in `post-review.ts`). The same rule decides
-  whether a re-review summary may call the PR good to merge. Closed entries survive exactly the round that closed them;
+  whether a re-review summary may call the PR good to merge. Closed entries survive exactly the round that
+  closed them;
   open and withheld ones are never aged out (a hard cap drops withheld first
   and sets `truncated`). It is not marked stale by a push: a moved head means
   "re-check each entry", which the next fold does. It is projected three

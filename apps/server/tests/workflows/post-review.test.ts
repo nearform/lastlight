@@ -67,6 +67,7 @@ function startMock(): {
   comparedBaseheads: string[];
   setCompareFiles: (files: string[]) => void;
   setPriorReviews: (reviews: unknown[]) => void;
+  setDiscussionThreads: (threads: unknown[] | null) => void;
   setPrDiff: (diff: string) => void;
 } {
   const reviews: RecordedReview[] = [];
@@ -74,6 +75,7 @@ function startMock(): {
   const comparedBaseheads: string[] = [];
   let compareFiles: string[] = [];
   let priorReviews: unknown[] = [];
+  let discussionThreads: unknown[] | null = null;
   const server = createServer((req, res) => {
     // `?per_page=100` rides along on the paginated GET, so the path must not be
     // `$`-anchored — it was, so every reviews read 404'd and the idempotency
@@ -121,6 +123,38 @@ function startMock(): {
       res.end(JSON.stringify({ number: Number(pm[3]), head: { sha: HEAD_SHA } }));
       return;
     }
+    // repos.getCollaboratorPermissionLevel — who may close a finding by
+    // resolving its thread: only "maintainer" has write access here.
+    const perm = /^\/repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(req.url || "");
+    if (req.method === "GET" && perm) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ permission: perm[1] === "maintainer" ? "write" : "read" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/graphql" && discussionThreads !== null) {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  author: { login: "contributor" },
+                  reviews: { nodes: [] },
+                  comments: { nodes: [] },
+                  reviewThreads: {
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: discussionThreads,
+                  },
+                },
+              },
+            },
+          }),
+        );
+      });
+      return;
+    }
     res.writeHead(404).end("{}");
   });
   return {
@@ -133,6 +167,9 @@ function startMock(): {
     },
     setPriorReviews: (reviews: unknown[]) => {
       priorReviews = reviews;
+    },
+    setDiscussionThreads: (threads: unknown[] | null) => {
+      discussionThreads = threads;
     },
     setPrDiff: (diff: string) => {
       prDiff = diff;
@@ -177,6 +214,7 @@ describe("post-review action (runPostReview)", () => {
   let comparedBaseheads: string[];
   let setCompareFiles: (files: string[]) => void;
   let setPriorReviews: (reviews: unknown[]) => void;
+  let setDiscussionThreads: (threads: unknown[] | null) => void;
   let setPrDiff: (diff: string) => void;
   let stateDir: string;
   let savedToken: string | undefined;
@@ -188,6 +226,7 @@ describe("post-review action (runPostReview)", () => {
     comparedBaseheads = mock.comparedBaseheads;
     setCompareFiles = mock.setCompareFiles;
     setPriorReviews = mock.setPriorReviews;
+    setDiscussionThreads = mock.setDiscussionThreads;
     setPrDiff = mock.setPrDiff;
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -1243,6 +1282,127 @@ describe("post-review action (runPostReview)", () => {
         // Posted as before: the ledger is the evidence pipeline's, and nothing reads it here.
         expect((reviews[0]!.body as { comments: unknown[] }).comments).toHaveLength(1);
         expect(mergeScratch).not.toHaveBeenCalled();
+      });
+
+      it("resolves a promoted withheld finding whose thread was resolved even when title differs and code shifted, without holding back APPROVE (#600)", async () => {
+        withReviewConfig({ trigger: "on-request", analysis: { ...defaultReviewConfig().analysis, enabled: true, maxInlineComments: 8 } });
+
+        // Round 1 withheld the finding under an internal `titleFrom` string.
+        const fp = findingFingerprint("src/foo.ts", "line10-added", "The logic in L0010 removes every label matching...");
+        const withheldLedger = {
+          version: 1,
+          head: "r1sha000",
+          at: "2026-09-01T00:00:00.000Z",
+          rounds: 1,
+          units: [],
+          findings: [
+            {
+              fp,
+              path: "src/foo.ts",
+              line: 10,
+              excerpt: "line10-added",
+              title: "The logic in L0010 removes every label matching...",
+              severity: "Minor",
+              importance: "worth-mentioning",
+              tier: "internal",
+              reason: "nit",
+              status: "withheld",
+              foundAt: "r1sha000",
+              lastSeenAt: "r1sha000",
+            },
+          ],
+        };
+
+        // Round 2 promotes it to an inline comment under a clean title; the posted
+        // body carries the fp marker and the summary has NO "Still open".
+        const taskR2 = "widget-42-600-r2";
+        seedFindings(taskR2, "widget", {
+          summary: "Found one issue.",
+          event: "COMMENT",
+          findings: [
+            {
+              path: "src/foo.ts",
+              line: 10,
+              existingCode: "line10-added",
+              severity: "Important",
+              title: "Phase parent issues can lose their own phase label",
+              body: "Detailed explanation.",
+            },
+          ],
+        });
+        let latestLedger: unknown = null;
+        const mergeScratch = vi.fn(async (_id: string, patch: { reviewLedger: unknown }) => {
+          latestLedger = patch.reviewLedger;
+        });
+        const store = { runs: { mergeScratch, appendPhase: vi.fn(async () => {}) } } as unknown as PostReviewRunScope["store"];
+        const r2 = makeExecutor(
+          taskR2,
+          { analysisEnabled: "true", prState: { reviewLedger: withheldLedger } } as Partial<TemplateContext>,
+          { store, workflowId: "run-600-2" },
+        );
+        expect((await r2.executor.execute()).status).toBe("succeeded");
+        const postedR2 = reviews[0]!.body as { body: string; comments: { body: string }[] };
+        expect(postedR2.body).not.toContain("Still open");
+        expect(postedR2.comments[0]!.body).toContain(`<!-- lastlight:fp ${fp} -->`);
+        expect(latestLedger).toMatchObject({
+          findings: [
+            {
+              fp,
+              status: "open",
+              title: "Phase parent issues can lose their own phase label",
+              foundAt: HEAD,
+            },
+          ],
+        });
+
+        // Round 3: quoted code is still present (shifted down by lines inserted above),
+        // and a maintainer resolved the bot thread. Even if the ledger carried the old
+        // internal title (e.g. from before this fix), the fp marker closes it.
+        const legacyLedger = {
+          ...(latestLedger as Record<string, unknown>),
+          findings: [
+            {
+              ...((latestLedger as { findings: Record<string, unknown>[] }).findings[0]!),
+              title: "The logic in L0010 removes every label matching...",
+            },
+          ],
+        };
+        setDiscussionThreads([
+          {
+            path: "src/foo.ts",
+            line: 14,
+            isResolved: true,
+            resolvedBy: { login: "maintainer" },
+            isOutdated: false,
+            comments: {
+              nodes: [
+                {
+                  author: { __typename: "Bot", login: "last-light" },
+                  body: postedR2.comments[0]!.body,
+                },
+              ],
+            },
+          },
+        ]);
+
+        const taskR3 = "widget-42-600-r3";
+        seedFindings(taskR3, "widget", {
+          summary: "Fixed cleanly.",
+          event: "APPROVE",
+          findings: [],
+        });
+        const r3 = makeExecutor(
+          taskR3,
+          { analysisEnabled: "true", prState: { reviewLedger: legacyLedger } } as Partial<TemplateContext>,
+          { store, workflowId: "run-600-3" },
+        );
+        expect((await r3.executor.execute()).status).toBe("succeeded");
+        expect(latestLedger).toMatchObject({
+          findings: [{ fp, status: "resolved", closedAt: HEAD }],
+        });
+        const postedR3 = reviews[1]!.body as { event: string; body: string };
+        expect(postedR3.event).toBe("APPROVE");
+        expect(postedR3.body).not.toContain("Still open");
       });
     });
   });

@@ -147,6 +147,21 @@ export interface LedgerThread {
   comments: { author: string; isBot: boolean; body: string }[];
 }
 
+const FP_MARKER_RE = /^<!--\s*lastlight:fp\s+([0-9a-f]{16})\s*-->/i;
+
+/**
+ * The hidden marker leading each inline comment we post, so `matchThreads`
+ * can tie its thread back to the ledger finding by fingerprint, never by the
+ * title's prose (issue #600).
+ */
+export function fpMarker(fp: string): string {
+  return `<!-- lastlight:fp ${fp} -->`;
+}
+
+function threadFingerprint(body: string): string | null {
+  return FP_MARKER_RE.exec(body)?.[1]?.toLowerCase() ?? null;
+}
+
 function normaliseCode(code: string): string {
   return code
     .split("\n")
@@ -160,9 +175,11 @@ function normaliseCode(code: string): string {
  * whitespace-normalised. A finding with no quote falls back to its title —
  * the one case where prose decides, and the weakest identity there is.
  */
-export function findingFingerprint(path: string, existingCode: string | undefined, title: string | undefined): string {
-  const code = existingCode ? normaliseCode(existingCode) : "";
-  const basis = code ? `code\0${code}` : `title\0${(title ?? "").trim().toLowerCase()}`;
+export function findingFingerprint(path: string, existingCode: unknown, title: unknown): string {
+  // Both come from the agent's review JSON, which nothing types at runtime.
+  const code = typeof existingCode === "string" ? normaliseCode(existingCode) : "";
+  const label = typeof title === "string" ? title : title == null ? "" : String(title);
+  const basis = code ? `code\0${code}` : `title\0${label.trim().toLowerCase()}`;
   return createHash("sha1").update(`${path}\0${basis}`).digest("hex").slice(0, 16);
 }
 
@@ -221,13 +238,50 @@ export function coerceLedger(value: unknown): ReviewLedger | null {
   };
 }
 
-/** Is a bot thread about this ledger finding? Same file, and our first comment carries its title. */
-function threadFor(f: LedgerFinding, threads: readonly LedgerThread[], bot: string): LedgerThread | undefined {
-  if (!f.title) return undefined;
-  return threads.find((t) => {
+/**
+ * Match open ledger findings to our own review threads, 1-to-1:
+ * 1. By the `<!-- lastlight:fp … -->` marker leading our first comment
+ *    (#600), newest thread first, so an older resolved thread on the same code
+ *    never closes a finding posted again since.
+ * 2. A thread with no marker was posted before the marker existed: it keeps
+ *    the old rule, same file and our first comment carrying the finding's
+ *    title. Such threads only live on PRs already open when the marker
+ *    shipped, so no closer reading is worth keeping for them.
+ */
+function matchThreads(
+  openFindings: readonly LedgerFinding[],
+  threads: readonly LedgerThread[],
+  bot: string,
+): Map<LedgerFinding, LedgerThread> {
+  const matched = new Map<LedgerFinding, LedgerThread>();
+  const ours = threads.filter((t) => {
     const first = t.comments[0];
-    return t.path === f.path && !!first?.isBot && first.author === bot && first.body.includes(f.title);
+    return !!first?.isBot && first.author === bot;
   });
+  const claimed = new Set<LedgerThread>();
+  const claim = (f: LedgerFinding, t: LedgerThread | undefined): void => {
+    if (!t) return;
+    matched.set(f, t);
+    claimed.add(t);
+  };
+  for (const f of openFindings) {
+    const marked = ours.filter((t) => !claimed.has(t) && t.path === f.path && threadFingerprint(t.comments[0]!.body) === f.fp);
+    claim(f, marked[marked.length - 1]);
+  }
+  for (const f of openFindings) {
+    if (matched.has(f) || !f.title) continue;
+    claim(
+      f,
+      ours.find(
+        (t) =>
+          !claimed.has(t) &&
+          t.path === f.path &&
+          threadFingerprint(t.comments[0]!.body) === null &&
+          t.comments[0]!.body.includes(f.title),
+      ),
+    );
+  }
+  return matched;
 }
 
 export interface FoldInput {
@@ -276,16 +330,21 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
   const head = input.head;
   // Closed entries were reported by the round that closed them; they go now.
   const carried = (input.prior?.findings ?? []).filter((f) => f.status === "open" || f.status === "withheld").map((f) => ({ ...f }));
+  const threadMap = input.threads
+    ? matchThreads(carried.filter((f) => f.status === "open"), input.threads, input.bot)
+    : new Map<LedgerFinding, LedgerThread>();
 
   for (const f of carried) {
     // A truncated page is still a page: honour a match we have. No match
     // (or `threads: null`) is not evidence the thread is unresolved — the
     // finding stays open, including when `threadsTruncated` is set.
-    const thread = input.threads ? threadFor(f, input.threads, input.bot) : undefined;
-    if (f.status === "open" && resolvedByTrusted(thread, input.trustedResolvers)) {
-      f.status = "resolved";
-      f.closedAt = head;
-      continue;
+    if (f.status === "open") {
+      const thread = threadMap.get(f);
+      if (resolvedByTrusted(thread, input.trustedResolvers)) {
+        f.status = "resolved";
+        f.closedAt = head;
+        continue;
+      }
     }
     if (f.excerpt && input.excerptPresent(f.path, f.excerpt) === false) {
       f.status = "addressed";
@@ -302,11 +361,20 @@ export function foldReviewLedger(input: FoldInput): ReviewLedger {
     const known = byFp.get(fp);
     if (known && (known.status === "open" || known.status === "withheld")) {
       known.lastSeenAt = head;
-      // Withheld last time, posted now: it is open from here on.
+      // Withheld last time, posted now: it is open from here on, carrying
+      // the posted comment's title/location and this head as when it first
+      // reached the PR (never "Still open" on the review that posted it).
       if (known.status === "withheld" && POSTED.has(row.tier)) {
         known.status = "open";
         known.tier = row.tier;
         known.reason = row.reason;
+        if (typeof d.line === "number") known.line = d.line;
+        const excerpt = typeof d.existingCode === "string" ? normaliseCode(d.existingCode).slice(0, MAX_EXCERPT) : "";
+        if (excerpt) known.excerpt = excerpt;
+        if (typeof d.title === "string" && d.title) known.title = d.title.slice(0, MAX_TITLE);
+        if (typeof d.severity === "string") known.severity = d.severity;
+        if (typeof d.importance === "string") known.importance = d.importance;
+        known.foundAt = head;
       }
       continue;
     }
