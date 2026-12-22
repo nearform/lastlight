@@ -21,6 +21,18 @@
       "step:apply"
     ]
   ],
+  "issue-triage port: run > on a Jira ticket (#501 phase 4) > fails the run when the ticket couldn't be updated": [
+    [
+      "agent:triage",
+      "step:apply"
+    ]
+  ],
+  "issue-triage port: run > on a Jira ticket (#501 phase 4) > reads the ticket from its context, read-only on GitHub, and the Jira effect applies the verdict": [
+    [
+      "agent:triage",
+      "step:apply"
+    ]
+  ],
   "issue-triage port: run > parks on a usage limit and resumes the turn under triage:resume:1": [
     [
       "agent:triage",

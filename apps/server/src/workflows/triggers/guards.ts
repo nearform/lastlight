@@ -361,6 +361,16 @@ export const oneBuildPerTicket: Guard = onePerTicket(
 );
 
 /**
+ * One triage per Jira ticket at a time (#501, phase 4): the label and a
+ * mention arriving together would otherwise post two triages.
+ */
+export const oneTriagePerTicket: Guard = onePerTicket(
+  "oneTriagePerTicket",
+  "I'm already triaging this ticket",
+  "its result will be",
+);
+
+/**
  * One build per GitHub issue at a time (#633), the issue half of
  * {@link oneBuildPerTicket}: a second build would delete the first one's
  * checkout (`build`'s workspace is `per-target-recreate`, keyed on the issue)

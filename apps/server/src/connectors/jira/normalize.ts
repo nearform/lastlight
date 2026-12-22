@@ -151,6 +151,9 @@ export function buildJiraEnvelopeFields(
       ...(threadRootId ? { threadRootId } : {}),
       description,
       comments,
+      ...(issue.status ? { status: issue.status } : {}),
+      ...(issue.issueType ? { issueType: issue.issueType } : {}),
+      ...(issue.priority ? { priority: issue.priority } : {}),
     },
   };
 }

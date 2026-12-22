@@ -151,6 +151,10 @@ export interface JiraTicketHandle {
   description: string;
   /** The ticket's latest comments, oldest first, without the triggering one. */
   comments: TicketComment[];
+  /** The ticket's status, issue type and priority, by name, when it has them (#501 phase 4). */
+  status?: string;
+  issueType?: string;
+  priority?: string;
 }
 
 /**

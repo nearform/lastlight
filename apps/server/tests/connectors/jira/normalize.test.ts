@@ -118,6 +118,8 @@ describe("buildJiraEnvelopeFields", () => {
     labels: ["lastlight"],
     components: ["Web"],
     status: "To Do",
+    issueType: "Bug",
+    priority: "High",
   };
   const opts = { siteUrl: "https://acme.atlassian.net", projects: ctx.projects, triggerLabel: "lastlight", botAccountId: "bot-1" };
   const labeled: JiraCandidate = { type: "ticket.labeled", key: "KAN-1", accountId: ALICE, displayName: "Alice" };
@@ -137,6 +139,9 @@ describe("buildJiraEnvelopeFields", () => {
         accountId: ALICE,
         description: "It takes 9s.",
         comments: [],
+        status: "To Do",
+        issueType: "Bug",
+        priority: "High",
       },
     });
   });

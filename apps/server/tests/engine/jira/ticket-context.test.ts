@@ -31,8 +31,13 @@ describe("toTicketComments", () => {
 describe("formatTicketContext", () => {
   it("is the header and description alone when there are no comments", () => {
     expect(formatTicketContext({ ...base, comments: [] })).toBe(
-      "Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: acme/web\n\n> It takes 9s.",
+      "Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: acme/web\nLabels: (none)\n\n> It takes 9s.",
     );
+  });
+
+  it("shows the ticket's type, priority, status and labels on one line (#501 phase 4)", () => {
+    const out = formatTicketContext({ ...base, comments: [], issueType: "Bug", priority: "High", status: "To Do", labels: ["lastlight", "needs-info"] });
+    expect(out.split("\n")[3]).toBe("Type: Bug · Priority: High · Status: To Do · Labels: lastlight, needs-info");
   });
 
   it("puts each reply under the comment that started its thread, and names the bot as you", () => {

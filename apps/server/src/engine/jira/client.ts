@@ -102,6 +102,9 @@ export interface JiraIssue {
   labels: string[];
   components: string[];
   status: string | null;
+  /** The ticket's issue type (Bug, Story, Task…) and priority, by name (#501 phase 4: triage reads them). */
+  issueType: string | null;
+  priority: string | null;
 }
 
 export interface JiraTransition {
@@ -206,7 +209,7 @@ export class JiraClient {
   async getIssue(key: string): Promise<JiraIssue> {
     const raw = await this.json<RawIssue>(
       "GET",
-      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,labels,components,status`,
+      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,labels,components,status,issuetype,priority`,
     );
     const f = raw.fields ?? {};
     return {
@@ -216,6 +219,8 @@ export class JiraClient {
       labels: f.labels ?? [],
       components: (f.components ?? []).map((c) => c.name).filter((n): n is string => !!n),
       status: f.status?.name ?? null,
+      issueType: f.issuetype?.name ?? null,
+      priority: f.priority?.name ?? null,
     };
   }
 
@@ -330,9 +335,14 @@ export class JiraClient {
   }
 
   async addLabels(key: string, labels: string[]): Promise<void> {
-    await this.json<void>("PUT", `/rest/api/3/issue/${encodeURIComponent(key)}`, {
-      update: { labels: labels.map((add) => ({ add })) },
-    });
+    await this.editLabels(key, { add: labels });
+  }
+
+  /** Add and remove labels in one edit; both are no-ops for a label already there / not there, so a repeat is safe. */
+  async editLabels(key: string, labels: { add?: readonly string[]; remove?: readonly string[] }): Promise<void> {
+    const ops = [...(labels.add ?? []).map((add) => ({ add })), ...(labels.remove ?? []).map((remove) => ({ remove }))];
+    if (ops.length === 0) return;
+    await this.json<void>("PUT", `/rest/api/3/issue/${encodeURIComponent(key)}`, { update: { labels: ops } });
   }
 
   // --- Admin webhooks (`/rest/webhooks/1.0/`) --------------------------------
@@ -488,6 +498,8 @@ interface RawIssue {
     labels?: string[];
     components?: Array<{ name?: string }>;
     status?: { name?: string };
+    issuetype?: { name?: string };
+    priority?: { name?: string };
   };
 }
 

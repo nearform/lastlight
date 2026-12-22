@@ -2462,6 +2462,7 @@ exports[`router golden: today's routing, pinned > jira: a top-level comment has 
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2483,6 +2484,7 @@ Comment from Ann:
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2524,6 +2526,7 @@ exports[`router golden: today's routing, pinned > jira: comment approve → not 
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2562,6 +2565,7 @@ exports[`router golden: today's routing, pinned > jira: comment build with a bui
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2600,6 +2604,7 @@ exports[`router golden: today's routing, pinned > jira: comment build → build 
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2621,6 +2626,7 @@ Comment from Ann:
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2663,6 +2669,7 @@ exports[`router golden: today's routing, pinned > jira: comment chat → issue-c
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2684,6 +2691,7 @@ Comment from Ann:
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2726,6 +2734,7 @@ exports[`router golden: today's routing, pinned > jira: comment question → iss
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2747,6 +2756,7 @@ Comment from Ann:
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2789,6 +2799,7 @@ exports[`router golden: today's routing, pinned > jira: comment review → not a
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2827,6 +2838,7 @@ exports[`router golden: today's routing, pinned > jira: comment status → issue
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2848,6 +2860,7 @@ Comment from Ann:
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2873,7 +2886,7 @@ Jira user (unknown account):
 }
 `;
 
-exports[`router golden: today's routing, pinned > jira: comment, screener flagged 1`] = `
+exports[`router golden: today's routing, pinned > jira: comment triage → issue-triage 1`] = `
 {
   "calls": [
     {
@@ -2890,6 +2903,7 @@ exports[`router golden: today's routing, pinned > jira: comment, screener flagge
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2911,6 +2925,72 @@ Comment from Ann:
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
+
+> Ticket description
+
+Earlier comments, oldest first:
+
+Jira user (unknown account):
+> earlier comment",
+      "commentBody": "@last-light what does this do?",
+      "jira": {
+        "commentId": "c-1",
+        "key": "APP-9",
+        "threadRootId": "c-0",
+        "url": "https://acme.atlassian.net/browse/APP-9",
+      },
+      "repo": "acme/app",
+      "sender": "Ann",
+      "source": "jira",
+      "title": "Ticket title",
+      "triggerId": "jira:acme.atlassian.net:APP-9",
+    },
+    "handler": "issue-triage",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > jira: comment, screener flagged 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "@last-light what does this do?",
+        {
+          "issueTitle": "Ticket title",
+        },
+      ],
+      "fn": "classifyComment",
+    },
+    {
+      "args": [
+        "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
+Labels: (none)
+
+> Ticket description
+
+Earlier comments, oldest first:
+
+Jira user (unknown account):
+> earlier comment
+
+Comment from Ann:
+@last-light what does this do?",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "handler",
+    "context": {
+      "_routeKey": "jira.ticket_comment",
+      "body": "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2938,6 +3018,33 @@ Jira user (unknown account):
 }
 `;
 
+exports[`router golden: today's routing, pinned > jira: ticket.labeled with a triage in progress → reply 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "Jira ticket APP-9: Ticket title
+https://acme.atlassian.net/browse/APP-9
+Repo: acme/app
+Labels: (none)
+
+> Ticket description
+
+Earlier comments, oldest first:
+
+Jira user (unknown account):
+> earlier comment",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "reply",
+    "message": "I'm already triaging this ticket. I can start another once it's done.",
+  },
+}
+`;
+
 exports[`router golden: today's routing, pinned > jira: ticket.labeled without a ticket → ignored 1`] = `
 {
   "calls": [],
@@ -2948,7 +3055,7 @@ exports[`router golden: today's routing, pinned > jira: ticket.labeled without a
 }
 `;
 
-exports[`router golden: today's routing, pinned > jira: ticket.labeled → answer (unclassified) 1`] = `
+exports[`router golden: today's routing, pinned > jira: ticket.labeled → issue-triage (unclassified) 1`] = `
 {
   "calls": [
     {
@@ -2956,6 +3063,7 @@ exports[`router golden: today's routing, pinned > jira: ticket.labeled → answe
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2973,6 +3081,7 @@ Jira user (unknown account):
       "body": "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -2990,7 +3099,7 @@ Jira user (unknown account):
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "answer",
+    "handler": "issue-triage",
   },
 }
 `;
@@ -3003,6 +3112,7 @@ exports[`router golden: today's routing, pinned > jira: ticket.labeled, screener
         "Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -3022,6 +3132,7 @@ Jira user (unknown account):
 Jira ticket APP-9: Ticket title
 https://acme.atlassian.net/browse/APP-9
 Repo: acme/app
+Labels: (none)
 
 > Ticket description
 
@@ -3039,7 +3150,7 @@ Jira user (unknown account):
       "title": "Ticket title",
       "triggerId": "jira:acme.atlassian.net:APP-9",
     },
-    "handler": "answer",
+    "handler": "issue-triage",
   },
 }
 `;

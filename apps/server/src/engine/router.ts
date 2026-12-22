@@ -797,6 +797,10 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
     title: envelope.title ?? "",
     description: jira.description,
     comments: jira.comments,
+    ...(jira.issueType ? { issueType: jira.issueType } : {}),
+    ...(jira.priority ? { priority: jira.priority } : {}),
+    ...(jira.status ? { status: jira.status } : {}),
+    labels: envelope.labels ?? [],
   });
   const full = isComment ? `${ticket}\n\nComment from ${envelope.sender}:\n${comment}` : ticket;
   const [classification, screen] = await Promise.all([

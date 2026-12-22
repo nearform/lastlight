@@ -17,8 +17,15 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<ul>
 		<li>
 			<strong>Answers questions.</strong> Mention the bot in a comment and it replies in that
-			comment's thread, reading the ticket and its recent comments. Adding the trigger label
-			(<code>lastlight</code> by default) to a ticket gets an assessment of it as a comment.
+			comment's thread, reading the ticket and its recent comments.
+		</li>
+		<li>
+			<strong>Triages.</strong> Add the trigger label (<code>lastlight</code> by default) to a
+			ticket and it triages it: one state label (<code>needs-info</code>,
+			<code>ready-for-agent</code>, <code>ready-for-human</code>, <code>needs-triage</code>,
+			<code>wontfix</code> or <code>duplicate</code>) and a comment saying why, or asking for what's
+			missing. To triage again (after adding the details it asked for), mention the bot and ask it
+			to triage. It doesn't close tickets, change their issue type, or look for duplicates.
 		</li>
 		<li>
 			<strong>Explores.</strong> Ask it to explore an idea and it works through it with you,

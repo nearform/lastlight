@@ -1,0 +1,62 @@
+{
+  "scenario": "jira-triage",
+  "runs": [
+    {
+      "workflow": "issue-triage",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-triage:triage",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "triage",
+          "success": true
+        }
+      ],
+      "approvals": []
+    },
+    {
+      "workflow": "issue-triage",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-triage:triage",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "triage",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [],
+  "jira": [
+    {
+      "key": "KAN-2",
+      "comments": [
+        {
+          "from": "bot",
+          "markdown": "Which export format, and what error do you see? With that, someone can take it."
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "@acct-bot triage this again, I added the details"
+        },
+        {
+          "from": "bot",
+          "markdown": "That's enough to go on: the CSV export times out past 10k rows.",
+          "inThread": 1
+        }
+      ]
+    }
+  ]
+}

@@ -61,6 +61,11 @@ export function formatTicketContext(t: {
   title: string;
   description: string;
   comments: TicketComment[];
+  /** The ticket's fields, shown on one line when present (#501 phase 4: triage reads them). */
+  issueType?: string;
+  priority?: string;
+  status?: string;
+  labels?: readonly string[];
 }): string {
   const who = (c: TicketComment) => (c.fromBot ? "You (Last Light)" : `Jira user ${accountLabel(c.accountId)}`);
   const inWindow = new Set(t.comments.map((c) => c.id));
@@ -82,8 +87,17 @@ export function formatTicketContext(t: {
   }
   const description = t.description.trim();
   const title = t.title.replace(/[\r\n]+/g, " ").trim();
+  const fields = [
+    t.issueType && `Type: ${t.issueType}`,
+    t.priority && `Priority: ${t.priority}`,
+    t.status && `Status: ${t.status}`,
+    `Labels: ${t.labels?.length ? t.labels.join(", ") : "(none)"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+    .replace(/[\r\n]+/g, " ");
   return (
-    `Jira ticket ${t.key}${title ? `: ${title}` : ""}\n${t.url}\nRepo: ${t.repo}` +
+    `Jira ticket ${t.key}${title ? `: ${title}` : ""}\n${t.url}\nRepo: ${t.repo}\n${fields}` +
     (description ? `\n\n${quote(description)}` : "") +
     (blocks.length ? `\n\nEarlier comments, oldest first:\n\n${blocks.join("\n\n")}` : "")
   );

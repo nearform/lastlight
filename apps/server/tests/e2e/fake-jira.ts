@@ -24,6 +24,8 @@ export interface FakeJiraTicket {
   labels?: string[];
   components?: string[];
   status?: string;
+  issueType?: string;
+  priority?: string;
 }
 
 export interface FakeJiraComment {
@@ -72,6 +74,8 @@ export interface FakeJira {
   botCommentsOn: (key: string) => string[];
   /** The bot's comments with the thread each is in (`parentId`, absent for top-level). */
   botRepliesOn: (key: string) => Array<{ markdown: string; parentId?: string }>;
+  /** The ticket's labels as they stand, edits applied. */
+  labelsOf: (key: string) => string[];
   /** The bot's comments with their ids and every edit made to each (a checklist's in-place updates). */
   botComments: (key: string) => Array<{ id: string; markdown: string; parentId?: string; edits: FakeJiraComment["edits"] }>;
   /**
@@ -92,7 +96,8 @@ export async function startFakeJira(opts: {
   botAccountId: string;
   tickets: FakeJiraTicket[];
 }): Promise<FakeJira> {
-  const tickets = new Map(opts.tickets.map((t) => [t.key, t]));
+  // Copies: an edit (a label) must not reach the scenario's own fixtures.
+  const tickets = new Map(opts.tickets.map((t) => [t.key, { ...t, labels: [...(t.labels ?? [])] }]));
   const comments = new Map<string, FakeJiraComment[]>(opts.tickets.map((t) => [t.key, []]));
   const calls: FakeJiraCall[] = [];
   let nextId = 20000;
@@ -215,8 +220,21 @@ export async function startFakeJira(opts: {
           labels: ticket.labels ?? [],
           components: (ticket.components ?? []).map((name) => ({ name })),
           status: { name: statuses.get(key)! },
+          ...(ticket.issueType ? { issuetype: { name: ticket.issueType } } : {}),
+          ...(ticket.priority ? { priority: { name: ticket.priority } } : {}),
         },
       });
+    }
+    // A ticket edit: only the label operations triage makes (#501 phase 4).
+    if (!m[2] && method === "PUT") {
+      const { update } = (await readBody(req)) as { update?: { labels?: Array<{ add?: string; remove?: string }> } };
+      const labels = new Set(ticket.labels ?? []);
+      for (const op of update?.labels ?? []) {
+        if (op.add) labels.add(op.add);
+        if (op.remove) labels.delete(op.remove);
+      }
+      ticket.labels = [...labels];
+      return send(res, 204);
     }
     if (m[2] && !m[3] && method === "GET") {
       // The client asks for `orderBy=-created&maxResults=n`.
@@ -282,6 +300,7 @@ export async function startFakeJira(opts: {
     addHumanComment: (key, author, markdown, parentId) => newComment(key, author, markdownToAdf(markdown), parentId),
     commentsOn: (key) => asMarkdown(key, false),
     botCommentsOn: (key) => asMarkdown(key, true),
+    labelsOf: (key) => [...(tickets.get(key)?.labels ?? [])],
     botRepliesOn: (key) =>
       (comments.get(key) ?? [])
         .filter((c) => c.authorAccountId === opts.botAccountId)

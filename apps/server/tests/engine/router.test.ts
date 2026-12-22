@@ -70,7 +70,8 @@ const mockScreen = vi.mocked(screenForInjection);
 function makeDeps(buildStarted = false): RouterDeps {
   return {
     db: {
-      runs: { hasRunForTrigger: vi.fn().mockReturnValue(buildStarted) },
+      // Nothing in flight: a guard that looks (one build per issue, one triage per ticket…) would otherwise throw and be skipped.
+      runs: { hasRunForTrigger: vi.fn().mockReturnValue(buildStarted), activeForTrigger: vi.fn().mockResolvedValue(null) },
       approvals: { getPendingReplyGateByTrigger: vi.fn().mockReturnValue(null) },
     } as unknown as RouterDeps['db'],
   };
@@ -2002,7 +2003,7 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
   };
 
   const ticketText =
-    'Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: cliftonc/drizzle-cube\n\n' +
+    'Jira ticket KAN-1: Login is slow\nhttps://acme.atlassian.net/browse/KAN-1\nRepo: cliftonc/drizzle-cube\nLabels: (none)\n\n' +
     '> Takes 10s on staging.';
   const replyContext = {
     ...base,
@@ -2090,7 +2091,14 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
   });
 
-  it.each(['triage', 'review', 'approve', 'reset'])(
+  it('routes a mention asking for triage to issue-triage, whatever the ticket has been through (#501 phase 4)', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'triage' });
+    const result = await routeEvent(jiraEnvelope({ labels: ['lastlight', 'needs-info'] }), makeDeps());
+    if (result.action !== 'handler') throw new Error('expected a handler');
+    expect(result.handler).toBe('issue-triage');
+  });
+
+  it.each(['review', 'approve', 'reset'])(
     'refuses %s with one comment saying it is not available from Jira yet',
     async (intent) => {
       mockClassifyComment.mockResolvedValue({ intent });
@@ -2107,7 +2115,8 @@ describe('routeEvent — Jira tickets (#501, phase 1c)', () => {
     );
     expect(mockClassifyComment).not.toHaveBeenCalled();
     if (result.action !== 'handler') throw new Error('expected a handler');
-    expect(result.handler).toBe('answer');
+    // Triage, as designed (#501 phase 4); answer took it until then.
+    expect(result.handler).toBe('issue-triage');
     expect(result.context).toMatchObject({ ...base, title: 'Login is slow' });
     // The same formatted ticket a mention's run gets, comments included; no comment started it.
     mockClassifyComment.mockResolvedValue({ intent: 'question' });
