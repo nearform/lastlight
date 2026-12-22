@@ -737,7 +737,7 @@ required and a missing one fails the boot.
 | `JIRA_SITE_URL` | the site, e.g. `https://acme.atlassian.net` | — |
 | `JIRA_EMAIL` / `JIRA_API_TOKEN` | basic auth for the bot account | — |
 | `JIRA_WEBHOOK_SECRET` | HMAC secret the inbound webhook is signed with; empty or only whitespace, a placeholder (`isPlaceholderSecret`, e.g. the template's `...`) or shorter than 16 characters fails the boot (`jiraWebhookSecretProblem`). Used as given (not trimmed), like every other secret | — |
-| `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL | none |
+| `JIRA_CLOUD_ID` | gateway cloudId — **only** a scoped token needs it; a classic token uses the site URL. A scoped token needs `read:jira-work`, `write:jira-work` and `read:jira-user` (verified against every client call through the gateway on the test board, December 2026) | none |
 
 `jira.enabled` gates the `jira` config sub-object; with it off, no
 `/webhooks/jira` route is mounted and no Jira API call is made.
