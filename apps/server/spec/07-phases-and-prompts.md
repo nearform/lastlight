@@ -471,7 +471,7 @@ run's context names (a GitHub issue/PR, a Slack thread, a Jira ticket), and `tra
   run also gets a new thread message, if a thread was stored.
 
 These are the rules as they stood when they were consolidated, quirks included
-(`tests/workflows/delivery-characterisation.test.ts` pins each one); changing
+(`tests/notify/transport-for.test.ts` pins each one); changing
 where something goes is a change to `transport-for.ts`.
 
 ## Prompt vs skill — when to pick which

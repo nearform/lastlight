@@ -1,8 +1,8 @@
 /**
  * Which transport delivers a run's output, given its subject (#501 plan §10).
- * The rules below are TODAY's, quirks included — `tests/workflows/
- * delivery-characterisation.test.ts` pins them — so changing where something
- * goes is a change to this one file:
+ * The rules below are TODAY's, quirks included — `tests/notify/
+ * transport-for.test.ts` pins them — so changing where something goes is a
+ * change to this one file:
  *
  * - **Plain messages** go to the Slack thread if it came with a `slack:`
  *   trigger and Slack is configured, else to the Jira ticket a `jira:` trigger
