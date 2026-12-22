@@ -2802,7 +2802,7 @@ function normalizeProviderOverrides(raw: unknown): ProviderOverrides {
       throw new Error(`providers.${prefix} must be a map (baseUrl, api, envKey, host, …)`);
     }
     const entry: Record<string, unknown> = {};
-    for (const key of ["baseUrl", "api", "envKey", "host", "displayName", "fastModel", "sampleModel"]) {
+    for (const key of ["baseUrl", "api", "envKey", "host", "displayName", "fastModel", "sampleModel", "sessionHeader"]) {
       const v = value[key];
       if (typeof v === "string" && v.trim()) entry[key] = v.trim();
       else if (v !== undefined && v !== null) {
