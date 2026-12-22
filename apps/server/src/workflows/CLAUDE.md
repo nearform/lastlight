@@ -254,8 +254,9 @@ of a workflow the catalog no longer knows; and a waiter is re-read on
 admission (`staleWaiterReason`: PR closed/merged, or a moved head for
 pr-review and the fix family, cancels it with the reason). A waiter behind a
 paused holder never expires; a queued pr-review keeps its check open. The old
-`db.executions.isRunning(skill, triggerId)` guard never matched a row; it
-survives only for non-PR workflows (`dispatcher.ts`).
+`db.executions.isRunning(skill, triggerId)` guard never matched a row, and
+was removed (#633); a non-PR workflow that must not run twice says so with a
+trigger guard (`oneBuildPerIssue`).
 
 ## Per-repo config on a run (issue #180)
 

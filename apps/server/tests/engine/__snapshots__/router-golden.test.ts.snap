@@ -1706,6 +1706,35 @@ exports[`router golden: today's routing, pinned > issue comment, screener flagge
 }
 `;
 
+exports[`router golden: today's routing, pinned > issue intent build with a build in progress → reply (#633) 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "@last-light build this",
+        {
+          "isPullRequest": false,
+          "issueTitle": "Issue title",
+        },
+      ],
+      "fn": "classifyComment",
+    },
+    {
+      "args": [
+        "Issue title
+
+@last-light build this",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "reply",
+    "message": "A build is already in progress on this issue: follow it above. I can start another once it's done.",
+  },
+}
+`;
+
 exports[`router golden: today's routing, pinned > issue intent build → build 1`] = `
 {
   "calls": [
@@ -3403,6 +3432,29 @@ exports[`router golden: today's routing, pinned > slack: approve → approval-re
       "triggerId": "slack:TEAM:C1:T1",
     },
     "handler": "approval-response",
+  },
+}
+`;
+
+exports[`router golden: today's routing, pinned > slack: build of an issue with a build in progress → reply (#633) 1`] = `
+{
+  "calls": [
+    {
+      "args": [
+        "build acme/app#4",
+      ],
+      "fn": "classifyComment",
+    },
+    {
+      "args": [
+        "build acme/app#4",
+      ],
+      "fn": "screenForInjection",
+    },
+  ],
+  "route": {
+    "action": "reply",
+    "message": "A build is already in progress on [acme/app#4](https://github.com/acme/app/issues/4): follow it there. I can start another once it's done.",
   },
 }
 `;

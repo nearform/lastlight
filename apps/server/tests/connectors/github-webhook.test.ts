@@ -1468,6 +1468,26 @@ describe("GitHubWebhookConnector — board invalidation", () => {
     expect(json.filtered).toBe(true);
   });
 
+  it("is not fired by a same-name repository that isn't the one approved (its id), as dispatch isn't", async () => {
+    setRuntimeConfig({ managedRepos: [REPO], requireRepoApproval: true } as unknown as LastLightConfig);
+    setInstallationRepos("1", [{ name: REPO, id: 11 }]);
+    setStoredRepoIdPins({ [REPO]: 11 });
+    try {
+      // A connector each: `postIssues` reuses one delivery id, which a connector takes once.
+      const deliver = async (id: number) => {
+        const onBoardChanged = vi.fn();
+        const repository = { id, full_name: REPO, owner: { login: "acme" } };
+        await postIssues(boardConnector(onBoardChanged), { action: "closed", installation: { id: 1 }, repository });
+        return onBoardChanged;
+      };
+      expect(await deliver(99)).not.toHaveBeenCalled();
+      expect(await deliver(11)).toHaveBeenCalledWith(REPO);
+    } finally {
+      setStoredRepoIdPins({});
+      resetInstallationReposForTests();
+    }
+  });
+
   it("fires on an UNLABELED issue — also below the filter", async () => {
     const onBoardChanged = vi.fn();
     const { json } = await postIssues(boardConnector(onBoardChanged), {

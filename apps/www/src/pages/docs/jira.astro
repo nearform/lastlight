@@ -1,0 +1,208 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+---
+<DocsLayout
+	slug="jira"
+	description="Connect Last Light to Jira Cloud: a bot account, the webhook, mapping projects to repos, and what people can ask for from a ticket."
+>
+	<p>
+		Jira integration is optional. With it on, people work with Last Light from a Jira Cloud
+		ticket the way they would from a GitHub issue, and the bot replies on the ticket. Jira Cloud
+		only: Data Center and Server aren't supported.
+	</p>
+
+	<h2>What it does</h2>
+
+	<ul>
+		<li>
+			<strong>Answers questions.</strong> Mention the bot in a comment and it replies in that
+			comment's thread, reading the ticket and its recent comments. Adding the trigger label
+			(<code>lastlight</code> by default) to a ticket gets an assessment of it as a comment.
+		</li>
+		<li>
+			<strong>Explores.</strong> Ask it to explore an idea and it works through it with you,
+			asking its questions in a thread on the ticket. Answer in that thread, no mention needed.
+			The resulting spec is posted to the ticket.
+		</li>
+		<li>
+			<strong>Builds.</strong> Ask it to build the ticket and it runs the same
+			Architect → Executor → Reviewer cycle as a GitHub build, ending in a pull request. Its
+			approval gates are answered on the ticket: comment <code>@bot approve</code> or
+			<code>@bot reject [reason]</code>.
+		</li>
+		<li>
+			<strong>Keeps the ticket in step with the build.</strong> Optionally, the ticket moves
+			to your "in progress" status when the build starts, to "in review" when its pull request
+			opens, and to "done" when it merges, with links to the run and the pull request.
+		</li>
+	</ul>
+
+	<p>
+		A run's progress checklist is one comment on the ticket, updated in place, and its
+		messages go in the same thread. One exploration and one build per ticket run at a time:
+		asking for another while one is in progress gets a reply pointing at it.
+	</p>
+
+	<h2>Create the bot account</h2>
+
+	<p>
+		Last Light acts in Jira as an ordinary user account. Create one for it (e.g.
+		<em>Last Light</em>) with access to the Jira site. Its display name is what people pick
+		from the <code>@</code> list to mention it.
+	</p>
+
+	<ol>
+		<li>
+			<strong>Give it access to the mapped projects only.</strong> The API token isn't limited
+			to particular projects, so the account's project permissions are the boundary. In each
+			mapped project it uses:
+			<ul>
+				<li><strong>Browse Projects</strong>: to read tickets and comments</li>
+				<li><strong>Add Comments</strong>, <strong>Edit Own Comments</strong> and <strong>Delete Own Comments</strong>: replies, the progress checklist, and queued notices</li>
+				<li><strong>Transition Issues</strong>: only if you use the status moves below</li>
+				<li><strong>Link Issues</strong>: the links to a build's run and pull request</li>
+			</ul>
+		</li>
+		<li>
+			<strong>Create an API token</strong> for the account, signed in as it, at
+			<a href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noopener">id.atlassian.com → Security → API tokens</a>.
+			Either kind works:
+			<ul>
+				<li>
+					<strong>A scoped token</strong> (<em>Create API token with scopes</em>, app
+					<strong>Jira</strong>) with <code>read:jira-work</code>, <code>write:jira-work</code>
+					and <code>read:jira-user</code>. It also needs the site's cloud id in
+					<code>JIRA_CLOUD_ID</code>: open <code>https://acme.atlassian.net/_edge/tenant_info</code>
+					and copy <code>cloudId</code>. Its requests go through Atlassian's API gateway.
+				</li>
+				<li>
+					<strong>A classic token</strong> (<em>Create API token</em>), with no cloud id. It can do
+					whatever the account can.
+				</li>
+			</ul>
+		</li>
+	</ol>
+
+	<h2>Configure Last Light</h2>
+
+	<p>Add the secrets to <code>.env</code> (or <code>instance/secrets/.env</code> in production):</p>
+
+	<CodeBlock lang="bash" code={`JIRA_SITE_URL=https://acme.atlassian.net     # no trailing slash
+JIRA_EMAIL=lastlight-bot@acme.com             # the bot account's login
+JIRA_API_TOKEN=...                            # its API token
+JIRA_WEBHOOK_SECRET=...                       # at least 16 random characters: openssl rand -hex 32
+JIRA_CLOUD_ID=...                             # only with a scoped token`} />
+
+	<p>Then turn the connector on in the overlay's <code>config.yaml</code>:</p>
+
+	<CodeBlock lang="yaml" code={`jira:
+  enabled: true
+  # Who may talk to the bot, by Jira account id. Empty means nobody.
+  allowedAccountIds:
+    - 712020:1a2b3c4d-...
+  # Which repo each project's tickets are about.
+  projects:
+    PROJ:
+      repo: acme/web
+      components:            # optional: a component's tickets go to another repo
+        Backend: acme/api
+  # Optional: the statuses a built ticket moves to.
+  transitions:
+    started: In Progress
+    prOpened: In Review
+    merged: Done
+  # For \`lastlight jira webhook sync\` (below).
+  webhook:
+    url: https://lastlight.acme.com/webhooks/jira
+    name: lastlight:acme
+  # triggerLabel: lastlight   # the label that asks for an assessment`} />
+
+	<ul>
+		<li>
+			<strong><code>allowedAccountIds</code></strong> is required in practice: an empty list
+			lets nobody in. A person's account id is the last part of their profile's URL
+			(<code>https://acme.atlassian.net/jira/people/&lt;account id&gt;</code>). Comments,
+			labels and new tickets from anyone else are ignored.
+		</li>
+		<li>
+			<strong><code>projects</code></strong> maps each Jira project key to a repository. A
+			ticket goes to the repo of its first mapped component, else its project's. Tickets in
+			other projects are ignored. Each repo must also be one Last Light manages.
+		</li>
+		<li>
+			<strong><code>transitions</code></strong> names target <em>statuses</em>, not
+			transitions. The ticket moves only when its workflow offers a move straight to that
+			status from where it is; otherwise the move is skipped and logged. Leave out any you
+			don't want. Only builds move tickets, and only through the bot's own pull requests.
+		</li>
+	</ul>
+
+	<p>
+		Restart the harness. With <code>jira.enabled</code> on, a missing or too-short secret stops
+		it from starting, so mistakes show up at once.
+	</p>
+
+	<h2>Register the webhook</h2>
+
+	<p>
+		Jira tells Last Light about comments and ticket changes through an admin webhook pointing at
+		<code>https://your-host/webhooks/jira</code>, signed with <code>JIRA_WEBHOOK_SECRET</code>.
+		<code>lastlight jira webhook sync</code> creates or updates it from your config: the
+		events, a filter for your mapped projects, and the secret.
+	</p>
+
+	<p>
+		Managing webhooks needs a <strong>Jira site admin</strong>, but only while
+		<code>sync</code> runs. The admin's token is supplied in the shell, passed through without
+		being stored, and can be short-lived. On the deploy host, become the service user first
+		(<code>sudo -u lastlight -i</code> starts a clean environment), then:
+	</p>
+
+	<CodeBlock lang="bash" code={`export JIRA_ADMIN_EMAIL=admin@acme.com
+printf 'Jira admin token: '; read -rs JIRA_ADMIN_TOKEN; echo
+export JIRA_ADMIN_TOKEN
+lastlight jira webhook sync      # shows what it will change, then asks
+unset JIRA_ADMIN_TOKEN`} />
+
+	<p>
+		Run it again whenever you add a project. <code>lastlight jira webhook status</code> shows the
+		same comparison without changing anything, and exits non-zero when the webhook differs
+		from the config. Both look only at the webhook at <code>jira.webhook.url</code>; one created
+		there by hand in Jira (<strong>System → WebHooks</strong>) is adopted.
+	</p>
+
+	<div class="docs-callout tip">
+		<div class="docs-callout-body">
+			<strong>One deployment per Jira project.</strong> Two deployments mapping the same
+			project would both act on its tickets, and nothing detects that. And give the webhook a
+			distinctive name (e.g. <code>lastlight:&lt;deployment&gt;</code>):
+			<code>status</code> flags other webhooks with the same name.
+		</div>
+	</div>
+
+	<h2>Talking to the bot</h2>
+
+	<ul>
+		<li>
+			<strong>Mention it</strong> by picking its account from Jira's <code>@</code> list, or type
+			its GitHub handle (<code>@&lt;bot name&gt;</code>); both work. Comments that don't mention
+			it are ignored, except answers in an exploration's thread.
+		</li>
+		<li>
+			<strong>Say what you want</strong>: a question, "explore …", "build this". The work is in
+			the ticket's mapped repo.
+		</li>
+		<li>
+			<strong>Approve or reject</strong> a build waiting at a gate with a comment starting with
+			the mention: <code>approve</code>, or <code>reject</code> and a reason, anywhere on the
+			ticket. The approval message also links to the dashboard when <code>PUBLIC_URL</code> is set.
+		</li>
+	</ul>
+
+	<p>
+		Something not happening? Every ignored delivery is logged with its reason
+		(<code>Dropped Jira event</code>): an account not on the allowlist, an unmapped project, or a
+		comment that doesn't mention the bot.
+	</p>
+</DocsLayout>
