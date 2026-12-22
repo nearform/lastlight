@@ -68,7 +68,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<tr>
 				<td><strong>Commit statuses</strong> <em>(recommended)</em></td>
 				<td>Read</td>
-				<td>Read the classic commit <em>statuses</em> a repo's CI may post (CircleCI, Jenkins, other external CI) alongside check runs, so the auto-merge and fix gating see the full CI picture. Distinct from <strong>Checks</strong> above — GitHub exposes statuses and check runs as two permissions over two APIs, and one does not imply the other. Optional: without it Last Light judges CI on check runs alone and says so once in the log, rather than losing the CI signal entirely.</td>
+				<td>Read the classic commit <em>statuses</em> a repo's CI may post (CircleCI, Jenkins, other external CI) alongside check runs, so the auto-merge and fix gating see the full CI picture. Distinct from <strong>Checks</strong> above — GitHub exposes statuses and check runs as two permissions over two APIs, and one does not imply the other. Without it Last Light judges CI on check runs alone for its triggers and says so once in the log, but it never auto-merges a dependency PR whose statuses it could not read: a red status context could be hiding behind green check runs.</td>
 			</tr>
 			<tr>
 				<td><strong>Actions</strong> <em>(recommended)</em></td>
@@ -102,8 +102,15 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		<li><strong>Pull request</strong></li>
 		<li><strong>Check run</strong> — enables the "Re-run" button on the review check to re-trigger a review</li>
 		<li><strong>Check suite</strong> — enables "Re-run all checks" to re-trigger a review</li>
-		<li><strong>Pull request review</strong> (optional — currently ignored but will be used)</li>
+		<li><strong>Pull request review</strong> — the harness checks every formal review the bot's account submits and dismisses one it did not post</li>
+		<li><strong>Repository</strong> — keeps the managed repo list right when a repo is renamed or deleted, so the old name stops matching</li>
 	</ul>
+
+	<p>
+		Approved repos are tied to their GitHub repository ID, not only their name. If an approved repo
+		or its account is renamed or deleted and someone later creates a repo under the old name, Last
+		Light does not treat it as approved. Approve the repo again under its new name after a rename.
+	</p>
 
 	<h2>4. Install the app</h2>
 

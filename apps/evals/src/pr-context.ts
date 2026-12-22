@@ -291,6 +291,10 @@ export function buildPrState(args: {
       ? { state: s.last_bot_review.state, sha: s.last_bot_review.sha, body: s.last_bot_review.body ?? null }
       : null,
     pathsSinceLastBotReview: s.paths_since_last_bot_review ?? null,
+    // The lockfile check reads blobs from GitHub, which the eval fake does not
+    // seed; `null` makes an APPROVE over a lockfile delta dispatch, as it would
+    // in production on a failed read.
+    lockfileDeltaCheck: null,
     // No prior review, so nothing to compare a diff fingerprint against. `null`
     // is "unknown", which is the value that cannot suppress a review.
     prDiffUnchangedSinceLastReview: s.pr_diff_unchanged_since_last_review ?? null,

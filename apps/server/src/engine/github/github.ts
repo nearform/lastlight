@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import type { Octokit } from "octokit";
+import { stripReviewIntentMarker } from "./review-intent-marker.js";
 import { githubAppClient, githubTokenClient } from "./github-app-client.js";
 import { getInstallationDirectory } from "./installations.js";
 import type { InlineComment, ReviewEvent } from "./review-poster.js";
@@ -315,8 +316,12 @@ export interface PrDiscussionRead {
     line: number | null;
     isResolved: boolean;
     isOutdated: boolean;
+    /** Who resolved the thread (GraphQL `resolvedBy`); null when unresolved or unknown. */
+    resolvedBy?: string | null;
     comments: { author: string; isBot: boolean; body: string }[];
   }[];
+  /** The PR's author's login; absent when GitHub did not say (a deleted account). */
+  prAuthor?: string;
   /**
    * The PR has more review threads than this read holds (the page cap ran
    * out). A caller asking "is anything still open?" must treat the unseen rest
@@ -437,6 +442,46 @@ function excludingApp<T extends { app?: { slug?: string | null } | null }>(
   opts: ChecksQueryOptions,
 ): T[] {
   return opts.excludeApp ? runs.filter((r) => r.app?.slug !== opts.excludeApp) : runs;
+}
+
+/** Page size and page cap for {@link listAllCheckRuns}: up to 1000 runs. */
+const CHECK_RUNS_PER_PAGE = 100;
+const MAX_CHECK_RUN_PAGES = 10;
+
+type CheckRunsPage = Awaited<ReturnType<Octokit["rest"]["checks"]["listForRef"]>>["data"];
+
+/**
+ * Every check run on `ref` (`filter: "latest"`), read page by page.
+ *
+ * `checks.listForRef` serves 30 runs by default, and a head with a large
+ * matrix carries more, so a single call can miss a red or still-running job.
+ * `complete` is false when the pages read fall short of the `total_count`
+ * GitHub reported (the page cap was hit, or a page came back short), so a
+ * caller deciding a merge can treat the unread remainder as unknown.
+ */
+async function listAllCheckRuns(
+  kit: Octokit,
+  owner: string,
+  repo: string,
+  ref: string,
+): Promise<{ runs: CheckRunsPage["check_runs"]; complete: boolean }> {
+  const runs: CheckRunsPage["check_runs"] = [];
+  let total = 0;
+  for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page++) {
+    const { data } = await kit.rest.checks.listForRef({
+      owner,
+      repo,
+      ref,
+      filter: "latest",
+      per_page: CHECK_RUNS_PER_PAGE,
+      page,
+    });
+    const batch = data.check_runs ?? [];
+    runs.push(...batch);
+    total = typeof data.total_count === "number" ? data.total_count : runs.length;
+    if (runs.length >= total || batch.length < CHECK_RUNS_PER_PAGE) break;
+  }
+  return { runs, complete: runs.length >= total };
 }
 
 /** A check run, as much of it as the de-dupe below needs. */
@@ -729,6 +774,91 @@ export class GitHubClient {
   }
 
   /**
+   * Create a label with a colour, leaving an existing one as it is (GitHub's
+   * 422 `already_exists` is success). Used by the harness's issue actions
+   * (`workflows/durable/lib/issue-actions.ts`) so a canonical triage label
+   * lands with its colour rather than GitHub's arbitrary one.
+   */
+  async ensureLabel(owner: string, repo: string, name: string, color: string): Promise<void> {
+    const kit = await this.kit(owner);
+    try {
+      await kit.rest.issues.createLabel({ owner, repo, name, color });
+    } catch (err) {
+      if (httpStatus(err) === 422) return;
+      throw err;
+    }
+  }
+
+  /** Close or reopen an issue (`stateReason` only applies to a close). */
+  async setIssueState(
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    state: "open" | "closed",
+    stateReason?: "completed" | "not_planned",
+  ): Promise<void> {
+    const kit = await this.kit(owner);
+    await kit.rest.issues.update({
+      owner,
+      repo,
+      issue_number: issueNumber,
+      state,
+      ...(state === "closed" && stateReason ? { state_reason: stateReason } : {}),
+    });
+  }
+
+  /** Open a new issue; answers its number and URL. */
+  async createIssue(owner: string, repo: string, title: string, body: string): Promise<{ number: number; url: string }> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.issues.create({ owner, repo, title, body: fitCommentBody(body) });
+    return { number: data.number, url: data.html_url };
+  }
+
+  /**
+   * Issues (not PRs) `creator` opened since `since`, newest first, at most
+   * 100: what an idempotent create reads before it opens another.
+   */
+  async listIssuesCreatedSince(
+    owner: string,
+    repo: string,
+    creator: string,
+    since: string,
+  ): Promise<Array<{ number: number; title: string; url: string; createdAt: string }>> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.issues.listForRepo({ owner, repo, creator, since, state: "all", sort: "created", direction: "desc", per_page: 100 });
+    return data
+      .filter((i) => !i.pull_request && i.created_at >= since)
+      .map((i) => ({ number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at }));
+  }
+
+  /**
+   * Issues (not PRs, open or closed) carrying `label` that `creator` opened,
+   * newest first, at most 30: GitHub filters by label and creator, and each
+   * item carries its own author so the caller can check it again.
+   */
+  async listIssuesByLabel(
+    owner: string,
+    repo: string,
+    label: string,
+    opts: { creator: string },
+  ): Promise<Array<{ number: number; author: string; createdAt: string; body: string }>> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.issues.listForRepo({
+      owner,
+      repo,
+      labels: label,
+      creator: opts.creator,
+      state: "all",
+      sort: "created",
+      direction: "desc",
+      per_page: 30,
+    });
+    return data
+      .filter((i) => !i.pull_request)
+      .map((i) => ({ number: i.number, author: i.user?.login ?? "", createdAt: i.created_at, body: i.body ?? "" }));
+  }
+
+  /**
    * List every repository ONE installation can access, as `owner/repo` full
    * names. Paginated — handles installs with hundreds of repos.
    *
@@ -736,12 +866,14 @@ export class GitHubClient {
    * strategy's bound installation, as it used to) because the App may be
    * installed on several accounts and each grant is separate.
    */
-  async listInstallationRepos(installationId: string): Promise<string[]> {
+  async listInstallationRepos(installationId: string): Promise<Array<{ name: string; id: number }>> {
     const kit = this.staticOctokit ?? this.octokitForInstallation(installationId);
     const repos = await kit.paginate(kit.rest.apps.listReposAccessibleToInstallation, {
       per_page: 100,
     });
-    return repos.map((r) => r.full_name);
+    // The repository id rides along: approved names are pinned to it
+    // (`managed-repos.ts`, `repoIdConflict`).
+    return repos.map((r) => ({ name: r.full_name, id: Number(r.id) }));
   }
 
   /**
@@ -752,12 +884,12 @@ export class GitHubClient {
    * rate-limited) still yields the others.
    */
   async listAllInstallationRepos(): Promise<
-    Array<{ installationId: string; account: string; repos: string[]; error?: string }>
+    Array<{ installationId: string; account: string; repos: Array<{ name: string; id: number }>; error?: string }>
   > {
     const directory = getInstallationDirectory();
     if (!directory) return [];
     const installations = await directory.refresh();
-    const out: Array<{ installationId: string; account: string; repos: string[]; error?: string }> = [];
+    const out: Array<{ installationId: string; account: string; repos: Array<{ name: string; id: number }>; error?: string }> = [];
     for (const installation of installations) {
       try {
         out.push({
@@ -790,6 +922,25 @@ export class GitHubClient {
     const errors = (err as { errors?: Array<{ type?: string; path?: unknown[] }> })?.errors;
     if (!Array.isArray(errors) || errors.length === 0) return false;
     return errors.every((e) => e?.type === "NOT_FOUND" && e?.path?.[0] === "organization");
+  }
+
+  /**
+   * Whether `login` is a member of `org`, asked with the App's installation
+   * token for that org (`GET /orgs/{org}/members/{username}`) — the check an
+   * admin-token refresh re-runs for a GitHub session, since the user's own
+   * OAuth token is never kept. 204 is a member, 404 is not; anything else
+   * (no installation, no Members: read permission, network) throws, so the
+   * caller fails closed.
+   */
+  async isOrgMember(org: string, login: string): Promise<boolean> {
+    const kit = await this.kit(org);
+    try {
+      const res = await kit.request("GET /orgs/{org}/members/{username}", { org, username: login });
+      return (res.status as number) === 204;
+    } catch (err: unknown) {
+      if ((err as { status?: number })?.status === 404) return false;
+      throw err;
+    }
   }
 
   /**
@@ -1133,13 +1284,13 @@ export class GitHubClient {
     owner: string,
     repo: string,
     issueNumber: number,
-    opts: { maxPages?: number } = {},
-  ): Promise<Array<{ user: string; body: string; createdAt: string }>> {
+    opts: { maxPages?: number; since?: string } = {},
+  ): Promise<Array<{ user: string; body: string; createdAt: string; id: number }>> {
     const kit = await this.kit(owner);
     let pages = 0;
     const data = await kit.paginate(
       kit.rest.issues.listComments,
-      { owner, repo, issue_number: issueNumber, per_page: 100 },
+      { owner, repo, issue_number: issueNumber, per_page: 100, ...(opts.since ? { since: opts.since } : {}) },
       (response, done) => {
         if (opts.maxPages !== undefined && ++pages >= opts.maxPages) done();
         return response.data;
@@ -1149,7 +1300,58 @@ export class GitHubClient {
       user: c.user?.login || "unknown",
       body: c.body || "",
       createdAt: c.created_at,
+      id: toSafeId(c.id),
     }));
+  }
+
+  /**
+   * Turn on GitHub auto-merge for a pull request, pinned to the head the
+   * caller judged (`expectedHeadOid`: GitHub refuses when the head has moved).
+   * A refusal (auto-merge off for the repo, the PR already clean, a moved head)
+   * comes back as `{ ok: false, reason }` rather than a throw.
+   */
+  async enablePullRequestAutoMerge(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    opts: { mergeMethod: "merge" | "squash" | "rebase"; expectedHeadOid: string },
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const kit = await this.kit(owner);
+    const { data: pr } = await kit.rest.pulls.get({ owner, repo, pull_number: pullNumber });
+    try {
+      // `@octokit/graphql` reserves `method` as a request option, hence `$mergeMethod`.
+      await kit.graphql(
+        `mutation($id: ID!, $mergeMethod: PullRequestMergeMethod!, $head: GitObjectID!) {
+          enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $mergeMethod, expectedHeadOid: $head }) {
+            pullRequest { number }
+          }
+        }`,
+        { id: pr.node_id, mergeMethod: opts.mergeMethod.toUpperCase(), head: opts.expectedHeadOid },
+      );
+      return { ok: true };
+    } catch (err) {
+      const e = err as { message?: string; errors?: Array<{ message?: string }> };
+      const reason = e.errors?.map((x) => x.message).filter(Boolean).join("; ") || e.message || "unknown error";
+      return { ok: false, reason };
+    }
+  }
+
+  /** Merge a pull request at exactly `sha` (GitHub refuses when the head has moved). */
+  async mergePullRequest(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    opts: { mergeMethod: "merge" | "squash" | "rebase"; sha: string },
+  ): Promise<{ merged: boolean; sha?: string }> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.pulls.merge({
+      owner,
+      repo,
+      pull_number: pullNumber,
+      merge_method: opts.mergeMethod,
+      sha: opts.sha,
+    });
+    return { merged: data.merged, sha: data.sha };
   }
 
   async getPullRequest(owner: string, repo: string, pullNumber: number) {
@@ -1728,6 +1930,22 @@ export class GitHubClient {
   }
 
   /**
+   * The repository GitHub serves under `owner/repo` now: its numeric `id`
+   * (stable across renames and never reused, unlike the name) and whether it
+   * is public — `"public"`, `"private"` or `"internal"` (an enterprise repo
+   * visible to the enterprise only). Throws when the repo can't be read (no
+   * installation, 404, network error).
+   */
+  async getRepoIdentity(owner: string, repo: string): Promise<{ id: number; visibility: "public" | "private" | "internal" }> {
+    const kit = await this.kit(owner);
+    const { data } = await kit.rest.repos.get({ owner, repo });
+    const visibility = data.private
+      ? data.visibility === "internal" ? "internal" : "private"
+      : data.visibility === "internal" || data.visibility === "private" ? data.visibility : "public";
+    return { id: Number(data.id), visibility };
+  }
+
+  /**
    * Fetch a repo's committed `.lastlight/` subtree — its per-repo configuration
    * layer (issue #180) — from the repo's **default branch**.
    *
@@ -1741,7 +1959,8 @@ export class GitHubClient {
    *
    * Cheap by design, because a cron fanning out over N repos calls this N times:
    *  - `options.etag` (the previous call's root-tree ETag) short-circuits an
-   *    untouched repo at a conditional 304 — 2 requests, no downloads.
+   *    untouched repo at a conditional 304 — 3 requests (repo, branch ref,
+   *    tree), no downloads.
    *  - `options.treeSha` (the previous `.lastlight/` tree SHA) short-circuits a
    *    repo that has committed elsewhere since. A git tree SHA is the content
    *    hash of the whole subtree, so equality means byte-identical.
@@ -1769,6 +1988,20 @@ export class GitHubClient {
     const { data: repoData } = await kit.rest.repos.get({ owner, repo });
     const defaultBranch = repoData.default_branch;
 
+    // Pin the trust ref to the BRANCH: resolve `refs/heads/<default>` to its
+    // commit and read the tree by that SHA. A bare name passed as `tree_sha`
+    // is ambiguous — a tag of the same name could be read instead.
+    let commitSha: string;
+    try {
+      const { data: ref } = await kit.rest.git.getRef({ owner, repo, ref: `heads/${defaultBranch}` });
+      commitSha = ref.object.sha;
+    } catch (err: unknown) {
+      const status = httpStatus(err);
+      // 404 / 409: no commits on the branch yet (an empty repo).
+      if (status === 404 || status === 409) return { status: "absent", defaultBranch };
+      throw err;
+    }
+
     // Conditional read of the branch's root tree. `If-None-Match` is only worth
     // sending when we also hold the previous tree SHA — a 304 tells us "nothing
     // changed", which we can only turn into a useful answer if we can name what
@@ -1779,7 +2012,7 @@ export class GitHubClient {
       rootTree = await kit.rest.git.getTree({
         owner,
         repo,
-        tree_sha: defaultBranch,
+        tree_sha: commitSha,
         ...(conditional ? { headers: { "if-none-match": options.etag! } } : {}),
       });
     } catch (err: unknown) {
@@ -1960,6 +2193,26 @@ export class GitHubClient {
    * `botLogin` defaults to `last-light[bot]` so the lookup matches App-auth'd
    * reviews regardless of how the agent identified itself.
    */
+  /**
+   * One review of a pull request, by id: its state, body and the commit it
+   * was submitted against. Null when GitHub has no such review on the PR.
+   */
+  async getPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<{ state: string; body: string | null; commitId: string | null } | null> {
+    const kit = await this.kit(owner);
+    try {
+      const { data } = await kit.rest.pulls.getReview({ owner, repo, pull_number: pullNumber, review_id: reviewId });
+      return { state: data.state, body: data.body ?? null, commitId: data.commit_id ?? null };
+    } catch (err: unknown) {
+      if ((err as { status?: number })?.status === 404) return null;
+      throw err;
+    }
+  }
+
   async getLatestBotReview(
     owner: string,
     repo: string,
@@ -1984,6 +2237,12 @@ export class GitHubClient {
    * change it never reviewed would be suppressed forever.
    *
    * One paginated call serves both, so the extra fact is free.
+   *
+   * `opts.ownIds`: when given, `atHead` and `latest` come only from a review
+   * whose id is in it (the harness's review record) and that is not
+   * DISMISSED, so a review another holder of a bot token submitted under the
+   * bot's account is not taken for one the harness posted. `atHeadAll` stays
+   * every bot review on the head.
    */
   async getBotReviewHistory(
     owner: string,
@@ -1991,9 +2250,17 @@ export class GitHubClient {
     pullNumber: number,
     headSha: string,
     botLogin = "last-light[bot]",
+    opts: { ownIds?: ReadonlySet<number> } = {},
   ): Promise<{
-    atHead: { state: string; body: string | null; submittedAt: string | null } | null;
+    atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null;
     latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null;
+    /**
+     * Every review by `botLogin` on `headSha`, newest first, with its body as
+     * GitHub holds it (the harness's intent marker included): what
+     * `publishReviewPost` searches for this run's own review. The bodies of
+     * `atHead` and `latest` have the marker removed.
+     */
+    atHeadAll?: Array<{ id: number | null; state: string; body: string | null; submittedAt: string | null }>;
     /**
      * Humans whose standing verdict is CHANGES_REQUESTED — their latest
      * APPROVED / CHANGES_REQUESTED / DISMISSED review, which is how GitHub
@@ -2020,25 +2287,31 @@ export class GitHubClient {
     // recent one tied to this SHA. `commit_id` on a review is the head sha at
     // the time the review was submitted, which is exactly the discriminator
     // we want — re-pushes invalidate stale reviews here naturally.
-    let atHead: { state: string; body: string | null; submittedAt: string | null } | null = null;
+    let atHead: { id: number | null; state: string; body: string | null; submittedAt: string | null } | null = null;
     let latest: { state: string; sha: string; body: string | null; submittedAt: string | null } | null = null;
+    const atHeadAll: Array<{ id: number | null; state: string; body: string | null; submittedAt: string | null }> = [];
     for (let i = reviews.length - 1; i >= 0; i--) {
       const r = reviews[i]!;
       if (r.user?.login !== botLogin) continue;
+      const counts =
+        !opts.ownIds || (opts.ownIds.has(Number(r.id)) && String(r.state).toUpperCase() !== "DISMISSED");
+      if (r.commit_id === headSha) {
+        atHeadAll.push({ id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null });
+      }
+      if (!counts) continue;
       if (!latest && r.commit_id) {
         latest = {
           state: r.state,
           sha: r.commit_id,
-          body: r.body ?? null,
+          body: stripReviewIntentMarker(r.body ?? null),
           submittedAt: r.submitted_at ?? null,
         };
       }
       if (!atHead && r.commit_id === headSha) {
-        atHead = { state: r.state, body: r.body ?? null, submittedAt: r.submitted_at ?? null };
+        atHead = { id: Number.isSafeInteger(Number(r.id)) ? Number(r.id) : null, state: r.state, body: stripReviewIntentMarker(r.body ?? null), submittedAt: r.submitted_at ?? null };
       }
-      if (atHead && latest) break;
     }
-    return { atHead, latest, changesRequestedBy };
+    return { atHead, latest, atHeadAll, changesRequestedBy };
   }
 
   /**
@@ -2051,6 +2324,17 @@ export class GitHubClient {
    * review. GitHub's compare endpoint caps `files` at 300 entries, so a
    * truncated response is degraded too; a 300-file push is materially different
    * by any reading anyway.
+   *
+   * ANCESTRY: the delta counts only when `baseSha` is an ancestor of `headSha`
+   * (compare `status === "ahead"`). Then the three-dot diff GitHub computes
+   * from the merge base IS the two-dot diff `baseSha..headSha`, because the
+   * merge base is `baseSha` itself. After a force-push to a history that no
+   * longer contains `baseSha` (`diverged`, `behind`, `identical`), the
+   * three-dot diff would start from an older merge base and leave out commits
+   * the reviewed tree had, so the answer is `null` and a full review runs.
+   *
+   * RENAMES: a renamed or copied entry contributes its old path
+   * (`previous_filename`) as well as its new one.
    */
   async getChangedPathsBetween(
     owner: string,
@@ -2064,9 +2348,55 @@ export class GitHubClient {
       repo,
       basehead: `${baseSha}...${headSha}`,
     });
+    if (res.data.status !== "ahead") return null;
     const files = res.data.files;
     if (!files || files.length >= 300) return null;
-    return files.map((f) => f.filename);
+    // A renamed or copied file is one entry with the new path in `filename`
+    // and the old one in `previous_filename`. Both count: a rename moves code
+    // out of a reviewed path, so judging only the new path would let a move
+    // into a generated-looking name pass as generated.
+    return files.flatMap((f) =>
+      f.previous_filename && f.previous_filename !== f.filename ? [f.filename, f.previous_filename] : [f.filename],
+    );
+  }
+
+  /**
+   * One file's content at a commit, read only when it is at most `maxBytes`.
+   *
+   * `absent` for a path that does not exist at `ref` (or is not a regular
+   * file); `too-large` when the blob is over the cap, before any download of
+   * it. The contents API inlines files up to 1 MB; a larger one under the cap
+   * is read through the blob API by its SHA.
+   */
+  async getFileAtRef(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+    maxBytes: number,
+  ): Promise<{ status: "ok"; content: string } | { status: "absent" } | { status: "too-large" }> {
+    const kit = await this.kit(owner);
+    let data: unknown;
+    try {
+      ({ data } = await kit.rest.repos.getContent({ owner, repo, path, ref }));
+    } catch (err: unknown) {
+      if (httpStatus(err) === 404) return { status: "absent" };
+      throw err;
+    }
+    if (!data || Array.isArray(data) || typeof data !== "object") return { status: "absent" };
+    const file = data as { type?: string; size?: number; content?: string; encoding?: string; sha?: string };
+    if (file.type !== "file") return { status: "absent" };
+    if (typeof file.size !== "number" || file.size > maxBytes) return { status: "too-large" };
+    let buf: Buffer;
+    if (file.encoding === "base64" && typeof file.content === "string" && (file.content.length > 0 || file.size === 0)) {
+      buf = Buffer.from(file.content, "base64");
+    } else {
+      if (!file.sha) return { status: "too-large" };
+      const { data: blob } = await kit.rest.git.getBlob({ owner, repo, file_sha: file.sha });
+      buf = Buffer.from(blob.content ?? "", (blob.encoding as BufferEncoding) ?? "base64");
+    }
+    if (buf.length > maxBytes) return { status: "too-large" };
+    return { status: "ok", content: buf.toString("utf8") };
   }
 
   /**
@@ -2114,10 +2444,13 @@ export class GitHubClient {
       // and "the diff did not change" would then be a claim about the files we
       // could read rather than about the diff.
       if (typeof f.patch !== "string") return null;
-      hash.update(f.filename);
-      hash.update("\0");
-      hash.update(f.patch);
-      hash.update("\0");
+      // Status, previous path and result blob sha go in beside the path and
+      // patch: a rename of a different base file to the same path can carry an
+      // identical patch, and must not read as the same diff.
+      for (const part of [f.filename, f.status ?? "", f.previous_filename ?? "", f.sha ?? "", f.patch]) {
+        hash.update(part);
+        hash.update("\0");
+      }
     }
     return hash.digest("hex");
   }
@@ -2234,11 +2567,12 @@ export class GitHubClient {
       `query($owner: String!, $repo: String!, $number: Int!, $pageSize: Int!) {
          repository(owner: $owner, name: $repo) {
            pullRequest(number: $number) {
+             author { login }
              reviews(last: 30) { nodes { author { __typename login } state body submittedAt } }
              reviewThreads(first: $pageSize) {
                pageInfo { hasNextPage endCursor }
                nodes {
-                 path line isResolved isOutdated
+                 path line isResolved isOutdated resolvedBy { login }
                  comments(first: 5) { nodes { author { __typename login } body } }
                }
              }
@@ -2268,7 +2602,7 @@ export class GitHubClient {
                reviewThreads(first: $pageSize, after: $after) {
                  pageInfo { hasNextPage endCursor }
                  nodes {
-                   path line isResolved isOutdated
+                   path line isResolved isOutdated resolvedBy { login }
                    comments(first: 5) { nodes { author { __typename login } body } }
                  }
                }
@@ -2288,8 +2622,10 @@ export class GitHubClient {
         line: typeof t.line === "number" ? t.line : null,
         isResolved: t.isResolved === true,
         isOutdated: t.isOutdated === true,
+        resolvedBy: t.resolvedBy?.login ?? null,
         comments: nodes(t.comments).map((c) => ({ ...who(c.author), body: cut(c.body) })),
       })),
+      ...(pr?.author?.login ? { prAuthor: pr.author.login } : {}),
       threadsTruncated: page?.hasNextPage === true,
       comments: nodes(pr?.comments).map((c) => ({ ...who(c.author), body: cut(c.body), createdAt: c.createdAt ?? null })),
     };
@@ -2320,16 +2656,18 @@ export class GitHubClient {
    * review to the reviewed head SHA. This is the single harness-side write for
    * PR reviews — the reviewer agent never submits; it writes findings and the
    * `post-review` action calls this. Throws on a non-2xx so the action can fail
-   * the phase visibly (or retry body-only).
+   * the phase visibly (or retry body-only). Returns the review's id, which
+   * the harness records (`handlers/review-record.ts`) so the review guard of a
+   * concurrent run can tell it from one the harness did not post.
    */
   async createPullRequestReview(
     owner: string,
     repo: string,
     pullNumber: number,
     review: { body: string; event: ReviewEvent; comments?: InlineComment[]; commitId?: string },
-  ): Promise<void> {
+  ): Promise<{ id: number | null }> {
     const kit = await this.kit(owner);
-    await kit.rest.pulls.createReview({
+    const res = await kit.rest.pulls.createReview({
       owner,
       repo,
       pull_number: pullNumber,
@@ -2338,6 +2676,51 @@ export class GitHubClient {
       ...(review.comments && review.comments.length ? { comments: review.comments } : {}),
       ...(review.commitId ? { commit_id: review.commitId } : {}),
     });
+    const id = Number(res?.data?.id);
+    return { id: Number.isSafeInteger(id) && id > 0 ? id : null };
+  }
+
+  /**
+   * Every formal review `botLogin` has submitted on a PR, oldest first: the
+   * review guard's read (`handlers/review-guard.ts`), which asks whether a
+   * review appeared that the harness did not post.
+   */
+  async listBotReviews(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    botLogin = "last-light[bot]",
+  ): Promise<Array<{ id: number; state: string; submittedAt: string | null; commitId: string | null }>> {
+    const kit = await this.kit(owner);
+    const reviews = await kit.paginate(kit.rest.pulls.listReviews, { owner, repo, pull_number: pullNumber, per_page: 100 });
+    return reviews
+      .filter((r) => r.user?.login === botLogin)
+      .map((r) => ({ id: Number(r.id), state: r.state, submittedAt: r.submitted_at ?? null, commitId: r.commit_id ?? null }));
+  }
+
+  /**
+   * Dismiss one review (`PUT …/reviews/{id}/dismissals`). GitHub dismisses
+   * only an APPROVED or CHANGES_REQUESTED review; throws on a non-2xx.
+   */
+  async dismissPullRequestReview(owner: string, repo: string, pullNumber: number, reviewId: number, message: string): Promise<void> {
+    const kit = await this.kit(owner);
+    await kit.rest.pulls.dismissReview({ owner, repo, pull_number: pullNumber, review_id: reviewId, message });
+  }
+
+  /**
+   * A user's permission on the repository (`GET …/collaborators/{user}/permission`):
+   * `admin` | `write` | `read` | `none` (GitHub folds `maintain` into `write`
+   * and `triage` into `read` here). Null when GitHub will not say (not a
+   * collaborator, or the read failed): the caller treats that as no write access.
+   */
+  async getCollaboratorPermission(owner: string, repo: string, username: string): Promise<string | null> {
+    try {
+      const kit = await this.kit(owner);
+      const res = await kit.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+      return typeof res.data.permission === "string" ? res.data.permission : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -2410,6 +2793,13 @@ export class GitHubClient {
      * timestamp. Dates the review sweep's grace window.
      */
     pendingSince?: string | null;
+    /**
+     * False when the commit-status leg could not be read (a missing
+     * `Commit statuses: read`, a 5xx, a rate limit): `state` then judges the
+     * ref on its check runs alone, which a trigger may act on but a merge
+     * decision must not (`mayMerge`).
+     */
+    statusReadable: boolean;
   }> {
     const kit = await this.kit(owner);
     // `allSettled`, not `all` — the two legs need different permissions and
@@ -2422,16 +2812,18 @@ export class GitHubClient {
     // while the run still recorded success. Check runs alone are a usable
     // signal, so the status leg degrades to "no status contexts" instead.
     const [checksRes, statusRes] = await Promise.allSettled([
-      kit.rest.checks.listForRef({ owner, repo, ref, filter: "latest" }),
+      listAllCheckRuns(kit, owner, repo, ref),
       kit.rest.repos.getCombinedStatusForRef({ owner, repo, ref }),
     ]);
     if (checksRes.status === "rejected") throw checksRes.reason;
-    const checks = checksRes.value.data;
+    const checks = { check_runs: checksRes.value.runs };
+    const checksComplete = checksRes.value.complete;
     if (statusRes.status === "rejected") noteMissingCombinedStatus(owner, statusRes.reason);
     // The degraded shape is EMPTY, not green: `statuses: []` makes every use of
     // `state` below inert (both the pending and the failing test are gated on
     // there being contexts), so the ref is judged purely on its check runs and
     // the unreadable half can neither fail it nor pad `settledCount`.
+    const statusReadable = statusRes.status === "fulfilled";
     const status: { state: string; statuses?: Array<unknown> } =
       statusRes.status === "fulfilled" ? statusRes.value.data : { state: "success", statuses: [] };
     // Drop OUR OWN check runs when the caller is deciding whether to TRIGGER
@@ -2448,8 +2840,18 @@ export class GitHubClient {
     const pendingCount = runPendingCount + (statusPending ? statuses.length : 0);
     const settledCount = runs.length - runPendingCount + (statusPending ? 0 : statuses.length);
 
-    if (runs.length === 0 && statuses.length === 0) {
-      return { state: "none", settledCount: 0, pendingCount: 0 };
+    if (runs.length === 0 && statuses.length === 0 && checksComplete) {
+      return { state: "none", settledCount: 0, pendingCount: 0, statusReadable };
+    }
+
+    // Runs GitHub reported but the pages did not deliver are unknown, so the
+    // ref cannot be judged settled: report `pending` (never `passing` or
+    // `failing` from a partial read), dated from no particular entry.
+    if (!checksComplete && runPendingCount === 0 && !statusPending) {
+      const runFailingRead = runs.some(
+        (r) => r.conclusion === "failure" || r.conclusion === "timed_out",
+      );
+      if (!runFailingRead) return { state: "pending", settledCount, pendingCount, pendingSince: null, statusReadable };
     }
 
     if (runPendingCount > 0 || statusPending) {
@@ -2464,16 +2866,16 @@ export class GitHubClient {
           : []),
       ].filter((t): t is string => typeof t === "string" && t.length > 0);
       const pendingSince = stamps.length > 0 ? stamps.reduce((a, b) => (a < b ? a : b)) : null;
-      return { state: "pending", settledCount, pendingCount, pendingSince };
+      return { state: "pending", settledCount, pendingCount, pendingSince, statusReadable };
     }
 
     const runFailing = runs.some(
       (r) => r.conclusion === "failure" || r.conclusion === "timed_out",
     );
     const statusFailing = status.state === "failure" || status.state === "error";
-    if (runFailing || statusFailing) return { state: "failing", settledCount, pendingCount };
+    if (runFailing || statusFailing) return { state: "failing", settledCount, pendingCount, statusReadable };
 
-    return { state: "passing", settledCount, pendingCount };
+    return { state: "passing", settledCount, pendingCount, statusReadable };
   }
 
   /**
@@ -2531,8 +2933,8 @@ export class GitHubClient {
    * **Bounded on purpose.** `resolvePrState` awaits this synchronously on the
    * dispatch path a webhook handler takes, BEFORE any disposition is taken — so
    * it is paid in full even on dispatches that go on to skip as
-   * `already-reviewed` / `on-hold` / `run-in-flight`. `checks.listForRef`
-   * returns up to 30 runs, and the first cut of this method downloaded every
+   * `already-reviewed` / `on-hold` / `run-in-flight`. The check-run listing
+   * is read in full ({@link listAllCheckRuns}), and the first cut of this method downloaded every
    * failed one's FULL log concurrently, uncapped and with no deadline: thirty
    * multi-megabyte strings resident at once, on a host with a 2 GB agent cap and
    * no swap. Hence {@link CI_LOG_FETCH_CONCURRENCY},
@@ -2546,12 +2948,7 @@ export class GitHubClient {
     opts: ChecksQueryOptions = {},
   ): Promise<CiFailureReport> {
     const kit = await this.kit(owner);
-    const { data } = await kit.rest.checks.listForRef({
-      owner,
-      repo,
-      ref,
-      filter: "latest",
-    });
+    const data = { check_runs: (await listAllCheckRuns(kit, owner, repo, ref)).runs };
 
     // Superseded attempts are dropped BEFORE the failure filter, or the report
     // hands the fix agent a red job that has since been re-run green — a real
@@ -2606,8 +3003,16 @@ export class GitHubClient {
           // read's failure is classified: it is the one the banner speaks about.
           const [log, job, path] = await Promise.all([
             kit.rest.actions
-              .downloadJobLogsForWorkflowRun({ owner, repo, job_id: jobId, request })
-              .then((res) => ({ ok: true as const, data: res.data as unknown }))
+              // Unparsed: the body comes back as a stream, read into a bounded
+              // tail (readJobLogTail) instead of a whole-log string.
+              .downloadJobLogsForWorkflowRun({
+                owner,
+                repo,
+                job_id: jobId,
+                request: { ...request, parseSuccessResponseBody: false },
+              })
+              .then((res) => readJobLogTail(res.data as unknown))
+              .then((text) => ({ ok: true as const, text }))
               .catch((err: unknown) => ({ ok: false as const, cause: logFetchCause(err) })),
             kit.rest.actions
               .getJobForWorkflowRun({ owner, repo, job_id: jobId, request })
@@ -2619,7 +3024,7 @@ export class GitHubClient {
           if (!log.ok) {
             cause = log.cause;
           } else {
-            const text = decodeJobLog(log.data);
+            const text = log.text;
             // A body in a shape we don't recognise is not evidence — and it is
             // specifically the shape that used to stringify to
             // "[object ArrayBuffer]" and pass for a real log. See decodeJobLog.
@@ -2872,6 +3277,7 @@ interface GraphQlAuthor {
 interface GraphQlPrDiscussion {
   repository?: {
     pullRequest?: {
+      author?: { login?: string | null } | null;
       reviews?: { nodes?: Array<{ author?: GraphQlAuthor | null; state?: string | null; body?: string | null; submittedAt?: string | null } | null> | null } | null;
       reviewThreads?: {
         pageInfo?: { hasNextPage?: boolean | null; endCursor?: string | null } | null;
@@ -2880,6 +3286,7 @@ interface GraphQlPrDiscussion {
           line?: number | null;
           isResolved?: boolean | null;
           isOutdated?: boolean | null;
+          resolvedBy?: { login?: string | null } | null;
           comments?: { nodes?: Array<{ author?: GraphQlAuthor | null; body?: string | null } | null> | null } | null;
         } | null> | null;
       } | null;
@@ -2960,9 +3367,9 @@ const MAX_CI_LOG_EXCERPT_BYTES = 16_000;
 const MAX_CI_LOG_SCAN_BYTES = 512 * 1024;
 
 /**
- * How many failed checks we resolve at once. `checks.listForRef` defaults to 30
- * runs and each resolution holds a whole job log in memory, so unbounded
- * `Promise.all` means up to 30 concurrent multi-megabyte strings — see
+ * How many failed checks we resolve at once. A ref can carry many failed runs
+ * and each resolution holds a whole job log in memory, so unbounded
+ * `Promise.all` means dozens of concurrent multi-megabyte strings — see
  * {@link GitHubClient.getCiFailureReport} for why that lands on the dispatch
  * path whether or not the dispatch goes anywhere.
  */
@@ -3019,6 +3426,68 @@ function decodeJobLog(data: unknown): string | null {
     return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8");
   }
   return null;
+}
+
+/**
+ * Past this many downloaded bytes a job log read stops, keeping the tail it
+ * holds. GitHub bounds log size itself; this bounds the time and bandwidth one
+ * oversized log can take from the report's shared deadline.
+ */
+const MAX_CI_LOG_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Read a job-log response body into at most its last {@link MAX_CI_LOG_SCAN_BYTES}
+ * (the only part {@link extractErrorExcerpt} scans), or `null` for a body
+ * shape we don't recognise. A stream body (the request asks octokit not to
+ * parse it) is consumed chunk by chunk, holding only the tail, and cancelled
+ * past {@link MAX_CI_LOG_DOWNLOAD_BYTES}; an already-buffered body goes
+ * through {@link decodeJobLog}.
+ */
+export async function readJobLogTail(
+  data: unknown,
+  limits: { scanBytes?: number; downloadBytes?: number } = {},
+): Promise<string | null> {
+  const scanBytes = limits.scanBytes ?? MAX_CI_LOG_SCAN_BYTES;
+  const downloadBytes = limits.downloadBytes ?? MAX_CI_LOG_DOWNLOAD_BYTES;
+  // An unparsed response with no body is an empty log, not an unknown shape.
+  if (data === null) return "";
+  if (!isByteStream(data)) {
+    const text = decodeJobLog(data);
+    return text === null ? null : tailBytes(text, scanBytes);
+  }
+  const reader = data.getReader();
+  const held: Uint8Array[] = [];
+  let heldBytes = 0;
+  let read = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) return null;
+      held.push(value);
+      heldBytes += value.byteLength;
+      read += value.byteLength;
+      // Drop whole leading chunks the tail no longer needs.
+      while (held.length > 1 && heldBytes - held[0]!.byteLength >= scanBytes) {
+        heldBytes -= held.shift()!.byteLength;
+      }
+      if (read >= downloadBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return tailBytes(Buffer.concat(held).toString("utf8"), scanBytes);
+}
+
+function isByteStream(data: unknown): data is ReadableStream<unknown> {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    typeof (data as { getReader?: unknown }).getReader === "function"
+  );
 }
 
 /**

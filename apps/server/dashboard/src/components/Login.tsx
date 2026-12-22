@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ThemeToggle } from "./ThemeToggle";
 import { api, auth } from "../api";
 import { NearformLogo } from "./NearformLogo";
+import { startOAuthUrl } from "../lib/session-auth";
 
 interface Props {
   onAuthed: () => void;
@@ -62,12 +63,12 @@ export function Login({ onAuthed, slackOAuth, githubOAuth, passwordLogin = true,
 
   const handleSlackLogin = () => {
     setSlackRedirecting(true);
-    window.location.href = "/admin/api/oauth/slack/authorize";
+    window.location.href = startOAuthUrl("slack", sessionStorage);
   };
 
   const handleGithubLogin = () => {
     setGithubRedirecting(true);
-    window.location.href = "/admin/api/oauth/github/authorize";
+    window.location.href = startOAuthUrl("github", sessionStorage);
   };
 
   return (

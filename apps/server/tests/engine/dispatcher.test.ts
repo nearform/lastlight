@@ -41,7 +41,6 @@ function makeEnvelope(overrides: Partial<EventEnvelope> = {}): EventEnvelope {
 function mockDb(over: Record<string, any> = {}) {
   const m = {
     // execution-store
-    isRunning: vi.fn().mockReturnValue(false),
     runningExecutions: vi.fn().mockReturnValue([]),
     recordStart: vi.fn(),
     recordFinish: vi.fn(),
@@ -75,7 +74,6 @@ function mockDb(over: Record<string, any> = {}) {
   return {
     isWorkflowEnabled: m.isWorkflowEnabled,
     executions: {
-      isRunning: m.isRunning,
       runningExecutions: m.runningExecutions,
       recordStart: m.recordStart,
       recordFinish: m.recordFinish,
@@ -101,6 +99,8 @@ function mockDb(over: Record<string, any> = {}) {
       getPendingByTrigger: m.getPendingByTrigger,
       getPendingForWorkflow: m.getPendingForWorkflow,
     },
+    // the review record `resolvePrState` reads (none posted)
+    activity: { list: vi.fn().mockResolvedValue({ activity: [] }) },
   };
 }
 
@@ -341,38 +341,6 @@ describe('dispatch — status-report handler', () => {
   });
 });
 
-describe('dispatch — already-running guard', () => {
-  it('skips when the handler is already running for the trigger', async () => {
-    const envelope = makeEnvelope({ type: 'comment.created', issueNumber: 7 });
-    const isRunning = vi.fn().mockReturnValue(true);
-    const dispatchWorkflow = vi.fn();
-    const deps = makeDeps(
-      { action: 'handler', handler: 'pr-review', context: { repo: 'cliftonc/lastlight' } },
-      { db: mockDb({ isRunning }) as any, dispatchWorkflow },
-    );
-
-    const outcome = await dispatch(envelope, deps);
-
-    expect(outcome.kind).toBe('skipped');
-    expect(isRunning).toHaveBeenCalledWith('pr-review', '7');
-    expect(dispatchWorkflow).not.toHaveBeenCalled();
-    expect(envelope.reply).not.toHaveBeenCalled();
-  });
-
-  it('warns the user on a duplicate message-triggered run', async () => {
-    const envelope = makeEnvelope({ type: 'message', id: 'evt-x' });
-    const deps = makeDeps(
-      { action: 'handler', handler: 'issue-triage', context: { repo: 'cliftonc/lastlight' } },
-      { db: mockDb({ isRunning: vi.fn().mockReturnValue(true) }) as any },
-    );
-
-    const outcome = await dispatch(envelope, deps);
-
-    expect(outcome.kind).toBe('skipped');
-    expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already running/i));
-  });
-});
-
 describe('dispatch — approval-response handler', () => {
   const approvalRoute = (ctx: Record<string, unknown>): Route => ({
     action: 'handler',
@@ -405,6 +373,22 @@ describe('dispatch — approval-response handler', () => {
     const decide = result instanceof Error ? vi.fn().mockRejectedValue(result) : vi.fn().mockResolvedValue(result);
     return { db, decide, durable: { engine: 'durable', decide } as any };
   }
+
+  it("resolves a Jira ticket's gate by its trigger id, and logs the decision as made from Jira by its approver (#501, phase 3)", async () => {
+    const envelope = makeEnvelope({ type: 'ticket.comment', source: 'jira', issueNumber: undefined });
+    const { db, decide, durable } = durableGate('j', { requeued: true, resumed: true });
+    const record = vi.fn().mockResolvedValue(undefined);
+    (db as any).activity = { record };
+
+    await dispatch(
+      envelope,
+      makeDeps(approvalRoute({ decision: 'approved', repo: 'acme/widget', sender: 'Ada', triggerId: 'jira:acme.atlassian.net:KAN-7' }), { db: db as any, durable }),
+    );
+
+    expect(db.approvals.getPendingByTrigger).toHaveBeenCalledWith('jira:acme.atlassian.net:KAN-7');
+    expect(decide).toHaveBeenCalledWith('appr-j', true, 'Ada', undefined);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ actorLogin: 'Ada', actorType: 'jira', action: 'approval.approve' }));
+  });
 
   it('approves a durable run: its engine decides, and the reply says it is resuming', async () => {
     const envelope = makeEnvelope({ type: 'comment.created' });
@@ -1106,22 +1090,6 @@ describe('dispatch — the PR-scoped run lock', () => {
 
     expect(outcome.kind).toBe('skipped');
     expect(envelope.reply).toHaveBeenCalledWith(expect.stringMatching(/already working on this PR/i));
-  });
-
-  it('leaves the legacy already-running guard in place for non-PR-scoped workflows', async () => {
-    const envelope = makeEnvelope({ type: 'comment.created', issueNumber: 7 });
-    const isRunning = vi.fn().mockReturnValue(true);
-    const db = mockDb({ isRunning });
-    const deps = makeDeps(
-      { action: 'handler', handler: 'issue-triage', context: { repo: 'cliftonc/lastlight', issueNumber: 7 } },
-      { db: db as any, github: prGithubStub() },
-    );
-
-    const outcome = await dispatch(envelope, deps);
-
-    expect(outcome.kind).toBe('skipped');
-    expect(isRunning).toHaveBeenCalledWith('issue-triage', '7');
-    expect(db.runs.activeForTrigger).not.toHaveBeenCalled();
   });
 });
 

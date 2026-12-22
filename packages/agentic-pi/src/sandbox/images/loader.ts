@@ -23,7 +23,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { tmpdir, homedir, arch as osArch } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -186,10 +186,12 @@ async function downloadAndExtract(
   imageDir: string,
   fetchImpl: typeof fetch,
 ): Promise<void> {
-  const tmpRoot = path.join(tmpdir(), `agentic-pi-image-${process.pid}-${Date.now()}`);
+  // mkdtemp: a fresh owner-only (0700) directory with an unpredictable name, so
+  // another local user cannot pre-create it or plant links inside it.
+  const tmpRoot = await mkdtemp(path.join(tmpdir(), "agentic-pi-image-"));
   const tmpExtract = path.join(tmpRoot, "extract");
   const tmpArchive = path.join(tmpRoot, "archive.tar.gz");
-  await mkdir(tmpExtract, { recursive: true });
+  await mkdir(tmpExtract);
 
   let response: Response;
   try {
@@ -212,7 +214,7 @@ async function downloadAndExtract(
   // Stream to disk + hash in one pass — the tarball is ~hundreds of MB,
   // so don't buffer in memory.
   const hash = createHash("sha256");
-  const fileSink = createWriteStream(tmpArchive);
+  const fileSink = createWriteStream(tmpArchive, { flags: "wx" });
   await pipeline(
     response.body as unknown as NodeJS.ReadableStream,
     async function* (source) {

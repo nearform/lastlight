@@ -57,6 +57,9 @@ export async function runChangeDrivenStream(
     stopped = true;
     wake?.();
   });
+  // An abort before this subscribed (the session ended while the handler set
+  // up) has already run its subscribers.
+  if (stream.aborted) stopped = true;
 
   const sleep = (ms: number, onChange: boolean) =>
     new Promise<void>((resolve) => {

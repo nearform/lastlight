@@ -116,6 +116,14 @@ export interface GitHubAuthEnv {
   GITHUB_APP_PRIVATE_KEY_PATH?: string;
   GITHUB_APP_INSTALLATION_ID?: string;
   GITHUB_TOKEN?: string;
+  /**
+   * Not a credential, but carried with them: the pull requests the merge
+   * tools may act on (`owner/repo#number`, comma-separated; see
+   * `MERGE_TARGETS_ENV` in tools.ts). Read from the same source as the
+   * credentials so a caller running several agents in one process binds each
+   * run's merges to its own PRs.
+   */
+  AGENTIC_PI_MERGE_TARGETS?: string;
 }
 
 /** Why auth could not be built. Consumers can distinguish silent skips from misconfiguration. */

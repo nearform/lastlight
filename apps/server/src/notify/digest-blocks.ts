@@ -16,7 +16,8 @@
  * people who are not the operator, and they land in a Slack channel unedited.
  * Slack's control sequences are plain text — `<!channel>` in an issue title
  * notifies the whole channel — so every one of those strings goes through
- * {@link escapeSlack} before it is composed into a line. That escape happens
+ * `slackSafe` (titles, with links broken) or `slackPlain` (the summary, with
+ * every link and URL reduced to text) before it is composed into a line. That escape happens
  * BEFORE any link markdown is added, which is what lets the two coexist: the
  * only angle brackets that survive to `markdownToSlackMrkdwn` are the ones this
  * module put there.
@@ -24,6 +25,9 @@
 
 import type { KnownBlock } from "@slack/web-api";
 import { markdownToSlackMrkdwn, MAX_SECTION_CHARS } from "../connectors/slack/mrkdwn.js";
+import { escapeSlack, slackPlain, slackSafe } from "./slack-safe.js";
+
+export { escapeSlack } from "./slack-safe.js";
 
 /** One line of an enumerated list — a merged PR, an opened issue, a closed issue. */
 export interface DigestItem {
@@ -127,19 +131,6 @@ function prUrl(repo: string, number: number): string {
 }
 
 /**
- * Neutralize Slack's control sequences in text we did not write.
- *
- * `<!channel>`, `<!here>` and `<@U123>` are not markup a formatter strips —
- * Slack interprets them on the way in, so an issue titled `<!channel> ship it`
- * notifies everyone in the channel every Monday morning. Escaping the three
- * characters Slack reserves is the documented fix and it is enough: the
- * sequences all require a literal `<`.
- */
-export function escapeSlack(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-/**
  * Turn the model's bare `#123` references into links — but only the ones this
  * digest can vouch for.
  *
@@ -177,7 +168,10 @@ export function renderDigest(facts: DigestFacts, narrative?: string): RenderedDi
   const { repo, repoFacts: r, botFacts: b } = facts;
   const title = `${repo} — ${facts.windowDays === 7 ? "week" : `${facts.windowDays} days`} to ${formatDay(facts.until)}`;
 
-  const summary = narrative?.trim() ? linkifyRefs(escapeSlack(narrative.trim()), knownUrls(facts)) : "";
+  // The summary may link only the #N references this digest knows (linkifyRefs
+  // builds those after the fact); any link, image or URL the model wrote,
+  // perhaps copied from an item it read, is reduced to plain text first.
+  const summary = narrative?.trim() ? linkifyRefs(slackPlain(narrative.trim()), knownUrls(facts)) : "";
 
   const mergedLines = itemLines(r.merged, r.prsMerged, {
     extra: r.mergedByBots > 0 ? `plus ${count(r.mergedByBots, "bot PR")}` : undefined,
@@ -199,7 +193,7 @@ export function renderDigest(facts: DigestFacts, narrative?: string): RenderedDi
   );
   if (r.oldestAwaiting) {
     repoLines.push(
-      `• Oldest unreviewed: ${ref(r.oldestAwaiting.number, prUrl(repo, r.oldestAwaiting.number))} ${escapeSlack(truncate(r.oldestAwaiting.title))} — open ${count(r.oldestAwaiting.ageDays, "day")}`,
+      `• Oldest unreviewed: ${ref(r.oldestAwaiting.number, prUrl(repo, r.oldestAwaiting.number))} ${slackSafe(truncate(r.oldestAwaiting.title), { noLinks: true })} — open ${count(r.oldestAwaiting.ageDays, "day")}`,
     );
   }
 
@@ -284,7 +278,7 @@ function itemLines(items: DigestItem[], total: number, opts: { extra?: string } 
       : "";
     const note = item.note ? ` — ${escapeSlack(item.note)}` : "";
     const author = item.author ? ` — @${escapeSlack(item.author)}` : "";
-    return `• ${ref(item.number, item.url)} ${escapeSlack(truncate(item.title, 80))}${closes}${note}${author}`;
+    return `• ${ref(item.number, item.url)} ${slackSafe(truncate(item.title, 80), { noLinks: true })}${closes}${note}${author}`;
   });
   const hidden = total - items.length;
   const tail = [hidden > 0 ? `…and ${hidden} more` : "", opts.extra ?? ""].filter(Boolean).join(" · ");

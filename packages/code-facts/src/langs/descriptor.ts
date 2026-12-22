@@ -44,9 +44,25 @@ export interface SyntaxNode {
   field(name: string): SyntaxNode | null;
   parent(): SyntaxNode | null;
   children(): SyntaxNode[];
+  /** The `nth` child, counting every child; `null` past the end. O(1), unlike `children()`. */
+  child(nth: number): SyntaxNode | null;
 }
 
 /** `SgNode` at the width above. The cast is checked by every test that runs the engine. */
+/**
+ * The longest callee text the scan records: a longer one is a computed callee
+ * and naming it would be noise. Checked against a node's RANGE before its text
+ * is read, because a chained call's receiver is the whole chain before it, and
+ * reading each one would be quadratic in the chain's length.
+ */
+export const MAX_CALLEE_CHARS = 80;
+
+/** A node's source length, from its range — no text is materialised. */
+export function nodeLength(node: SyntaxNode): number {
+  const r = node.range();
+  return r.end.index - r.start.index;
+}
+
 export function asSyntaxNode(node: SgNode): SyntaxNode {
   return node as unknown as SyntaxNode;
 }
@@ -158,6 +174,13 @@ export interface ConstantRule {
   enclosingKind: string | null;
   /** What that ancestor's text must start with. `null` = any. */
   enclosingTextRe: RegExp | null;
+  /**
+   * Keyword children the ancestor's `childKind` child must hold (Java's
+   * `static` + `final` under `modifiers`), checked on that child's own
+   * children instead of a regex over the ancestor's whole text, which for one
+   * declaration of many declarators is the whole list.
+   */
+  enclosingModifiers?: { childKind: string; required: string[] };
 }
 
 /** The literal node kinds, by the `valueKind` this package's documents use. */
@@ -203,6 +226,8 @@ export interface LanguageDescriptor {
    * The callee text of a `callKind` node. Absent = its `function` field, which
    * is right for TS/JS, Python (`call`) and Go (`call_expression`); Java's
    * `method_invocation` splits the callee into `object` + `name` instead.
+   * Answers null, without reading the text, for a callee longer than
+   * {@link MAX_CALLEE_CHARS}.
    */
   calleeOf?(node: SyntaxNode): string | null;
   /**

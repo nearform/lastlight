@@ -45,7 +45,7 @@
       "comments": [
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] why is login slow?"
+          "markdown": "@acct-bot why is login slow?"
         },
         {
           "from": "bot",
@@ -54,7 +54,7 @@
         },
         {
           "from": "acct-alice",
-          "markdown": "[~accountid:acct-bot] which table?",
+          "markdown": "@acct-bot which table?",
           "inThread": 0
         },
         {

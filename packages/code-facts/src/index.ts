@@ -482,6 +482,7 @@ export {
   inScope,
   isTrivialLine,
   LINE_HASH_CHARS,
+  LINE_HASH_FORMAT,
   lineHash,
   lineHashesOf,
   numberKeys,

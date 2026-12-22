@@ -21,7 +21,15 @@
  * `apps/server/src/workflows/handlers/post-review.ts` and the evals dashboard's
  * `pipelineArtifacts.ts` carry copies of this (neither can depend on this
  * package). Keep them in step.
+ *
+ * The recovery scans share one budget, {@link JSONL_RECOVERY_SCAN_FACTOR} times
+ * the text's length in characters. Each failed line re-scans from its own
+ * opener, so a file of unclosed `{` lines would otherwise cost the square of
+ * its length. A well-formed or pretty-printed file scans each character about
+ * once; once the budget is spent, a line that does not parse on its own is
+ * malformed, as it was before recovery existed.
  */
+export const JSONL_RECOVERY_SCAN_FACTOR = 8;
 
 export interface JsonlParse {
   /** Every value read, in file order. Non-objects are kept — they hold an ordinal. */
@@ -37,16 +45,20 @@ export interface JsonlParse {
    * included — exactly where it was (`normalizeFamilyIds`).
    */
   spans: { start: number; end: number }[];
+  /** Characters the recovery scans read, in total (at most the budget). */
+  scanned: number;
 }
 
 /**
  * Where the value opening at `start` closes (the index after its final
- * bracket), or -1 when the text ends first.
+ * bracket), or -1 when the text ends first or `budget.left` runs out; every
+ * character read is taken off `budget.left`.
  */
-function closingIndex(text: string, start: number): number {
+function closingIndex(text: string, start: number, budget: { left: number }): number {
   let depth = 0;
   let inString = false;
-  for (let i = start; i < text.length; i += 1) {
+  const stop = Math.min(text.length, start + budget.left);
+  for (let i = start; i < stop; i += 1) {
     const ch = text[i];
     if (inString) {
       if (ch === "\\") i += 1;
@@ -55,9 +67,13 @@ function closingIndex(text: string, start: number): number {
     else if (ch === "{" || ch === "[") depth += 1;
     else if (ch === "}" || ch === "]") {
       depth -= 1;
-      if (depth === 0) return i + 1;
+      if (depth === 0) {
+        budget.left -= i + 1 - start;
+        return i + 1;
+      }
     }
   }
+  budget.left -= stop - start;
   return -1;
 }
 
@@ -67,6 +83,8 @@ export function parseJsonl(text: string): JsonlParse {
   let recovered = 0;
   let malformed = 0;
   let pos = 0;
+  const total = JSONL_RECOVERY_SCAN_FACTOR * text.length;
+  const budget = { left: total };
   while (pos < text.length) {
     const newline = text.indexOf("\n", pos);
     const lineEnd = newline === -1 ? text.length : newline;
@@ -91,7 +109,7 @@ export function parseJsonl(text: string): JsonlParse {
     const raw = text.slice(pos, lineEnd);
     const start = pos + raw.length - raw.trimStart().length;
     const opener = text[start];
-    const end = opener === "{" || opener === "[" ? closingIndex(text, start) : -1;
+    const end = opener === "{" || opener === "[" ? closingIndex(text, start, budget) : -1;
     if (end !== -1) {
       try {
         rows.push(JSON.parse(text.slice(start, end)) as unknown);
@@ -107,5 +125,5 @@ export function parseJsonl(text: string): JsonlParse {
     malformed += 1;
     pos = nextLine;
   }
-  return { rows, recovered, malformed, spans };
+  return { rows, recovered, malformed, spans, scanned: total - budget.left };
 }

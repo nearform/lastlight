@@ -200,6 +200,8 @@ for (const twin of twins("pr-review-analysis", definition)) describe(`e2e: pr-re
         pulls: [
           { number: PR, title: TITLE, body: BODY, base_ref: "main", head_ref: HEAD, base_commit: "0000000", head_commit: "0000000", user: "contributor" },
         ],
+        // A maintainer's resolution closes a finding; the author's never does.
+        collaborators: { maintainer: "write", contributor: "write" },
       },
       models: { "review-site": "review-site", "review-select": "review-select" },
       config: {
@@ -265,7 +267,7 @@ for (const twin of twins("pr-review-analysis", definition)) describe(`e2e: pr-re
     expect(thread).toMatchObject({ path: "src/math.js", author: `${BOT_NAME}[bot]`, isResolved: false });
     const resolved = await fetch(`${h.github.url}/graphql`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-fake-github-actor": "maintainer" },
       body: JSON.stringify({
         query: "mutation($input: ResolveReviewThreadInput!) { resolveReviewThread(input: $input) { thread { isResolved } } }",
         variables: { input: { threadId: thread!.id } },

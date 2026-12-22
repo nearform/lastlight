@@ -1,8 +1,9 @@
 /**
  * Scenario a — issue triage. `issues.opened` → router (the classifier, served
  * by the helper-LLM fake, says WORK) → `issue-triage` → one scripted agent
- * session that labels + comments through the real `github_*` tools against the
- * fake, and ends on the `TRIAGE_COMPLETE` marker the phase requires. Runs on
+ * session with a read-only token that reads the issue through the real
+ * `github_*` tools and ends on its comment, an `issue-actions` block and the
+ * `TRIAGE_COMPLETE` marker; the harness applies the label and the comment. Runs on
  * the durable engine (the only one since #435 Phase 3): dispatch queues a
  * durable run and admission starts it.
  */
@@ -33,22 +34,19 @@ describe("e2e: issue-triage", () => {
         usage: { input: 1200, output: 40 },
       },
       {
-        toolCalls: [
-          { name: "github_add_labels", args: { ...repo, issue_number: ISSUE.number, labels: ["bug"] } },
-          {
-            name: "github_add_issue_comment",
-            args: { ...repo, issue_number: ISSUE.number, body: "Triaged as a bug: the empty-export path dereferences an undefined row list." },
-          },
-        ],
-        usage: { input: 1500, output: 120 },
+        text: [
+          "Triaged as a bug: the empty-export path dereferences an undefined row list.",
+          "",
+          "```issue-actions",
+          "add-label: bug",
+          "```",
+          `TRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=1 commented=1`,
+        ].join("\n"),
+        usage: { input: 1700, output: 60 },
         expect: (ctx) => {
           const text = JSON.stringify(ctx.toolResults);
           if (!text.includes(ISSUE.title)) throw new Error(`get_issue did not return the issue: ${text.slice(0, 300)}`);
         },
-      },
-      {
-        text: `Labelled #${ISSUE.number} as bug and explained why.\n\nTRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=1 commented=1`,
-        usage: { input: 1700, output: 60 },
       },
     ]);
   });
@@ -58,7 +56,7 @@ describe("e2e: issue-triage", () => {
     await h?.stop();
   });
 
-  it("routes the webhook to issue-triage and records the agent's GitHub writes", async () => {
+  it("routes the webhook to issue-triage, and the harness applies the read-only turn's decision", async () => {
     const res = await h.deliverWebhook("issues", issueOpened({ owner: h.owner, repo: h.repo }, ISSUE));
     expect(res.status).toBe(202);
 

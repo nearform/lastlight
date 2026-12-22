@@ -34,6 +34,8 @@
  * shared prompt prefix, so anything that varies by unit — its id, its counts, a
  * conditional family such as `tests` — belongs after the separator.
  */
+import { createHash } from "node:crypto";
+
 import type { Obligation } from "./seed.js";
 
 /** Bump whenever the rendering below changes, so cached readings are not reused across it. */
@@ -173,6 +175,21 @@ export interface RequestModel {
   familySplit: { family: string; families: string[]; threshold: number } | null;
   /** A one-line note printed under UNIT when the shrink cascade removed context. */
   shrinkNote: string | null;
+}
+
+/**
+ * One rendered line, made unable to be more than one. Every value here can come
+ * from the pull request (a constant's text, a path, a criterion from the PR
+ * body), and a line break inside one would start a new line of the request —
+ * a `FILE` header or an `L0042 +|` tag the model, and then ingest, would take
+ * for shown source. So a CRLF file's trailing `\r` is dropped and every other
+ * line break (and the separators a reader may render as one) is written as an
+ * escape.
+ */
+export function oneLine(text: string): string {
+  return text.replace(/\r$/, "").replace(/[\r\n\u000b\u000c\u0085\u2028\u2029]/g, (c) =>
+    c === "\n" ? "\\n" : c === "\r" ? "\\r" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 /** `L0042` — at least four digits, so tags align and sort. */
@@ -541,7 +558,7 @@ export function renderUnitSpecific(m: RequestModel): string {
       : `  - a defect's family is one of: ${m.asked.join(", ")}.`,
   );
   if (multiFile) L.push('  - this unit shows several files: every entry carries "file".');
-  return `${L.join("\n")}\n`;
+  return `${L.map(oneLine).join("\n")}\n`;
 }
 
 /**
@@ -578,7 +595,40 @@ export function requestLineTags(request: string): Map<string, Map<number, Tagged
     const match = /^L(\d{4,})\s*?([+ ])\|(.*)$/.exec(line);
     if (match && file !== null) {
       tags.get(file)!.set(Number(match[1]), { text: match[3] ?? "", changed: match[2] === "+" });
+    } else if (!/^\s+(?:-\||⋮ )/.test(line)) {
+      // A tag belongs to the block it sits in: anything but a removed row or
+      // an elision row ends the block.
+      file = null;
     }
   }
   return tags;
+}
+
+/**
+ * The line tags a model's request shows, built from the model itself rather
+ * than read back from the text — what {@link requestLineTags} must reproduce
+ * for the request to be the renderer's.
+ */
+export function modelLineTags(m: RequestModel): Map<string, Map<number, TaggedLine>> {
+  const tags = new Map<string, Map<number, TaggedLine>>();
+  for (const block of [...m.source, ...(m.imports && m.imports.lines.length > 0 ? [m.imports] : [])]) {
+    const file = oneLine(block.file);
+    const map = tags.get(file) ?? tags.set(file, new Map()).get(file)!;
+    for (const shown of block.lines) map.set(shown.line, { text: oneLine(shown.text), changed: shown.changed });
+  }
+  return tags;
+}
+
+/**
+ * sha256 of a tag map in a canonical order. `units.json` records it per unit
+ * (`tagsSha256`, from {@link modelLineTags}); ingest recomputes it over
+ * {@link requestLineTags} and trusts the request's tags only when they agree,
+ * so no tag can reach a quote unless the renderer put it there.
+ */
+export function lineTagsDigest(tags: Map<string, Map<number, TaggedLine>>): string {
+  const canonical = [...tags]
+    .filter(([, lines]) => lines.size > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([file, lines]) => [file, [...lines].sort(([a], [b]) => a - b).map(([n, t]) => [n, t.changed ? 1 : 0, t.text])]);
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }

@@ -63,12 +63,22 @@ export interface ToolManifestEntry {
    * the limit, not the platform.
    */
   sources: Record<string, string>;
+  /**
+   * The SHA-256 an image build checks each download against, per platform
+   * (linux rows only; `apps/server/deploy/fetch-pinned.sh`).
+   */
+  sha256?: Record<string, string>;
   note?: string;
 }
 
 export interface ToolManifest {
   version: number;
   binaries: Record<string, ToolManifestEntry>;
+  /**
+   * What the images download that this package never probes (fnm, Docker's
+   * apt key, the Docker CLI version), pinned the same way. Never stamped.
+   */
+  image?: Record<string, unknown>;
 }
 
 /** This package's own root, resolved from the compiled/loaded module. */

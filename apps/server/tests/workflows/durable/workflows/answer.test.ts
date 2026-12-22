@@ -10,6 +10,13 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { definition, FAILURE_NOTE, START_NOTE } from "#workflows/answer.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { ISSUE_LABEL_EFFECT } from "#src/workflows/durable/lib/issue-label.js";
+
+/** The harness label effect, recording each label it was asked for. */
+function labelEffect() {
+  const labels: unknown[] = [];
+  return { labels, services: { effects: { [ISSUE_LABEL_EFFECT]: async ({ args }: { args: unknown }) => (labels.push((args as { label: unknown }).label), { ok: true }) } } };
+}
 
 const ANSWER = "Last Light routes by code, Eve by an LLM. Sources: [docs](https://example.com).";
 const issueVars = {
@@ -34,7 +41,7 @@ const prompts = { "prompts/answer.md": readFileSync(new URL("../../../../workflo
 
 describe("answer port: run", () => {
   it("posts the start note, researches with web search and open egress, and posts the answer", async () => {
-    const t = workflowTest(definition, { vars: issueVars, options: { model: "m/a", variant: "high" }, agents: { answer: ANSWER }, prompts });
+    const t = workflowTest(definition, { services: labelEffect().services, vars: issueVars, options: { model: "m/a", variant: "high" }, agents: { answer: ANSWER }, prompts });
     const r = await t.run();
     expect(r.outcome).toEqual({ success: true, summary: "Answered" });
     expect(t.notifications).toEqual([START_NOTE, ANSWER]);
@@ -52,10 +59,27 @@ describe("answer port: run", () => {
     expect(call.text).toContain("as a comment on issue #9");
   });
 
-  it("asks for issues-write on GitHub, and read-only on a Jira ticket, whose answer the harness posts (#501)", async () => {
+  it("the harness, not the agent, labels a GitHub issue `question`; a Slack or Jira run gets no label", async () => {
+    for (const [vars, want] of [
+      [issueVars, ["question"]],
+      [slackVars, []],
+      [{ ...issueVars, triggerId: "jira:acme.atlassian.net:KAN-4", jira: { key: "KAN-4", url: "https://acme.atlassian.net/browse/KAN-4" } }, []],
+    ] as const) {
+      const fx = labelEffect();
+      const t = workflowTest(definition, { services: fx.services, vars, agents: { answer: ANSWER }, prompts });
+      await t.run();
+      expect(fx.labels).toEqual(want);
+    }
+    const failed = labelEffect();
+    const t = workflowTest(definition, { services: failed.services, vars: issueVars, agents: { answer: "  " }, prompts });
+    await t.run();
+    expect(failed.labels).toEqual([]);
+  });
+
+  it("asks for a read-only token on every run: the harness posts the answer and the label (#501)", async () => {
     const accessOf = async (vars: WorkflowTestOptions["vars"]) => {
       let access: unknown;
-      const t = workflowTest(definition, {
+      const t = workflowTest(definition, { services: labelEffect().services,
         vars,
         agents: {
           answer: (call) => {
@@ -68,18 +92,19 @@ describe("answer port: run", () => {
       await t.run();
       return (access as { profile?: string } | undefined)?.profile;
     };
-    expect(await accessOf(issueVars)).toBe("issues-write");
+    expect(await accessOf(issueVars)).toBe("read");
+    expect(await accessOf(slackVars)).toBe("read");
     expect(await accessOf({ ...slackVars, triggerId: "jira:acme.atlassian.net:KAN-4", jira: { key: "KAN-4", url: "https://acme.atlassian.net/browse/KAN-4" } })).toBe("read");
   });
 
   it("names this deployment's handle in the prompt, for the skill's suggested commands", async () => {
-    const t = workflowTest(definition, { vars: { ...issueVars, botMention: "@nearform-lastlight" }, agents: { answer: ANSWER }, prompts });
+    const t = workflowTest(definition, { services: labelEffect().services, vars: { ...issueVars, botMention: "@nearform-lastlight" }, agents: { answer: ANSWER }, prompts });
     await t.run();
     expect(t.calls[0].text).toContain("botMention (this deployment's handle): `@nearform-lastlight`");
   });
 
   it("a Slack question (no issue) renders the thread delivery and no label step", async () => {
-    const t = workflowTest(definition, { vars: slackVars, agents: { answer: ANSWER }, prompts });
+    const t = workflowTest(definition, { services: labelEffect().services, vars: slackVars, agents: { answer: ANSWER }, prompts });
     await t.run();
     expect(t.calls[0].text).toContain("back into the Slack thread this question came from");
     expect(t.calls[0].text).toContain("how does acme/widget compare to Eve?");
@@ -91,14 +116,14 @@ describe("answer port: run", () => {
       [{ success: false, output: "", error: "provider 500" }, "provider 500"],
       ["  ", "empty answer"],
     ] as const) {
-      const t = workflowTest(definition, { vars: issueVars, agents: { answer: agent }, prompts });
+      const t = workflowTest(definition, { services: labelEffect().services, vars: issueVars, agents: { answer: agent }, prompts });
       expect((await t.run()).outcome).toEqual({ success: false, summary });
       expect(t.notifications).toEqual([START_NOTE, FAILURE_NOTE]);
     }
   });
 
   it("parks on a usage limit and does not repeat the start note on resume or replay", async () => {
-    const t = workflowTest(definition, {
+    const t = workflowTest(definition, { services: labelEffect().services,
       vars: issueVars,
       agents: { answer: { success: false, output: "", stopReason: "usage_limit" }, "answer:resume:1": ANSWER },
       prompts,
@@ -118,7 +143,7 @@ describe("answer port: run", () => {
       { answer: { success: false, output: "", stopReason: "usage_limit" as const }, "answer:resume:1": ANSWER },
     ];
     for (const agents of scenarios) {
-      const t = workflowTest(definition, { vars: issueVars, agents, prompts });
+      const t = workflowTest(definition, { services: labelEffect().services, vars: issueVars, agents, prompts });
       await t.run();
       if (t.state().status === "parked") await t.admit("answer:usage-limit:1");
       expect(matchSteps(graph.workflows[0]!, t.executed().map(graphStepName)).unmatched).toEqual([]);

@@ -17,7 +17,7 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { getDockerSandboxOtelEnv, getOtelEnvForSandbox, isTelemetryEnabled, resolveOtlpProtocol, safeMetricAttributes, shutdownTelemetry, withSpan } from "#src/telemetry/index.js";
-import { OTEL_COLLECTOR_SANDBOX_ENDPOINT } from "#src/sandbox/egress-firewall-config.js";
+import { otelCollectorSandboxEndpoint } from "#src/sandbox/egress-firewall-config.js";
 
 describe("telemetry helpers", () => {
   afterEach(async () => {
@@ -87,7 +87,9 @@ describe("telemetry helpers", () => {
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=prod");
     const env = getDockerSandboxOtelEnv();
     // Endpoint is the internal collector, NOT the real backend.
-    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(OTEL_COLLECTOR_SANDBOX_ENDPOINT);
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(otelCollectorSandboxEndpoint("strict"));
+    // An open-network sandbox is told the collector's address on its own network.
+    expect(getDockerSandboxOtelEnv(process.env, "open").OTEL_EXPORTER_OTLP_ENDPOINT).toBe("http://172.30.2.30:4318");
     expect(env.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
     // Safe labels pass through; the secret header does not (and there's no
     // OTEL_EXPORTER_OTLP_HEADERS key at all).

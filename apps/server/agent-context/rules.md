@@ -129,11 +129,11 @@ arguments; a phase that writes no code never publishes.
 
 **The `gh` CLI is NOT installed in the sandbox.** Do not call `gh` — it
 will fail with `command not found`. Anything beyond plain git (opening a
-pull request, creating or commenting on an issue, applying labels, posting
-a review) goes through the `github_*` MCP tools, e.g.
-`github_create_pull_request`, `github_create_issue`,
-`github_add_issue_comment`, `github_create_pull_request_review`. These use
-the same injected token, so no auth setup is needed.
+pull request, creating or commenting on an issue, applying labels) goes
+through the `github_*` MCP tools, e.g. `github_create_pull_request`,
+`github_create_issue`, `github_add_issue_comment`. These use the same
+injected token, so no auth setup is needed. No agent submits a formal pull
+request review: the harness posts every review itself.
 
 You don't need to mint tokens or call any auth helper. If a request
 fails with 401, the token expired (~1 hour lifetime); just let the

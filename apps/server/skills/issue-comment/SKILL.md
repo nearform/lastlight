@@ -1,7 +1,7 @@
 ---
 name: issue-comment
 description: Handle a non-build maintainer comment on an issue, PR or Jira ticket — close, reopen, label, dedupe, answer a brief question, or triage (GitHub actions on GitHub only). Action-only; redirect anything that needs code changes to /build. Your final message is the reply — the harness posts it; never post it yourself.
-version: 2.1.0
+version: 3.0.0
 tags: [github, issues, comments]
 ---
 
@@ -36,7 +36,7 @@ ticket `jira.key`, not from a GitHub issue:
 - **You can read the mapped repo** (`repo`) to answer: its code, docs, and its
   GitHub issues (to point at a related one, or a likely duplicate).
 - **You can't change anything.** Closing, reopening, labelling or marking a
-  duplicate isn't available from Jira yet. If that's what was asked, say so in
+  duplicate isn't available from Jira yet (don't write an `issue-actions` block). If that's what was asked, say so in
   your reply, and what you would have done if it helps.
 - **Call the ticket by its key** (`KAN-1`), never by an issue number.
 
@@ -49,13 +49,22 @@ reply** (your final message). Never make code changes, create branches, or push.
 
 1. **Read the request.** The triggering comment is the job — read it, plus the
    issue/PR title, body, existing labels, and existing comments for context.
-2. **Do the bounded action:**
-   - Close / reopen → `github_update_issue`
-   - Label → `github_add_labels` / `github_remove_label` (use the canonical
-     triage roles from `docs/agents/triage-labels.md` where relevant; if you're
-     applying a canonical label that may not exist yet, ensure it first with one
-     idempotent `github_ensure_labels` call so it lands with the right color)
+2. **Do the bounded action.** Your GitHub access is read-only: you ask the
+   harness for a change on **this issue** with one fenced `issue-actions` block
+   at the end of your final message (it is stripped from the posted reply):
+
+   ```issue-actions
+   add-label: duplicate
+   remove-label: needs-triage
+   close: not_planned
+   ```
+
+   - Close / reopen → `close: completed`, `close: not_planned` or `reopen`
+   - Label → `add-label: <name>` / `remove-label: <name>` (use the canonical
+     triage roles from `docs/agents/triage-labels.md` where relevant; a
+     canonical label that doesn't exist yet is created with its colour)
    - Duplicate check → search similar issues, link the original in your reply
+   - Anything on another issue or PR is out of reach: say so in your reply.
    - Answer a direct question → ≤5 sentences, ≤2 file reads. Don't survey the
      codebase or compile a report.
 3. **Reply:** your final message is the reply — the answer to a question, or a
@@ -75,6 +84,6 @@ or to use the right command. Do nothing else.
 
 ## Tool usage
 
-GitHub operations via `github_*` MCP tools only — never `gh` CLI, `curl`, or raw
-HTTP. They're for the action (closing, labelling, searching); the reply is your
-final message. On a Jira ticket only the read tools are available.
+GitHub reads via `github_*` tools only — never `gh` CLI, `curl`, or raw HTTP.
+The action is the `issue-actions` block and the reply is your final message.
+On a Jira ticket the harness applies no action.

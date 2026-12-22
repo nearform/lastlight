@@ -13,6 +13,7 @@
  * own `npx @earendil-works/pi-ai login` writes — so either tool can produce it.
  */
 import { openBrowser } from "./open-browser.js";
+import { stripControl } from "./terminal-safe.js";
 import { createInterface } from "node:readline";
 import chalk from "chalk";
 import {
@@ -124,27 +125,40 @@ async function oauthLogin(providerId: string | undefined, opts: OAuthCliOpts): P
     }
 
     console.log(chalk.bold(`\nLogging in to ${provider.name}…\n`));
-    const credentials = await provider.login({
-      onAuth: (info) => {
-        console.log(`Open this URL in your browser to authorize:\n\n  ${chalk.cyan(info.url)}\n`);
-        if (info.instructions) console.log(chalk.dim(info.instructions) + "\n");
-        openBrowser(info.url);
-      },
-      onDeviceCode: (info) => {
-        console.log(`Open ${chalk.cyan(info.verificationUri)} and enter code: ${chalk.bold(info.userCode)}\n`);
-        openBrowser(info.verificationUri);
-      },
-      onPrompt: async (p) =>
-        (await ask(rl, `${p.message}${p.placeholder ? ` (${p.placeholder})` : ""}: `)).trim(),
-      onSelect: async (p) => {
-        console.log(`\n${p.message}`);
-        p.options.forEach((o, i) => console.log(`  ${i + 1}. ${o.label}`));
-        const choice = await ask(rl, `Enter number (1-${p.options.length}): `);
-        const idx = Number.parseInt(choice, 10) - 1;
-        return p.options[idx]?.id;
-      },
-      onProgress: (msg) => console.log(chalk.dim(msg)),
-    });
+    let credentials: Awaited<ReturnType<typeof provider.login>>;
+    try {
+      credentials = await provider.login({
+        // Everything the provider's servers sent (URLs, codes, prompts, option
+        // labels, progress and error text) is printed through stripControl.
+        onAuth: (info) => {
+          console.log(`Open this URL in your browser to authorize:\n\n  ${chalk.cyan(stripControl(info.url))}\n`);
+          if (info.instructions) console.log(chalk.dim(stripControl(info.instructions)) + "\n");
+          openBrowser(info.url);
+        },
+        onDeviceCode: (info) => {
+          console.log(
+            `Open ${chalk.cyan(stripControl(info.verificationUri))} and enter code: ${chalk.bold(stripControl(info.userCode))}\n`,
+          );
+          openBrowser(info.verificationUri);
+        },
+        onPrompt: async (p) =>
+          (await ask(rl, `${stripControl(p.message)}${p.placeholder ? ` (${stripControl(p.placeholder)})` : ""}: `)).trim(),
+        onSelect: async (p) => {
+          console.log(`\n${stripControl(p.message)}`);
+          p.options.forEach((o, i) => console.log(`  ${i + 1}. ${stripControl(o.label)}`));
+          const choice = await ask(rl, `Enter number (1-${p.options.length}): `);
+          const idx = Number.parseInt(choice, 10) - 1;
+          return p.options[idx]?.id;
+        },
+        onProgress: (msg) => console.log(chalk.dim(stripControl(msg))),
+      });
+    } catch (err) {
+      // The provider's error can carry its server's reply text.
+      const msg = stripControl(err instanceof Error ? err.message : String(err));
+      console.error(chalk.red(`✗ Login to ${provider.name} failed: ${msg}`));
+      process.exit(1);
+      return;
+    }
 
     const map: AuthMap = loadAuthMap(opts.authFile, opts.stateDir);
     map[provider.id] = { type: "oauth", ...credentials };
@@ -207,7 +221,7 @@ async function oauthTest(providerId: string | undefined, opts: OAuthCliOpts): Pr
     }
     console.log(chalk.green(`✓ '${providerId}' token is valid (refreshed if needed).`));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = stripControl(err instanceof Error ? err.message : String(err));
     console.error(chalk.red(`✗ Token refresh failed for '${providerId}': ${msg}`));
     console.error(chalk.dim(`  Re-run: lastlight oauth login ${providerId}`));
     process.exit(1);

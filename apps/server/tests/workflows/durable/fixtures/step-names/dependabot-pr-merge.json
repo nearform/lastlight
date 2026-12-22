@@ -1,7 +1,8 @@
 {
-  "dependabot-pr-merge port: run > assesses with a repo-write token on its two skills, rendering the dispatch snapshot": [
+  "dependabot-pr-merge port: run > assesses with a read token on its two skills, rendering the dispatch snapshot": [
     [
-      "agent:assess"
+      "agent:assess",
+      "step:act"
     ]
   ],
   "dependabot-pr-merge port: run > parks on a usage limit, resumes without a failure note, and replays without re-running": [
@@ -15,11 +16,13 @@
       "gate:admit:assess:usage-limit:1:check",
       "wait:admit:assess:usage-limit:1",
       "agent:assess:resume:1",
+      "step:act",
       "agent:assess",
       "gate:admit:assess:usage-limit:1:park",
       "gate:admit:assess:usage-limit:1:check",
       "wait:admit:assess:usage-limit:1",
-      "agent:assess:resume:1"
+      "agent:assess:resume:1",
+      "step:act"
     ]
   ],
   "dependabot-pr-merge port: run > posts the failure note when the turn fails or never signs off": [
@@ -34,7 +37,8 @@
   ],
   "dependabot-pr-merge port: run > records only step names its committed graph has a node for (decision 10)": [
     [
-      "agent:assess"
+      "agent:assess",
+      "step:act"
     ],
     [
       "agent:assess",
@@ -49,12 +53,27 @@
       "gate:admit:assess:usage-limit:1:park",
       "gate:admit:assess:usage-limit:1:check",
       "wait:admit:assess:usage-limit:1",
-      "agent:assess:resume:1"
+      "agent:assess:resume:1",
+      "step:act"
     ]
   ],
   "dependabot-pr-merge port: run > renders the closed-gate banner from the snapshot's mayMerge": [
     [
-      "agent:assess"
+      "agent:assess",
+      "step:act"
+    ]
+  ],
+  "dependabot-pr-merge port: the harness acts > fails the run with the failure note when the harness could not act": [
+    [
+      "agent:assess",
+      "step:act",
+      "notify:notify:failure-note"
+    ]
+  ],
+  "dependabot-pr-merge port: the harness acts > hands the turn's verdict, branch request, labels and drafted comments to the act effect": [
+    [
+      "agent:assess",
+      "step:act"
     ]
   ]
 }

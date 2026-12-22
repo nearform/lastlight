@@ -204,16 +204,16 @@ describe("buildContextSnapshot for a Jira ticket", () => {
     const out = buildContextSnapshot({ ...base, target: { kind: "jira", site: "acme.atlassian.net", key: "KAN-7" }, issueBody: "Jira ticket KAN-7: Add dark mode", commentBody: "@bot build" });
     expect(out).toContain("Ticket and its latest comments:");
     expect(out).toContain("Repo: acme/widget\nJira ticket: KAN-7");
-    expect(out).toContain("Ticket title: Add dark mode");
+    expect(out).toMatch(/Ticket title:\n<<<USER_CONTENT_UNTRUSTED source="jira-ticket-title">>>\nAdd dark mode\n/);
     expect(out).toContain('source="jira-ticket"');
     expect(out).toContain('source="jira-comment"');
     expect(out).not.toMatch(/Issue (title|body)|github-/);
   });
 
-  it("a GitHub issue's snapshot is unchanged", () => {
+  it("a GitHub issue's snapshot names the issue and wraps its title", () => {
     const out = buildContextSnapshot({ ...base, target: { kind: "github", number: 42 }, combinedContext: "thread" });
     expect(out).toContain("Repo: acme/widget#42");
-    expect(out).toContain("Issue title: Add dark mode");
+    expect(out).toMatch(/Issue title:\n<<<USER_CONTENT_UNTRUSTED source="github-issue-title">>>\nAdd dark mode\n/);
     expect(out).toContain('source="github-issue-thread"');
   });
 });

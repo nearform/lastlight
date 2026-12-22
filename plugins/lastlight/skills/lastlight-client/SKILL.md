@@ -40,8 +40,12 @@ Two paths — pick based on environment:
   Prompts for the admin password and POSTs it to `/admin/api/login`. Requires the
   server to have `ADMIN_PASSWORD` set.
 
-The token (≈30-day TTL, renewed on use) is saved to `~/.lastlight/config.json`,
-and that server becomes the current one. Logging in to a second instance keeps
+The token is saved to `~/.lastlight/config.json`, and that server becomes the
+current one. A token lasts 12 hours; the CLI renews a saved one while you use it,
+for up to 30 days from sign-in. The server refuses a renewal once the session is
+past 30 days, the password changed, the user left the allowed GitHub org or Slack
+workspace, or an admin ran `lastlight auth revoke-all` — the CLI then says so,
+and you run `lastlight login` again. Logging in to a second instance keeps
 the first: `lastlight use` lists them and `lastlight use <server>` switches (a
 URL, its host, or a unique part of the host, e.g. `lastlight use drizby`).
 
@@ -62,6 +66,9 @@ Confirm: **Server healthy**, **Token valid**. If the token shows
   LASTLIGHT_URL=https://ll.example.com LASTLIGHT_TOKEN=... lastlight status
   lastlight status --url https://ll.example.com --token ...
   ```
+  A pasted token (`LASTLIGHT_TOKEN` / `--token`) is never renewed, so it lasts
+  12 hours. For unattended use, sign in headlessly with
+  `lastlight login <url> --password` and let the CLI renew the saved token.
 - `lastlight logout [server]` forgets one server's token (default: the current one).
 - One command against another saved server, without switching: `--url <server>`
   (it brings that server's saved token).

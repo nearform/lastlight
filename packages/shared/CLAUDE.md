@@ -38,6 +38,12 @@ config-types.ts       Shared config TypeScript types (the overlay/runtime config
                       to clamp against. Core's normaliser and the repo-layer
                       clamps therefore agree by construction, not by two
                       hand-maintained copies.
+untrusted-yaml.ts     parseUntrustedYaml — `yaml`'s parse() for repository-supplied
+                      text (`lastlight.yml`, core's lockfile check): refuses any
+                      anchor or alias before any alias resolves, a
+                      duplicate key (one linear pass; yaml's own `uniqueKeys`
+                      check is quadratic and is off) and any `__proto__` key.
+                      Operator overlay YAML keeps the plain parser.
 repo-config-schema.ts The PURE half of the per-repository `.lastlight/` config
                       layer (issue #180): the operator bounds (RepoConfigPolicy,
                       DEFAULT_REPO_CONFIG_ALLOW_KEYS, the 200-file / 2 MiB caps),
@@ -50,11 +56,12 @@ repo-config-schema.ts The PURE half of the per-repository `.lastlight/` config
                       may only ever be MORE conservative than the operator. The
                       exception is `notifications` (which Slack channel this
                       repo's digest goes to) — routing has no more/less
-                      conservative direction, so the repo's answer wins and the
-                      validation is about SHAPE only. What bounds it is not a
-                      bound: the layer is always read from the DEFAULT BRANCH,
-                      so a PR cannot redirect the bot's output, and Slack will
-                      not deliver to a channel the bot was never invited to.
+                      conservative direction, so the validation here is about
+                      SHAPE only. What bounds it: the layer is always read from
+                      the DEFAULT BRANCH, so a PR cannot redirect the bot's
+                      output, and core uses a repo's channel only when the
+                      operator allows it (`slack.allowedRepoChannels`, or the
+                      repo's own `slack.repoChannels` entry).
                       Its `channel: null` is meaningful ("send me nothing") and
                       is distinguished from an absent key by PROVENANCE, which
                       is why that one leaf is flattened to a dotted

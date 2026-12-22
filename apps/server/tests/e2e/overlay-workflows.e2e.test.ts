@@ -339,14 +339,10 @@ describe("e2e: a fork of issue-triage that reacts to a label instead of issue.op
       github: { issues: [ISSUE], existingLabels: ["bug", "triage-me"] },
       overlayFiles: { "workflows/issue-triage.ts": forked },
     });
-    const repo = { owner: h.owner, repo: h.repo };
+    // The turn only reads: it ends on its decision, which the harness applies.
     triage = registerScript("triage", [
       {
-        toolCalls: [{ name: "github_add_labels", args: { ...repo, issue_number: ISSUE.number, labels: ["bug"] } }],
-        usage: usage(1500, 40),
-      },
-      {
-        text: `Labelled #${ISSUE.number} as bug.\n\nTRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=1 commented=0`,
+        text: `\`\`\`issue-actions\nadd-label: bug\n\`\`\`\nTRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=1 commented=0`,
         usage: usage(1600, 30),
       },
     ]);

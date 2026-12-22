@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, it, expect } from "vitest";
 import { installProviderOverrides, resetProviderRegistry } from "#src/config/provider-registry.js";
+import { isReservedIp } from "#src/sandbox/reserved-ranges.js";
 import {
   ALLOW_ALL_SENTINEL,
   defaultAllowlist,
@@ -77,10 +78,29 @@ describe("egress-allowlist source of truth", () => {
       "http://[fe80::1]:4318",
       "http://[fd00::1]:4318",
       "http://[::ffff:127.0.0.1]:4318",
+      // carrier-grade NAT and the other reserved ranges
+      "100.64.0.1",
+      "100.127.255.254",
+      "192.0.0.8",
+      "198.18.0.1",
+      "240.0.0.1",
+      "255.255.255.255",
+      "http://[64:ff9b::a00:1]:4318",
       "metadata.google.internal",
       "localhost",
     ]) {
       expect(normalizeAllowlistHost(host), host).toBeNull();
+    }
+  });
+});
+
+describe("isReservedIp", () => {
+  it("is true for every reserved range and false for public addresses and names", () => {
+    for (const ip of ["100.64.0.0", "0.1.2.3", "192.0.0.1", "198.19.255.255", "224.0.0.1", "::", "fc00::1", "::ffff:10.0.0.1", "::ffff:a00:1", "::ffff:7f00:1"]) {
+      expect(isReservedIp(ip), ip).toBe(true);
+    }
+    for (const ip of ["100.63.255.255", "100.128.0.0", "8.8.8.8", "198.20.0.1", "2606:4700::1111", "::ffff:808:808", "github.com"]) {
+      expect(isReservedIp(ip), ip).toBe(false);
     }
   });
 });

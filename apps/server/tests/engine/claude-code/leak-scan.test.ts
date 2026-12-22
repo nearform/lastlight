@@ -71,6 +71,20 @@ describe("scanTreeForToken", () => {
     expect((await scanTreeForToken(dir, TOKEN)).incomplete).toBe(false);
   });
 
+  it("reports an incomplete scan past the entry, directory or depth caps, which count what is not a file too", async () => {
+    // Empty directories and links: no regular file, so only these caps can stop a walk over them.
+    const wide = tree();
+    for (let i = 0; i < 6; i++) symlinkSync("/nonexistent", join(wide, "repo", `l${i}`));
+    expect((await scanTreeForToken(wide, TOKEN, { maxEntries: 5 })).incomplete).toBe(true);
+    const many = tree();
+    for (let i = 0; i < 6; i++) mkdirSync(join(many, "repo", `d${i}`));
+    expect((await scanTreeForToken(many, TOKEN, { maxDirs: 5 })).incomplete).toBe(true);
+    const deep = tree();
+    mkdirSync(join(deep, "repo", "a", "b", "c", "d"), { recursive: true });
+    expect((await scanTreeForToken(deep, TOKEN, { maxDepth: 3 })).incomplete).toBe(true);
+    for (const dir of [wide, many, deep]) expect((await scanTreeForToken(dir, TOKEN)).incomplete).toBe(false);
+  });
+
   // Root reads through mode 000, so this needs an ordinary user.
   it.skipIf(process.getuid?.() === 0)("reports an incomplete scan when a file or directory cannot be read, rather than clean", async () => {
     const file = tree();

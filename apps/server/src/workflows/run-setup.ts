@@ -5,7 +5,8 @@
  * and the agent's view of the task (`{{contextSnapshot}}`).
  */
 import type { ExecutorConfig } from "../engine/github/profiles.js";
-import { wrapUntrusted } from "../engine/screen/screen.js";
+import { wrapUntrusted } from "../engine/screen/untrusted.js";
+import { isGithubLogin, isStrictGitRef } from "../engine/screen/prompt-vars.js";
 import { noIssueStem } from "../state/build-assets.js";
 import { targetKey, type RunTarget } from "./run-target.js";
 import { slugify } from "./templates.js";
@@ -143,12 +144,19 @@ export function buildContextSnapshot(req: {
   const jira = t?.kind === "jira";
   return [
     t?.kind === "jira" ? `Repo: ${repo}\nJira ticket: ${t.key}` : `Repo: ${repo}${t ? `#${t.number}` : ""}`,
-    `${jira ? "Ticket" : "Issue"} title: ${req.issueTitle || "(none)"}`,
+    req.issueTitle
+      ? `${jira ? "Ticket" : "Issue"} title:\n${wrapUntrusted(req.issueTitle, { source: jira ? "jira-ticket-title" : "github-issue-title" })}`
+      : `${jira ? "Ticket" : "Issue"} title: (none)`,
     req.commentBody
       ? `Triggering comment:\n${wrapUntrusted(req.commentBody, { source: jira ? "jira-comment" : "github-comment", author: req.sender })}`
       : "",
-    `Requested by: ${req.sender}`,
-    `Branch: ${req.branch}`,
+    // A GitHub login is the out-of-band identity security.md anchors on; any
+    // other sender (a Jira display name, a Slack name) is text its owner chose.
+    isGithubLogin(req.sender)
+      ? `Requested by: ${req.sender}`
+      : `Requested by:\n${wrapUntrusted(req.sender, { source: jira ? "jira-display-name" : "sender-name" })}`,
+    // A fork PR's head ref is author-chosen.
+    isStrictGitRef(req.branch) ? `Branch: ${req.branch}` : `Branch:\n${wrapUntrusted(req.branch, { source: "branch-name" })}`,
     combinedContext
       ? `Issue body and full thread:\n${wrapUntrusted(combinedContext, { source: "github-issue-thread" })}`
       : req.issueBody

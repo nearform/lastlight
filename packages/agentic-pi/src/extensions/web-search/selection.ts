@@ -28,6 +28,8 @@ export interface SelectedProvider {
   status: "configured";
   provider: ProviderName;
   apiKey: string;
+  /** API base URL from the provider's base-URL env var, when set. */
+  baseUrl?: string;
   /** Optional advisory note (e.g. multi-key collision). */
   message?: string;
 }
@@ -48,6 +50,39 @@ export const PROVIDER_ENV_VAR: Record<ProviderName, string> = {
   exa: "EXA_API_KEY",
   brave: "BRAVE_SEARCH_API_KEY",
 };
+
+/**
+ * env var that moves each provider's API endpoint, e.g. onto a gateway that
+ * holds the real key (the key var then holds a placeholder). http or https.
+ */
+export const PROVIDER_BASE_URL_ENV_VAR: Record<ProviderName, string> = {
+  tavily: "TAVILY_API_BASE_URL",
+  exa: "EXA_API_BASE_URL",
+  brave: "BRAVE_SEARCH_API_BASE_URL",
+};
+
+/** The provider's base-URL override; an `invalid-config` skip when it is not an http(s) URL. */
+function withBaseUrl(provider: ProviderName, apiKey: string, env: SelectionInput["env"], message?: string): SelectionResult {
+  const envVar = PROVIDER_BASE_URL_ENV_VAR[provider];
+  const raw = env[envVar]?.trim();
+  if (!raw) return { status: "configured", provider, apiKey, ...(message ? { message } : {}) };
+  let ok = false;
+  try {
+    const u = new URL(raw);
+    ok = (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    return {
+      status: "skipped",
+      reason: "invalid-config",
+      provider,
+      message: `${envVar} must be an http(s) URL without credentials`,
+    };
+  }
+  return { status: "configured", provider, apiKey, baseUrl: raw, ...(message ? { message } : {}) };
+}
 
 /** Priority order for auto-detection. */
 const AUTO_PRIORITY: readonly ProviderName[] = ["tavily", "exa", "brave"];
@@ -80,7 +115,7 @@ export function selectProvider(input: SelectionInput): SelectionResult {
         message: `--web-search-provider=${explicit} set but ${envVar} is empty`,
       };
     }
-    return { status: "configured", provider: explicit, apiKey };
+    return withBaseUrl(explicit, apiKey, input.env);
   }
 
   const present = AUTO_PRIORITY.filter(
@@ -97,10 +132,5 @@ export function selectProvider(input: SelectionInput): SelectionResult {
       ? `multiple provider keys present (${present.join(", ")}); using ${chosen} — set WEB_SEARCH_PROVIDER to override`
       : undefined;
 
-  return {
-    status: "configured",
-    provider: chosen,
-    apiKey: input.env[PROVIDER_ENV_VAR[chosen]]!.trim(),
-    message,
-  };
+  return withBaseUrl(chosen, input.env[PROVIDER_ENV_VAR[chosen]]!.trim(), input.env, message);
 }

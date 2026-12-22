@@ -39,6 +39,11 @@ export function qaImageAvailable(): boolean {
   return _qaImageAvailable;
 }
 
+/** Whether the Docker daemon answers (`docker info`): the CLI is installed and the socket is reachable. */
+export function dockerReachable(): boolean {
+  return dockerAvailable();
+}
+
 function dockerAvailable(): boolean {
   try {
     execFileSync("docker", ["info"], { stdio: "ignore", timeout: 5000 });

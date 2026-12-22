@@ -1,8 +1,10 @@
 import { execFileSync } from "child_process";
 import { rmSync } from "fs";
 import { join, resolve, sep } from "path";
+import { removeAgentTree } from "./agent-fs.js";
 import { logger } from "../logging/logger.js";
 import { SERVICE_LABEL_SELECTOR } from "./service-containers-docker.js";
+import { workspaceStateDir } from "./workspace-state.js";
 
 const log = logger("reap");
 
@@ -126,7 +128,13 @@ export function reapSandboxWorkspace(opts: {
     // collect them. This is the backstop for that; the happy path is
     // `DockerSandbox.destroy`. Kubernetes needs no equivalent (the pod is the boundary).
     reapServiceContainers(opts.taskId);
-    rmSync(workDir, { recursive: true, force: true });
+    // The agent wrote this tree and can leave a directory without owner write
+    // or search permission: removeAgentTree restores those (never through a
+    // link) when a plain rm fails, so one run cannot leave it behind for good.
+    removeAgentTree(workDir);
+    // The harness's own record of the workspace (run marker, checkpoint
+    // manifests) goes with it: it describes a checkout that no longer exists.
+    rmSync(workspaceStateDir(base, opts.taskId), { recursive: true, force: true });
     log.info("Removed workspace", { taskId: opts.taskId });
     return { removed: true };
   } catch (err) {

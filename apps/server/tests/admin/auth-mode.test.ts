@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createHmac } from "node:crypto";
 import { createAdminRoutes, ARTIFACT_MAX_BODY_BYTES, ADMIN_API_MAX_BODY_BYTES, type AdminConfig } from "#src/admin/routes.js";
 import {
   authMiddleware,
@@ -14,6 +15,7 @@ import {
   NO_LOGIN_METHOD_ERROR,
   PUBLIC_ADMIN_PATHS,
   resolveAuthMode,
+  tokenKeys,
   type AuthMode,
 } from "#src/admin/auth.js";
 import type { StateDb } from "#src/state/db.js";
@@ -45,7 +47,8 @@ describe("resolveAuthMode", () => {
   it.each([
     [{ adminPassword: "pw" }, "on"],
     [{ adminPassword: "pw", authDisabled: true }, "on"],
-    [{ slackOAuthClientId: "c", slackOAuthClientSecret: "s" }, "on"],
+    [{ slackOAuthClientId: "c", slackOAuthClientSecret: "s", slackAllowedWorkspace: "*" }, "on"],
+    [{ slackOAuthClientId: "c", slackOAuthClientSecret: "s" }, "refuse"],
     [{ githubOAuthClientId: "c", githubOAuthClientSecret: "s", githubAllowedOrg: "acme" }, "on"],
     [{ githubOAuthClientId: "c", githubOAuthClientSecret: "s" }, "refuse"],
     [{}, "refuse"],
@@ -56,10 +59,18 @@ describe("resolveAuthMode", () => {
   });
 });
 
+/** Keys whose resolved mode is `mode`, with password login when "on". */
+const keysFor = (mode: AuthMode, secret = SECRET) =>
+  tokenKeys({
+    secret,
+    adminPassword: mode === "on" ? "pw" : undefined,
+    authDisabled: mode === "disabled",
+  });
+
 describe("authMiddleware", () => {
   const app = (mode: AuthMode) => {
     const a = new Hono();
-    a.use("/api/*", authMiddleware(mode, SECRET));
+    a.use("/api/*", authMiddleware(keysFor(mode)));
     a.post("/api/run", (c) => c.json({ ok: true }));
     return a;
   };
@@ -67,15 +78,15 @@ describe("authMiddleware", () => {
   it("on: a valid token passes, none or a forged one is 401", async () => {
     const a = app("on");
     expect((await req(a, "POST", "/api/run")).status).toBe(401);
-    const forged = createToken("some-other-secret-value");
+    const forged = createToken(keysFor("on", "some-other-secret-value"), "password");
     expect((await req(a, "POST", "/api/run", { headers: { authorization: `Bearer ${forged}` } })).status).toBe(401);
-    const good = createToken(SECRET, "password");
+    const good = createToken(keysFor("on"), "password");
     expect((await req(a, "POST", "/api/run", { headers: { authorization: `Bearer ${good}` } })).status).toBe(200);
   });
 
   it("refuse: even a validly signed token is 401, naming what to configure", async () => {
     const a = app("refuse");
-    const res = await req(a, "POST", "/api/run", { headers: { authorization: `Bearer ${createToken(SECRET)}` } });
+    const res = await req(a, "POST", "/api/run", { headers: { authorization: `Bearer ${createToken(keysFor("disabled"))}` } });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: NO_LOGIN_METHOD_ERROR });
   });
@@ -86,9 +97,13 @@ describe("authMiddleware", () => {
 
   it("never checks a token against an empty key", async () => {
     const a = new Hono();
-    a.use("/*", authMiddleware("on", ""));
+    const emptyKeys = { ...keysFor("on"), secret: "" };
+    a.use("/*", authMiddleware(emptyKeys));
     a.get("/x", (c) => c.text("ok"));
-    const emptyKeyToken = createToken("");
+    // Nothing can be signed with an empty key, so hand-sign one the old way.
+    const payloadB64 = Buffer.from(JSON.stringify({ exp: 9e9, method: "password", sessionStart: 1, epoch: "0" })).toString("base64url");
+    const emptyKeyToken = `${payloadB64}.${createHmac("sha256", "").update(payloadB64).digest("base64url")}`;
+    expect(() => createToken(emptyKeys, "password")).toThrow();
     expect((await req(a, "GET", "/x", { headers: { authorization: `Bearer ${emptyKeyToken}` } })).status).toBe(401);
   });
 });
@@ -122,7 +137,7 @@ describe("admin routes by mode", () => {
   });
 
   it("on (OAuth only): /login never mints a token without a password", async () => {
-    const a = mounted({ slackOAuthClientId: "c", slackOAuthClientSecret: "s", authDisabled: true });
+    const a = mounted({ slackOAuthClientId: "c", slackOAuthClientSecret: "s", slackAllowedWorkspace: "*", authDisabled: true });
     const login = await req(a, "POST", "/admin/api/login", { body: "{}" });
     expect(login.status).toBe(400);
     expect((await req(a, "GET", "/admin/api/config")).status).toBe(401);
@@ -191,7 +206,7 @@ describe("request body ceilings", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const authed = { authorization: `Bearer ${createToken(SECRET, "password")}` };
+  const authed = { authorization: `Bearer ${createToken(keysFor("on"), "password")}` };
 
   it("an artifact PUT over the artifact limit is 413", async () => {
     const app = mounted({ adminPassword: "pw", buildAssetsDir: dir });

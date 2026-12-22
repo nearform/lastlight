@@ -37,6 +37,21 @@
       "notify:notify:synthesize:skipped"
     ]
   ],
+  "qa-test port: run > every turn, which runs the PR's code or reads its output, gets a read-only token: only the harness posts": [
+    [
+      "notify:notify:qa_test:start",
+      "agent:qa_test",
+      "notify:notify:qa_test:success",
+      "step:qa_browser:available",
+      "notify:notify:qa_browser:start",
+      "agent:qa_browser",
+      "notify:notify:qa_browser:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:final"
+    ]
+  ],
   "qa-test port: run > parks on a usage limit with no failure note, and resumes without re-posting or re-running a turn": [
     [
       "notify:notify:qa_test:start",
@@ -261,6 +276,21 @@
       "notify:notify:verify:failure",
       "notify:notify:verify_browser:skipped",
       "notify:notify:synthesize:skipped"
+    ]
+  ],
+  "verify port: run > every turn, which runs the PR's code or reads its output, gets a read-only token: only the harness posts": [
+    [
+      "notify:notify:verify:start",
+      "agent:verify",
+      "notify:notify:verify:success",
+      "step:verify_browser:available",
+      "notify:notify:verify_browser:start",
+      "agent:verify_browser",
+      "notify:notify:verify_browser:success",
+      "notify:notify:synthesize:start",
+      "agent:synthesize",
+      "notify:notify:synthesize:success",
+      "notify:notify:final"
     ]
   ],
   "verify port: run > parks on a usage limit with no failure note, and resumes without re-posting or re-running a turn": [

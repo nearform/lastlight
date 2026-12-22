@@ -36,8 +36,8 @@ import {
 import {
   OAUTH_ONLY_PROVIDERS,
   oauthProviderIdForModel,
-  resolveOAuthApiKey,
 } from "../oauth.js";
+import { describeOAuthRefreshError, resolveOAuthApiKeyRedacted } from "../oauth-refresh.js";
 import { providerRegistry } from "../../config/provider-registry.js";
 import { logger } from "../../logging/logger.js";
 
@@ -332,7 +332,7 @@ export class ChatRunner {
     let apiKey: string | undefined;
     if (this.oauthProviderId) {
       try {
-        const res = await resolveOAuthApiKey(this.oauthProviderId);
+        const res = await resolveOAuthApiKeyRedacted(this.oauthProviderId);
         if (res) {
           apiKey = res.apiKey;
           // (Model base-URL adjustment from credentials is handled inside
@@ -348,10 +348,13 @@ export class ChatRunner {
         }
         // Non-OAuth-only (anthropic) with no creds: fall through to env-key auth.
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        // Name and status only: the message can carry the provider's reply,
+        // and this text goes back to the thread.
+        const { errName, status } = describeOAuthRefreshError(err);
+        const why = status === undefined ? errName : `${errName}, HTTP ${status}`;
         return this.errorTurn(
           agentSessionId,
-          `OAuth token refresh failed for '${this.oauthProviderId}': ${msg}. ` +
+          `OAuth token refresh failed for '${this.oauthProviderId}' (${why}). ` +
             `Re-run: lastlight oauth login ${this.oauthProviderId}`,
         );
       }

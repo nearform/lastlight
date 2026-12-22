@@ -21,6 +21,7 @@
     }
   ],
   "github": [
+    "POST /repos/acme/widgets/labels",
     "POST /repos/acme/widgets/issues/9/labels"
   ]
 }

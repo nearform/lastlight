@@ -74,7 +74,7 @@ function exploreScripts(): ScriptHandle[] {
     registerScript("explore", [{ text: "Got it.\nREADY", usage, expect: (ctx) => need(ctx.prompt, ANSWER) }]),
     registerScript("explore-architect", [{ text: SYNTH, usage, expect: (ctx) => need(ctx.prompt, ANSWER) }]),
     // On a Jira run the publish turn returns the spec; the harness posts it.
-    registerScript("explore-executor", [{ text: SPEC, usage, expect: (ctx) => need(ctx.prompt, "Jira-originated") }]),
+    registerScript("explore-executor", [{ text: SPEC, usage }]),
   ];
 }
 

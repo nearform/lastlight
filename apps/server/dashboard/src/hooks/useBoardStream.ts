@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { auth } from "../api";
+import { openStreamUrl } from "../api";
 import type { StreamStatus } from "./useSessionStream";
 
 /**
@@ -28,15 +28,21 @@ export function useBoardStream(enabled: boolean) {
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
-      // EventSource cannot set headers, so the token rides the query string —
-      // the same accommodation `authMiddleware` already makes for the session
-      // and log streams.
-      const token = auth.getToken();
+      // EventSource cannot set headers, so each connect fetches a one-time
+      // stream ticket (never the session token in the URL).
       const qs = new URLSearchParams();
-      if (token) qs.set("token", token);
-      const url = `/admin/api/board/stream?${qs}`;
+      let url: string;
+      try {
+        url = await openStreamUrl("/admin/api/board/stream", qs);
+      } catch {
+        if (cancelled) return;
+        setStatus("reconnecting");
+        reconnectTimer = setTimeout(connect, 2000);
+        return;
+      }
+      if (cancelled) return;
 
       es = new EventSource(url);
 
@@ -60,7 +66,7 @@ export function useBoardStream(enabled: boolean) {
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;

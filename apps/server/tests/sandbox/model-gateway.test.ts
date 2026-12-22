@@ -3,7 +3,7 @@
  * the gateway's URL for a `sandboxGateway` provider; the real key stays with
  * the gateway sidecar.
  */
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,6 +17,7 @@ import {
   MODEL_GATEWAY_KEY_PLACEHOLDER,
   modelGatewayBaseUrl,
   renderModelGatewayConf,
+  webSearchGatewayEnv,
   writeModelGatewayConfig,
 } from "#src/sandbox/model-gateway.js";
 
@@ -41,7 +42,8 @@ describe("model gateway", () => {
   afterEach(() => resetProviderRegistry());
 
   it("exposes the gateway URL per provider prefix", () => {
-    expect(modelGatewayBaseUrl("acme")).toBe("http://172.30.0.40/acme");
+    expect(modelGatewayBaseUrl("acme", "strict")).toBe("http://172.30.1.40/acme");
+    expect(modelGatewayBaseUrl("acme", "open")).toBe("http://172.30.2.40/acme");
     expect(MODEL_GATEWAY_KEY_PLACEHOLDER).toBe("lastlight-model-gateway");
     expect(gatewayEndpoints().map((e) => e.prefix)).toEqual(["acme"]);
   });
@@ -50,7 +52,8 @@ describe("model gateway", () => {
     const { env, wire } = applyModelGateway({ ACME_API_KEY: REAL_KEY, GITHUB_TOKEN: "t" }, wireFor(), "docker");
     expect(env.ACME_API_KEY).toBe("lastlight-model-gateway");
     expect(env.GITHUB_TOKEN).toBe("t");
-    expect(wire!.acme.baseUrl).toBe("http://172.30.0.40/acme");
+    expect(wire!.acme.baseUrl).toBe("http://172.30.1.40/acme");
+    expect(applyModelGateway({}, wireFor(), "docker", "open").wire!.acme.baseUrl).toBe("http://172.30.2.40/acme");
     expect(wire!.acme.headers).toEqual({ "x-cmd-zdr": "1" });
     expect(JSON.stringify({ env, wire })).not.toContain(REAL_KEY);
   });
@@ -110,7 +113,8 @@ describe("model gateway nginx config", () => {
     // openai-completions never needs the anthropic paths
     expect(conf).not.toContain("location = /acme/v1/messages");
     expect(conf).toMatch(/location \/ \{\s*return 404;\s*\}/);
-    expect(conf.match(/location = /g)).toHaveLength(2);
+    // Two paths, rendered once on each network's listener.
+    expect(conf.match(/location = /g)).toHaveLength(4);
   });
 
   it("anthropic-messages: forwards the paths the Anthropic SDK appends (v1/messages, v1/models)", () => {
@@ -167,8 +171,8 @@ describe("model gateway nginx config", () => {
   it('clears Connection in every forwarding location (a location-level proxy_set_header drops the server-level ones)', () => {
     install();
     const conf = renderModelGatewayConf(env)!;
-    const blocks = conf.match(/location = [^{]*\{[^}]*\}/g)!;
-    expect(blocks).toHaveLength(2);
+    const blocks = conf.split("location = ").slice(1).map((b) => b.slice(0, b.indexOf("proxy_pass")));
+    expect(blocks).toHaveLength(4);
     for (const block of blocks) expect(block).toContain('proxy_set_header Connection "";');
     // not left at server level, where nginx would ignore it
     expect(conf.match(/proxy_set_header Connection "";/g)).toHaveLength(blocks.length);
@@ -202,10 +206,10 @@ describe("model gateway nginx config", () => {
     expect(conf).toContain('proxy_ssl_name "gw.example";');
   });
 
-  it("listens on port 80 only", () => {
+  it("listens on port 80 of its two sandbox-network addresses only (not on proxy-egress)", () => {
     install();
     const listens = renderModelGatewayConf(env)!.match(/^\s*listen .*$/gm)!;
-    expect(listens.map((l) => l.trim())).toEqual(["listen 80;"]);
+    expect(listens.map((l) => l.trim())).toEqual(["listen 172.30.1.40:80;", "listen 172.30.2.40:80;"]);
   });
 
   it("throws, naming the env var, when the key is missing or empty", () => {
@@ -268,19 +272,19 @@ describe("model gateway nginx config", () => {
     expect(renderModelGatewayConf(env)).toBeUndefined();
   });
 
-  it("writer: 0600 file in <stateDir>/proxy", async () => {
+  it("writer: 0600 file in <stateDir>/proxy/gateway", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
     const path = (await writeModelGatewayConfig(stateDir, env))!;
-    expect(path).toBe(join(stateDir, "proxy", "model-gateway.conf"));
+    expect(path).toBe(join(stateDir, "proxy", "gateway", "model-gateway.conf"));
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
   it("writer: tightens an existing file's mode to 0600", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
-    mkdirSync(join(stateDir, "proxy"));
-    writeFileSync(join(stateDir, "proxy", "model-gateway.conf"), "old", { mode: 0o644 });
+    mkdirSync(join(stateDir, "proxy", "gateway"), { recursive: true });
+    writeFileSync(join(stateDir, "proxy", "gateway", "model-gateway.conf"), "old", { mode: 0o644 });
     const path = (await writeModelGatewayConfig(stateDir, env))!;
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
@@ -295,14 +299,14 @@ describe("model gateway nginx config", () => {
     }
   });
 
-  it("writer: removes a stale model-gateway.conf when no provider uses the gateway", async () => {
+  it("writer: replaces a config holding a key with the key-free stub when no provider uses the gateway", async () => {
     install();
     const stateDir = mkdtempSync(join(tmpdir(), "ll-gw-"));
     const path = (await writeModelGatewayConfig(stateDir, env))!;
     resetProviderRegistry();
     installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1" } });
-    expect(await writeModelGatewayConfig(stateDir, env)).toBeUndefined();
-    expect(existsSync(path)).toBe(false);
+    expect(await writeModelGatewayConfig(stateDir, env)).toBe(path);
+    expect(readFileSync(path, "utf8")).not.toContain(REAL_KEY);
   });
 
   it("throws on a header name nginx would misread or that would corrupt the request", () => {
@@ -385,9 +389,9 @@ describe("model gateway: built-in providers", () => {
     expect(conf).toContain("proxy_pass $upstream/inference/openai/v1/chat/completions$is_args$args;");
     expect(conf).toContain("proxy_pass $upstream/inference/openai/v1/responses$is_args$args;");
     // `models` is on both OpenAI shapes: rendered once (nginx refuses a duplicate location).
-    expect(conf.match(/location = \/opencode\/models \{/g)).toHaveLength(1);
+    expect(conf.match(/location = \/opencode\/models \{/g)).toHaveLength(2); // once per listener
     const messages = conf.slice(conf.indexOf("location = /opencode/v1/messages"));
-    expect(messages.slice(0, messages.indexOf("}"))).toContain(`x-api-key "${REAL_KEY}"`);
+    expect(messages.slice(0, messages.indexOf("proxy_pass"))).toContain(`x-api-key "${REAL_KEY}"`);
   });
 
   it("reports families it can't forward, and refuses a provider with none it can", () => {
@@ -463,5 +467,79 @@ describe("model gateway: built-in providers", () => {
     const path = (await writeModelGatewayConfig(stateDir, env, "docker", (_m, f) => warnings.push(f)))!;
     expect(existsSync(path)).toBe(true);
     expect(warnings).toEqual([expect.objectContaining({ provider: "opencode", api: "google-generative-ai" })]);
+  });
+});
+
+describe("model gateway: web-search upstreams", () => {
+  const SEARCH = { TAVILY_API_KEY: "tvly-real", BRAVE_SEARCH_API_KEY: "brave-real", EXA_API_KEY: "exa-real" };
+  beforeEach(() => installProviderOverrides({ acme: { baseUrl: "https://gw.example/v1", sandboxGateway: true } }));
+  afterEach(() => resetProviderRegistry());
+
+  /** The body of `location = <path> { … }`. */
+  function block(conf: string, path: string): string {
+    const start = conf.indexOf(`location = ${path} {`);
+    expect(start, `no location for ${path}`).toBeGreaterThan(-1);
+    return conf.slice(start, conf.indexOf("proxy_pass", start) + 200);
+  }
+
+  it("renders each search API's paths with its own auth header swapped in", () => {
+    const conf = renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, ...SEARCH })!;
+    for (const p of ["/web-search/tavily/search", "/web-search/tavily/extract"]) {
+      const b = block(conf, p);
+      expect(b).toContain('proxy_set_header Authorization "Bearer tvly-real";');
+      expect(b).toContain('proxy_set_header x-api-key "";');
+      expect(b).toContain('proxy_set_header X-Subscription-Token "";');
+      expect(b).toContain('proxy_set_header Host "api.tavily.com";');
+      expect(b).toContain(`proxy_pass $upstream/${p.split("/").pop()}$is_args$args;`);
+    }
+    const brave = block(conf, "/web-search/brave/web/search");
+    expect(brave).toContain('proxy_set_header X-Subscription-Token "brave-real";');
+    expect(brave).toContain('proxy_set_header Authorization "";');
+    expect(brave).toContain('set $upstream "https://api.search.brave.com";');
+    expect(brave).toContain("proxy_pass $upstream/res/v1/web/search$is_args$args;");
+    for (const p of ["/web-search/exa/search", "/web-search/exa/contents"]) {
+      const b = block(conf, p);
+      expect(b).toContain('proxy_set_header x-api-key "exa-real";');
+      expect(b).toContain('proxy_set_header Authorization "";');
+      expect(b).toContain('proxy_set_header Host "api.exa.ai";');
+    }
+  });
+
+  it("renders only the search APIs whose key is set", () => {
+    const conf = renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, TAVILY_API_KEY: "tvly-real" })!;
+    expect(conf).toContain("location = /web-search/tavily/search {");
+    expect(conf).not.toContain("/web-search/brave/");
+    expect(conf).not.toContain("/web-search/exa/");
+  });
+
+  it("renders nothing without a gateway provider: search keys alone do not start the gateway", () => {
+    resetProviderRegistry();
+    expect(renderModelGatewayConf(SEARCH)).toBeUndefined();
+  });
+
+  it("refuses a search key nginx can't carry, naming the variable and not the value", () => {
+    expect(() => renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, EXA_API_KEY: 'bad"key' })).toThrow(/EXA_API_KEY/);
+    expect(() => renderModelGatewayConf({ ACME_API_KEY: REAL_KEY, EXA_API_KEY: 'bad"key' })).not.toThrow(/bad"key/);
+  });
+
+  it("webSearchGatewayEnv: the phase token and open-listener base URLs, for an open phase only, only with the gateway on docker", () => {
+    const token = `llgw_${"0".repeat(64)}`;
+    expect(webSearchGatewayEnv(SEARCH, "docker", "open", token)).toEqual({
+      TAVILY_API_KEY: token,
+      TAVILY_API_BASE_URL: "http://172.30.2.40/web-search/tavily",
+      BRAVE_SEARCH_API_KEY: token,
+      BRAVE_SEARCH_API_BASE_URL: "http://172.30.2.40/web-search/brave",
+      EXA_API_KEY: token,
+      EXA_API_BASE_URL: "http://172.30.2.40/web-search/exa",
+    });
+    // The strict listener has no search route: a strict phase gets nothing.
+    expect(webSearchGatewayEnv(SEARCH, "docker", "strict", token)).toEqual({});
+    expect(webSearchGatewayEnv({ EXA_API_KEY: "x" }, "docker", "open")).toEqual({
+      EXA_API_KEY: MODEL_GATEWAY_KEY_PLACEHOLDER,
+      EXA_API_BASE_URL: "http://172.30.2.40/web-search/exa",
+    });
+    expect(webSearchGatewayEnv(SEARCH, "kubernetes", "strict")).toBeUndefined();
+    resetProviderRegistry();
+    expect(webSearchGatewayEnv(SEARCH, "docker", "strict")).toBeUndefined();
   });
 });

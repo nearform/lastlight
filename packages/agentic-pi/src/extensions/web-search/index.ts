@@ -19,7 +19,7 @@ import { createTavilyProvider } from "./providers/tavily.js";
 import { RateLimiter } from "./rate-limit.js";
 import { selectProvider, type SelectionInput } from "./selection.js";
 import { buildWebSearchTools } from "./tools.js";
-import type { Provider, ProviderName, WebSearchSkipReason } from "./types.js";
+import type { FetchImpl, Provider, ProviderName, WebSearchSkipReason } from "./types.js";
 
 export const DEFAULT_MAX_CALLS = 30;
 
@@ -32,6 +32,8 @@ export interface WebSearchExtensionConfig {
   webSearchMaxCalls?: number;
   /** Env override (defaults to process.env). Injected by tests. */
   env?: Record<string, string | undefined>;
+  /** fetch used for provider API calls (defaults to global fetch). Injected by tests. */
+  fetchImpl?: FetchImpl;
 }
 
 export interface WebSearchExtensionResult {
@@ -69,7 +71,11 @@ export function loadWebSearchExtension(
     };
   }
 
-  const provider = instantiateProvider(selection.provider, selection.apiKey);
+  const provider = instantiateProvider(selection.provider, {
+    apiKey: selection.apiKey,
+    ...(selection.baseUrl ? { baseUrl: selection.baseUrl } : {}),
+    ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
+  });
   const maxCalls = clampMaxCalls(config.webSearchMaxCalls);
   const limiter = new RateLimiter(maxCalls);
   const tools = buildWebSearchTools(provider, limiter);
@@ -97,14 +103,17 @@ export function isMisconfigurationSkip(result: WebSearchExtensionResult): boolea
   return false;
 }
 
-function instantiateProvider(name: ProviderName, apiKey: string): Provider {
+function instantiateProvider(
+  name: ProviderName,
+  options: { apiKey: string; baseUrl?: string; fetchImpl?: FetchImpl },
+): Provider {
   switch (name) {
     case "tavily":
-      return createTavilyProvider({ apiKey });
+      return createTavilyProvider(options);
     case "brave":
-      return createBraveProvider({ apiKey });
+      return createBraveProvider(options);
     case "exa":
-      return createExaProvider({ apiKey });
+      return createExaProvider(options);
   }
 }
 

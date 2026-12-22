@@ -4,6 +4,7 @@ import {
   markdownToSlackBlocks,
   markdownToSlackMrkdwn,
 } from '#src/connectors/slack/mrkdwn.js';
+import { slackSafe } from '#src/notify/slack-safe.js';
 
 describe('markdownToSlackMrkdwn', () => {
   it('converts h1 headers to bold', () => {
@@ -221,5 +222,50 @@ describe('markdownToSlackMrkdwn', () => {
       const images = blocks.filter((b) => b.type === 'image');
       expect(images.map((i) => i.image_url)).toEqual(['https://x/1.png', 'https://x/2.png']);
     });
+  });
+});
+
+describe('markdownToSlackMrkdwn: Slack control sequences in the text', () => {
+  /** Every `<…>` sequence Slack would act on in the output. */
+  const controls = (s: string) => s.match(/<[^>]*>/g) ?? [];
+
+  it('escapes mentions, channel links and special mentions so Slack shows them as text', () => {
+    const out = markdownToSlackMrkdwn('hi <!channel> <!here> <!everyone> <@U123> <#C456|general> & more');
+    expect(controls(out)).toEqual([]);
+    expect(out).toContain('&lt;!channel&gt;');
+    expect(out).toContain('&lt;@U123&gt;');
+    expect(out).toContain('&amp; more');
+  });
+
+  it('escapes them inside inline and fenced code too', () => {
+    const out = markdownToSlackMrkdwn('`<!here>`\n```\n<@U1>\n```');
+    expect(controls(out)).toEqual([]);
+  });
+
+  it('builds a link only for an http(s) or mailto URL', () => {
+    expect(controls(markdownToSlackMrkdwn('[all](!channel) [ch](#C1) [u](@U1) ![x](!here)'))).toEqual([]);
+    expect(markdownToSlackMrkdwn('[ok](https://e.com/a)')).toBe('<https://e.com/a|ok>');
+  });
+
+  it('keeps a pipe or angle bracket in a link URL from ending the link early', () => {
+    const out = markdownToSlackMrkdwn('[x](https://e.com/a|Approve) [y](https://e.com/b><!channel)');
+    expect(controls(out).every((c) => /^<https:\/\/e\.com\/[^|]*\|[xy]>$/.test(c))).toBe(true);
+  });
+
+  it('leaves already-escaped text and an existing http link unchanged (safe to run twice)', () => {
+    const once = markdownToSlackMrkdwn('a &lt;!channel&gt; b [#1](https://gh/1) <https://gh/2|two> <!here>');
+    expect(markdownToSlackMrkdwn(once)).toBe(once);
+    expect(controls(once)).toEqual(['<https://gh/1|#1>', '<https://gh/2|two>']);
+  });
+
+  it('escapes a link URL\'s & once, whether or not the caller escaped it first', () => {
+    const md = 'Live run: [watch](https://ll.example/admin/?run=1&tab=runs)';
+    const expected = 'Live run: <https://ll.example/admin/?run=1&amp;tab=runs|watch>';
+    expect(markdownToSlackMrkdwn(md)).toBe(expected);
+    expect(markdownToSlackMrkdwn(slackSafe(md))).toBe(expected);
+  });
+
+  it('keeps a line-leading > as a quote', () => {
+    expect(markdownToSlackMrkdwn('> quoted')).toBe('> quoted');
   });
 });

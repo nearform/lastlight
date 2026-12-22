@@ -38,8 +38,8 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { spawn, execFile, execFileSync } from "child_process";
-import { DockerSandbox, repoCacheVolume, TERMINATE_AGENT_SCRIPT, TERMINATE_AGENT_TIMEOUT_MS } from "#src/sandbox/docker.js";
-import { repoCacheFor } from "#src/sandbox/index.js";
+import { DockerSandbox, pkgCacheVolume, repoCacheVolume, TERMINATE_AGENT_SCRIPT, TERMINATE_AGENT_TIMEOUT_MS } from "#src/sandbox/docker.js";
+import { pkgCacheFor, repoCacheFor } from "#src/sandbox/index.js";
 
 const mockSpawn = vi.mocked(spawn);
 const mockExecFileSync = vi.mocked(execFileSync);
@@ -255,6 +255,21 @@ describe("DockerSandbox.runAgent — prompt via stdin, not shell arg", () => {
     expect(fakeChild.stdin.write).toHaveBeenCalledWith("test prompt");
   });
 
+  it("sends the agent context in the frame with the flag — with or without pi secrets", async () => {
+    const agentContext = { path: "/home/agent/workspace/AGENTS.md", content: "PERSONA\nRULES" };
+    let p = manager.runAgent("task-001", "test prompt", { ...RUN, agentContext });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    expect((mockSpawn.mock.calls[0][1] as string[]).at(-1)).toContain("--stdin-secrets");
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith(`${JSON.stringify({ agentContext })}\ntest prompt`);
+
+    vi.clearAllMocks();
+    p = manager.runAgent("task-001", "test prompt", { ...RUN, agentContext, stdinSecrets: { K: "v" } });
+    process.nextTick(() => fakeChild.emit("close", 0));
+    await p;
+    expect(fakeChild.stdin.write).toHaveBeenCalledWith(`${JSON.stringify({ env: { K: "v" }, agentContext })}\ntest prompt`);
+  });
+
   it("refuses a pi secret whose name is not an env var name, without starting anything", async () => {
     await expect(
       manager.runAgent("task-001", "test prompt", { ...RUN, stdinSecrets: { "BAD NAME": "v" } }),
@@ -329,7 +344,7 @@ describe("DockerSandbox.readUsage — the container's own cgroup, read before rm
   });
 });
 
-describe("DockerSandbox.create — shared package cache (issue #107)", () => {
+describe("DockerSandbox.create — per-owner package cache (issue #107)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockExecFileSync.mockReturnValue("container-xyz\n");
@@ -342,35 +357,61 @@ describe("DockerSandbox.create — shared package cache (issue #107)", () => {
     return (call?.[1] as string[]) ?? [];
   }
 
-  it("mounts the shared cache volume and wires npm/pnpm/yarn env", async () => {
+  async function create(pkgCache?: { owner: string }): Promise<string[]> {
     const manager = new DockerSandbox({ imageName: "img", env: {} });
     await manager.create({
       taskId: "repo-1-pr-review",
       worktreePath: "/tmp/work",
       workspaceMount: { type: "bind", hostPath: "/tmp/work" },
+      pkgCache,
     });
-    const argv = dockerRunArgv();
-    expect(argv).toContain("lastlight_pkg-cache:/cache");
+    return dockerRunArgv();
+  }
+
+  it("mounts the owner's own cache volume and wires npm/pnpm/yarn/uv env", async () => {
+    const argv = await create({ owner: "acme" });
+    expect(argv).toContain(`${pkgCacheVolume("acme")}:/cache`);
+    expect(argv).not.toContain("lastlight_pkg-cache:/cache");
     expect(argv).toContain("npm_config_cache=/cache/npm");
     expect(argv).toContain("npm_config_store_dir=/cache/pnpm");
     expect(argv).toContain("YARN_CACHE_FOLDER=/cache/yarn");
+    expect(argv).toContain("UV_CACHE_DIR=/cache/uv");
   });
 
-  it("honours LASTLIGHT_PKG_CACHE_VOLUME override", async () => {
-    const prev = process.env.LASTLIGHT_PKG_CACHE_VOLUME;
-    process.env.LASTLIGHT_PKG_CACHE_VOLUME = "my-cache";
+  it("mounts no cache and points no package manager at /cache without an owner (a fork PR)", async () => {
+    const argv = await create(undefined);
+    expect(argv.some((a) => a.endsWith(":/cache"))).toBe(false);
+    expect(argv.some((a) => a.includes("=/cache/"))).toBe(false);
+  });
+
+  it("gives two owners two volumes, one owner one volume however it is cased", () => {
+    expect(pkgCacheVolume("acme")).toMatch(/^lastlight_pkg-cache-acme-[0-9a-f]{10}$/);
+    expect(pkgCacheVolume("acme")).not.toBe(pkgCacheVolume("other"));
+    expect(pkgCacheVolume("a.b")).not.toBe(pkgCacheVolume("a-b"));
+    expect(pkgCacheVolume("Acme")).toBe(pkgCacheVolume("acme"));
+    expect(pkgCacheVolume("Some.Org_x")).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/);
+  });
+
+  it("honours LASTLIGHT_PKG_CACHE_VOLUME_PREFIX", () => {
+    const prev = process.env.LASTLIGHT_PKG_CACHE_VOLUME_PREFIX;
+    process.env.LASTLIGHT_PKG_CACHE_VOLUME_PREFIX = "my-cache";
     try {
-      const manager = new DockerSandbox({ imageName: "img", env: {} });
-      await manager.create({
-        taskId: "t",
-        worktreePath: "/tmp/work",
-        workspaceMount: { type: "bind", hostPath: "/tmp/work" },
-      });
-      expect(dockerRunArgv()).toContain("my-cache:/cache");
+      expect(pkgCacheVolume("acme")).toMatch(/^my-cache-acme-[0-9a-f]{10}$/);
     } finally {
-      if (prev === undefined) delete process.env.LASTLIGHT_PKG_CACHE_VOLUME;
-      else process.env.LASTLIGHT_PKG_CACHE_VOLUME = prev;
+      if (prev === undefined) delete process.env.LASTLIGHT_PKG_CACHE_VOLUME_PREFIX;
+      else process.env.LASTLIGHT_PKG_CACHE_VOLUME_PREFIX = prev;
     }
+  });
+});
+
+describe("pkgCacheFor — which phases may use an owner's package cache", () => {
+  it("is the repo's owner for a same-repo phase", () => {
+    expect(pkgCacheFor({ owner: "acme", repo: "api" })).toEqual({ owner: "acme" });
+  });
+
+  it("is nothing for a fork PR or a phase with no repo", () => {
+    expect(pkgCacheFor({ owner: "acme", repo: "api", headFetchRef: "refs/pull/7/head" })).toBeUndefined();
+    expect(pkgCacheFor(undefined)).toBeUndefined();
   });
 });
 

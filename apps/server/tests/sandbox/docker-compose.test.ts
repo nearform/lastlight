@@ -1,18 +1,20 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "fs";
-import { resolve } from "path";
+import { execFileSync } from "child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
 import { parse } from "yaml";
 import {
   COREDNS_OPEN_IP,
   COREDNS_STRICT_IP,
   NGINX_OPEN_IP,
   NGINX_STRICT_IP,
-  OTEL_COLLECTOR_IP,
   OTEL_COLLECTOR_UID,
-  SANDBOX_EGRESS_IP_RANGE,
-  SANDBOX_EGRESS_SUBNET,
+  otelCollectorIp,
+  renderOtelCollectorConfig,
 } from "#src/sandbox/egress-firewall-config.js";
-import { MODEL_GATEWAY_IP } from "#src/sandbox/model-gateway.js";
+import { modelGatewayIp } from "#src/sandbox/model-gateway.js";
+import { SANDBOX_NETWORKS, type SandboxEgressMode } from "#src/sandbox/sandbox-networks.js";
 
 /**
  * Regression test for the sandbox egress network topology.
@@ -27,8 +29,12 @@ import { MODEL_GATEWAY_IP } from "#src/sandbox/model-gateway.js";
  *    network.** If they did, docker DNS would resolve compose service
  *    names (`agent`, `caddy`) from the firewall's perspective, and an
  *    unrestricted sandbox could ride the firewall into harness services.
- *    The firewalls live on `sandbox-egress` (ingress from sandboxes) and
+ *    The firewalls live on a sandbox network (ingress from sandboxes) and
  *    `proxy-egress` (outbound to internet) — never `internal`.
+ *
+ * 3. **Strict and open sandboxes share no firewall.** The open pair sits on
+ *    `sandbox-open` only, so a strict sandbox cannot dial the open firewall by
+ *    IP. Only the collector and the gateway are on both networks.
  */
 
 interface ComposeService {
@@ -38,6 +44,7 @@ interface ComposeService {
   user?: string;
   command?: string[] | string;
   volumes?: unknown[];
+  mem_limit?: string;
 }
 interface ComposeFile {
   services: Record<string, ComposeService>;
@@ -73,46 +80,78 @@ function ipv4OnNetwork(service: string, net: string): string | undefined {
   return undefined;
 }
 
+const MODES: SandboxEgressMode[] = ["strict", "open"];
+type Ipam = { internal?: boolean; ipam?: { config?: Array<{ subnet?: string; ip_range?: string }> } };
+
 describe("docker-compose egress topology", () => {
-  it("declares the three expected networks", () => {
+  it("declares the internal network, proxy-egress and the two sandbox networks", () => {
     expect(Object.keys(compose.networks).sort()).toEqual(
-      ["internal", "proxy-egress", "sandbox-egress"].sort(),
+      ["internal", "proxy-egress", "sandbox-open", "sandbox-strict"].sort(),
     );
   });
 
-  it("marks sandbox-egress as internal: true with the expected static subnet", () => {
-    const net = compose.networks["sandbox-egress"] as {
-      internal?: boolean;
-      ipam?: { config?: Array<{ subnet?: string }> };
-    };
-    expect(net?.internal).toBe(true);
-    // Subnet must match SANDBOX_EGRESS_SUBNET so the constants in
-    // egress-firewall-config.ts are valid IPs in that range.
-    const subnet = net?.ipam?.config?.[0]?.subnet;
-    expect(subnet).toBe(SANDBOX_EGRESS_SUBNET);
+  for (const mode of MODES) {
+    const plan = SANDBOX_NETWORKS[mode];
+    describe(plan.composeKey, () => {
+      const net = compose.networks[plan.composeKey] as Ipam;
+
+      it("is internal: true with the subnet and ip_range the harness constants assume", () => {
+        expect(net?.internal).toBe(true);
+        expect(net?.ipam?.config?.[0]?.subnet).toBe(plan.subnet);
+        expect(net?.ipam?.config?.[0]?.ip_range).toBe(plan.ipRange);
+      });
+
+      it("hands dynamic sandboxes addresses only from an ip_range that no static sidecar IP is in", () => {
+        const [base, bits] = plan.ipRange.split("/");
+        const first = Number(base.split(".")[3]);
+        const prefix = plan.subnet.split(".").slice(0, 3).join(".") + ".";
+        expect(Number(bits)).toBe(25);
+        for (const ip of [plan.corednsIp, plan.nginxIp, plan.otelCollectorIp, plan.modelGatewayIp]) {
+          expect(ip.startsWith(prefix)).toBe(true);
+          expect(Number(ip.split(".")[3])).toBeLessThan(first);
+        }
+        for (const [name, svc] of Object.entries(compose.services)) {
+          const addr = (svc as { networks?: Record<string, { ipv4_address?: string } | null> }).networks?.[
+            plan.composeKey
+          ]?.ipv4_address;
+          if (!addr) continue;
+          expect(addr.startsWith(prefix), name).toBe(true);
+          expect(Number(addr.split(".")[3]), name).toBeLessThan(first);
+        }
+      });
+    });
+  }
+
+  it("the two sandbox subnets do not overlap each other or the pre-split 172.30.0.0/24", () => {
+    const subnets = MODES.map((m) => SANDBOX_NETWORKS[m].subnet);
+    expect(new Set([...subnets, "172.30.0.0/24"]).size).toBe(3);
   });
 
-  it("hands dynamic sandboxes addresses only from an ip_range that no static sidecar IP is in", () => {
-    const net = compose.networks["sandbox-egress"] as {
-      ipam?: { config?: Array<{ ip_range?: string }> };
-    };
-    expect(net?.ipam?.config?.[0]?.ip_range).toBe(SANDBOX_EGRESS_IP_RANGE);
-    // 172.30.0.128/25 = .128–.255; every static address must sit below it.
-    const [base, bits] = SANDBOX_EGRESS_IP_RANGE.split("/");
-    const first = Number(base.split(".")[3]);
-    expect(Number(bits)).toBe(25);
-    for (const ip of [
-      COREDNS_STRICT_IP, COREDNS_OPEN_IP, NGINX_STRICT_IP, NGINX_OPEN_IP, OTEL_COLLECTOR_IP, MODEL_GATEWAY_IP,
-    ]) {
-      expect(ip.startsWith("172.30.0.")).toBe(true);
-      expect(Number(ip.split(".")[3])).toBeLessThan(first);
+  it("puts each firewall pair on its own network only", () => {
+    expect(networkNamesOf("coredns-strict").filter((n) => n.startsWith("sandbox-"))).toEqual(["sandbox-strict"]);
+    expect(networkNamesOf("nginx-egress-strict").filter((n) => n.startsWith("sandbox-"))).toEqual(["sandbox-strict"]);
+    expect(networkNamesOf("coredns-open").filter((n) => n.startsWith("sandbox-"))).toEqual(["sandbox-open"]);
+    expect(networkNamesOf("nginx-egress-open").filter((n) => n.startsWith("sandbox-"))).toEqual(["sandbox-open"]);
+  });
+
+  it("puts only the collector and the gateway on both sandbox networks", () => {
+    const onBoth = Object.keys(compose.services)
+      .filter((name) => {
+        const nets = networkNamesOf(name);
+        return nets.includes("sandbox-strict") && nets.includes("sandbox-open");
+      })
+      .sort();
+    expect(onBoth).toEqual(["model-gateway", "otel-collector"]);
+    for (const mode of MODES) {
+      const key = SANDBOX_NETWORKS[mode].composeKey;
+      expect(ipv4OnNetwork("otel-collector", key)).toBe(otelCollectorIp(mode));
+      expect(ipv4OnNetwork("model-gateway", key)).toBe(modelGatewayIp(mode));
     }
-    // and every static ipv4_address in the file is one of those
-    for (const [name, svc] of Object.entries(compose.services)) {
-      const addr = (svc as { networks?: Record<string, { ipv4_address?: string } | null> }).networks?.[
-        "sandbox-egress"
-      ]?.ipv4_address;
-      if (addr) expect(Number(addr.split(".")[3]), name).toBeLessThan(first);
+  });
+
+  it("no service is still on the pre-split sandbox-egress network", () => {
+    for (const name of Object.keys(compose.services)) {
+      expect(networkNamesOf(name), name).not.toContain("sandbox-egress");
     }
   });
 
@@ -135,8 +174,8 @@ describe("docker-compose egress topology", () => {
         expect(nets).not.toContain("internal");
       });
 
-      it("attaches to sandbox-egress (so sandboxes can reach it)", () => {
-        expect(nets).toContain("sandbox-egress");
+      it("attaches to a sandbox network (so sandboxes can reach it)", () => {
+        expect(nets.some((n) => n === "sandbox-strict" || n === "sandbox-open")).toBe(true);
       });
     });
   }
@@ -150,17 +189,14 @@ describe("docker-compose egress topology", () => {
   describe("otel-collector", () => {
     const nets = networkNamesOf("otel-collector");
 
-    it("is dual-homed on sandbox-egress (ingress from sandboxes) + proxy-egress (outbound to backend)", () => {
-      expect(nets).toContain("sandbox-egress");
+    it("is on both sandbox networks (ingress from sandboxes) + proxy-egress (outbound to backend)", () => {
+      expect(nets).toContain("sandbox-strict");
+      expect(nets).toContain("sandbox-open");
       expect(nets).toContain("proxy-egress");
     });
 
     it("does NOT attach to the harness `internal` network (can't bridge a sandbox into harness services)", () => {
       expect(nets).not.toContain("internal");
-    });
-
-    it("uses the static IP the harness bakes into the sandbox OTLP endpoint", () => {
-      expect(ipv4OnNetwork("otel-collector", "sandbox-egress")).toBe(OTEL_COLLECTOR_IP);
     });
 
     it("does NOT force root — runs as the image's non-root UID", () => {
@@ -169,6 +205,14 @@ describe("docker-compose egress topology", () => {
       // without root. If this ever regresses to `user: "0:0"`, we'd be running
       // a sandbox-facing service as root unnecessarily.
       expect(compose.services["otel-collector"]?.user).toBeUndefined();
+    });
+
+    it("has a memory cap above the memory_limiter's limit (a flood is refused, not grown into host memory)", () => {
+      const raw = compose.services["otel-collector"]?.mem_limit;
+      expect(raw).toMatch(/^\d+m$/);
+      const capMib = Number(raw!.slice(0, -1));
+      const cfg = parse(renderOtelCollectorConfig({ active: false })) as { processors: { memory_limiter: { limit_mib: number } } };
+      expect(capMib).toBeGreaterThan(cfg.processors.memory_limiter.limit_mib);
     });
   });
 
@@ -191,18 +235,19 @@ describe("docker-compose egress topology", () => {
   });
 
   it("static IPs match the constants the harness bakes into the generated configs", () => {
-    expect(ipv4OnNetwork("coredns-strict", "sandbox-egress")).toBe(COREDNS_STRICT_IP);
-    expect(ipv4OnNetwork("coredns-open", "sandbox-egress")).toBe(COREDNS_OPEN_IP);
-    expect(ipv4OnNetwork("nginx-egress-strict", "sandbox-egress")).toBe(NGINX_STRICT_IP);
-    expect(ipv4OnNetwork("nginx-egress-open", "sandbox-egress")).toBe(NGINX_OPEN_IP);
+    expect(ipv4OnNetwork("coredns-strict", "sandbox-strict")).toBe(COREDNS_STRICT_IP);
+    expect(ipv4OnNetwork("coredns-open", "sandbox-open")).toBe(COREDNS_OPEN_IP);
+    expect(ipv4OnNetwork("nginx-egress-strict", "sandbox-strict")).toBe(NGINX_STRICT_IP);
+    expect(ipv4OnNetwork("nginx-egress-open", "sandbox-open")).toBe(NGINX_OPEN_IP);
   });
 
   for (const svc of HARNESS_SERVICES) {
-    it(`harness service \`${svc}\` does NOT attach to proxy-egress or sandbox-egress`, () => {
+    it(`harness service \`${svc}\` does NOT attach to proxy-egress or a sandbox network`, () => {
       // Keeps the egress fabric isolated from anything carrying secrets.
       const nets = networkNamesOf(svc);
       expect(nets).not.toContain("proxy-egress");
-      expect(nets).not.toContain("sandbox-egress");
+      expect(nets).not.toContain("sandbox-strict");
+      expect(nets).not.toContain("sandbox-open");
     });
   }
 
@@ -220,8 +265,9 @@ describe("docker-compose egress topology", () => {
   describe("model-gateway", () => {
     const nets = networkNamesOf("model-gateway");
 
-    it("is dual-homed on sandbox-egress (172.30.0.40) + proxy-egress", () => {
-      expect(nets).toContain("sandbox-egress");
+    it("is on both sandbox networks + proxy-egress", () => {
+      expect(nets).toContain("sandbox-strict");
+      expect(nets).toContain("sandbox-open");
       expect(nets).toContain("proxy-egress");
     });
 
@@ -229,26 +275,8 @@ describe("docker-compose egress topology", () => {
       expect(nets).not.toContain("internal");
     });
 
-    it("static IP matches MODEL_GATEWAY_IP", () => {
-      expect(ipv4OnNetwork("model-gateway", "sandbox-egress")).toBe(MODEL_GATEWAY_IP);
-    });
-
-    it("mounts only the proxy config directory, read-only — not the whole agent-data volume", () => {
-      // The gateway holds the provider key; it must not also see sessions,
-      // clones, or the credential store under /app/data.
-      const volumes = compose.services["model-gateway"]?.volumes ?? [];
-      expect(volumes).toHaveLength(1);
-      expect(volumes[0]).toMatchObject({
-        type: "volume",
-        source: "agent-data",
-        target: "/app/data/proxy",
-        read_only: true,
-        volume: { subpath: "proxy" },
-      });
-    });
-
-    it("is opt-in behind the model-gateway profile (no config to load without a gateway provider)", () => {
-      expect((compose.services["model-gateway"] as { profiles?: string[] })?.profiles).toEqual(["model-gateway"]);
+    it("runs by default, not behind a compose profile (docker keys go through it unless opted out)", () => {
+      expect((compose.services["model-gateway"] as { profiles?: string[] })?.profiles).toBeUndefined();
     });
 
     it("runs nginx with /app/data/proxy/model-gateway.conf", () => {
@@ -262,8 +290,111 @@ describe("docker-compose egress topology", () => {
     });
   });
 
+  // Every sandbox-reachable sidecar reads only its config: none may see the
+  // state DB, sessions, clones or the credential store under /app/data.
+  // Which subdirectory each one mounts is pinned in sidecar-config-dirs.test.ts.
+  it.each(["model-gateway", "otel-collector", ...FIREWALL_SERVICES])(
+    "%s mounts only its own config directory under proxy/, read-only — not the whole agent-data volume",
+    (svc) => {
+      const volumes = compose.services[svc]?.volumes ?? [];
+      expect(volumes).toHaveLength(1);
+      expect(volumes[0]).toMatchObject({
+        type: "volume",
+        source: "agent-data",
+        target: "/app/data/proxy",
+        read_only: true,
+        volume: { subpath: expect.stringMatching(/^proxy\/[a-z]+$/) },
+      });
+    },
+  );
+
+  it("pins the nginx image the open firewall's njs guard was checked against", () => {
+    expect((compose.services["nginx-egress-open"] as { image?: string })?.image).toBe("nginx:1.31-alpine");
+  });
+
   it("egress-init also writes the model gateway config", () => {
     const command = JSON.stringify(compose.services["egress-init"]?.command);
     expect(command).toContain("writeModelGatewayConfig(d,process.env,c.sandbox)");
+  });
+});
+
+/**
+ * The internet-facing Caddy container gets only DOMAIN, never the shared
+ * secrets file. A one-shot `caddy-env` (no network) reads the secrets file
+ * through compose's own env_file parsing and writes DOMAIN alone to a volume;
+ * Caddy's entrypoint exports it from there.
+ */
+describe("caddy env", () => {
+  type Svc = {
+    env_file?: unknown;
+    environment?: unknown;
+    entrypoint?: string[];
+    volumes?: string[];
+    depends_on?: Record<string, { condition?: string }>;
+    network_mode?: string;
+    networks?: unknown;
+    ports?: unknown;
+    restart?: string;
+  };
+  const caddy = compose.services.caddy as Svc;
+  const caddyEnv = compose.services["caddy-env"] as Svc;
+
+  /** A compose `$$` is a literal `$` once compose has interpolated the file. */
+  const shellOf = (svc: Svc): string => {
+    const ep = svc.entrypoint ?? [];
+    expect(ep.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    return ep[2].replaceAll("$$", "$");
+  };
+
+  it("caddy has no env_file and no environment beyond what its entrypoint sets", () => {
+    expect(caddy.env_file).toBeUndefined();
+    expect(caddy.environment).toBeUndefined();
+  });
+
+  it("caddy-env reads the secrets file but has no network and no ports, and caddy waits for it", () => {
+    expect(JSON.stringify(caddyEnv.env_file)).toContain("./instance/secrets/.env");
+    expect(caddyEnv.network_mode).toBe("none");
+    expect(caddyEnv.networks).toBeUndefined();
+    expect(caddyEnv.ports).toBeUndefined();
+    expect(caddyEnv.restart).toBe("no");
+    expect(caddy.depends_on?.["caddy-env"]?.condition).toBe("service_completed_successfully");
+    expect(caddyEnv.volumes).toContain("caddy-env:/out");
+    expect(caddy.volumes).toContain("caddy-env:/run/caddy-env:ro");
+  });
+
+  it("passes DOMAIN, and only DOMAIN, from caddy-env through to caddy's process env", () => {
+    const dir = mkdtempSync(join(tmpdir(), "caddy-env-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      // Stand-in for the caddy binary: prints the env it was exec'd with.
+      writeFileSync(join(bin, "caddy"), "#!/bin/sh\nenv\n", { mode: 0o755 });
+      const writer = shellOf(caddyEnv).replaceAll("/out/", `${dir}/`);
+      execFileSync("/bin/sh", ["-c", writer], {
+        env: { PATH: process.env.PATH, DOMAIN: "bot.example.com", GITHUB_APP_PRIVATE_KEY: "secret" },
+      });
+      expect(readFileSync(join(dir, "domain"), "utf-8")).toBe("bot.example.com");
+
+      const reader = shellOf(caddy).replaceAll("/run/caddy-env/", `${dir}/`);
+      const out = execFileSync("/bin/sh", ["-c", reader], {
+        env: { PATH: `${bin}:${process.env.PATH}` },
+        encoding: "utf-8",
+      });
+      expect(out.split("\n")).toContain("DOMAIN=bot.example.com");
+      expect(out).not.toContain("secret");
+
+      // Unset or empty DOMAIN stays unset in caddy: Caddy substitutes a set but
+      // empty variable as empty, so only unset reaches the Caddyfile's
+      // `{$DOMAIN:localhost}` fallback.
+      execFileSync("/bin/sh", ["-c", writer], { env: { PATH: process.env.PATH } });
+      expect(readFileSync(join(dir, "domain"), "utf-8")).toBe("");
+      const noDomain = execFileSync("/bin/sh", ["-c", reader], {
+        env: { PATH: `${bin}:${process.env.PATH}` },
+        encoding: "utf-8",
+      });
+      expect(noDomain).not.toMatch(/^DOMAIN=/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

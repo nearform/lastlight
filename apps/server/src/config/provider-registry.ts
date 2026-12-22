@@ -92,8 +92,8 @@ export function providerEndpointOverrides(): Record<string, WireEndpoint> | unde
   const { endpoints } = current;
   if (endpoints.length === 0) return undefined;
   const out: Record<string, WireEndpoint> = {};
-  // One id per call: each caller prepares one run, and every model call in that
-  // run shares it, so the gateway can reuse the run's prompt cache.
+  // One id per call: each caller prepares one agent step, and every model call in
+  // that step shares it, so the gateway can reuse its prompt cache.
   const sessionId = `lastlight-${randomUUID()}`;
   for (const e of endpoints) {
     const headers = e.sessionHeader ? { ...e.headers, [e.sessionHeader]: sessionId } : e.headers;

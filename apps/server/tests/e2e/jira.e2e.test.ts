@@ -7,7 +7,7 @@
  *    that thread gets its reply in the same thread;
  *  - the trigger label → `answer`, unclassified → its "Researching…" start
  *    message and the answer, both on the ticket;
- *  - a mention asking for something Jira can't start yet (build) → a short
+ *  - a mention asking for something Jira can't start yet (review) → a short
  *    "isn't available from Jira yet" note and no run;
  *  - a delivery with the wrong signature → 401, counted on the admin
  *    dashboard's Jira health endpoint (plan §11).
@@ -37,16 +37,16 @@ const LABELLED = {
   description: "Before we upgrade, which OAuth library does the login service depend on?",
   labels: ["lastlight"],
 };
-const BUILD_ASK = { key: "KAN-3", summary: "Add a dark mode", description: "Users keep asking for it." };
+const REVIEW_ASK = { key: "KAN-3", summary: "Dark mode PR", description: "The dark mode PR is up." };
 
 const REPLY = "The slow step is the session lookup: it scans every session row. An index on `user_id` would fix it.";
 const FOLLOW_UP = "The `sessions` table.";
 const ANSWER = "The login service depends on `openid-client` (see `package.json`).";
 
-/** The screener says clean; a build ask classifies BUILD, anything else QUESTION. */
+/** The screener says clean; a review ask classifies REVIEW, anything else QUESTION. */
 const helperLlm: HelperLlmResponder = ({ system, user }) => {
   if (/INJECTION:/.test(system)) return "INJECTION: NO\nREASON: NONE";
-  const intent = /dark mode|build/i.test(user) ? "BUILD" : "QUESTION";
+  const intent = /review/i.test(user) ? "REVIEW" : "QUESTION";
   return `INTENT: ${intent}\nREPO: NONE\nISSUE: NONE\nREASON: NONE`;
 };
 
@@ -136,26 +136,56 @@ for (const twin of twins("jira-issue-comment", issueComment)) {
       // (A script key's `calls` span every session on it, so this run's turn is the last.)
       const prompt = turn.calls.at(-1)!.prompt;
       expect(prompt).toContain("Earlier comments, oldest first:");
-      expect(prompt).toContain(`Reply from You (Last Light):\n    ${REPLY}`);
+      expect(prompt).toContain(`Reply from You (Last Light):\n    > ${REPLY}`);
       expect(prompt).toContain("which table?");
       await eventually(
         () => expect(jira.botRepliesOn(ASKED.key).at(-1)).toEqual({ markdown: FOLLOW_UP, parentId: root }),
         "the follow-up in the same thread",
       );
 
+      // A person's mention is a real mention node on the ticket, read back as `@<account>`.
       const history = await h.recordHistory();
       expect(history.runs.map((r) => r.workflow)).toEqual(["issue-comment", "issue-comment"]);
       expect(history.jira).toEqual([
         {
           key: ASKED.key,
           comments: [
-            { from: ALICE.accountId, markdown: `${MENTION} why is login slow?` },
+            { from: ALICE.accountId, markdown: `@${JIRA_BOT_ACCOUNT_ID} why is login slow?` },
             { from: "bot", markdown: REPLY, inThread: 0 },
-            { from: ALICE.accountId, markdown: `${MENTION} which table?`, inThread: 0 },
+            { from: ALICE.accountId, markdown: `@${JIRA_BOT_ACCOUNT_ID} which table?`, inThread: 0 },
             { from: "bot", markdown: FOLLOW_UP, inThread: 0 },
           ],
         },
       ]);
+    });
+
+    it("names the bot by its Jira account when it suggests a command (#639)", async () => {
+      const jira = h.jira!;
+      // What the agent writes when it follows the skill: the command with the prompt's botMention.
+      // A token for anyone else (an injected ticket could ask for one) must not notify them.
+      const suggest = `To start one, comment \`${MENTION} build\` on this ticket. cc [~accountid:${ALICE.accountId}]`;
+      const turn = registerScript("comment", [{ text: suggest, usage: { input: 900, output: 30 } }]);
+      const asked = jira.addHumanComment(ASKED.key, ALICE.accountId, `${MENTION} how do I get you to fix it?`);
+      const earlier = new Set((await h.runs()).map((r) => r.id));
+
+      await h.deliverJiraWebhook(
+        jiraCommentCreated(ASKED.key, { id: asked.id, body: `${MENTION} how do I get you to fix it?`, author: ALICE }),
+      );
+      const run = await h.waitForRun(
+        (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+        { label: "the third issue-comment to finish" },
+      );
+      expect(run.status).toBe("succeeded");
+      turn.assertConsumed();
+      // On a Jira run the bot's handle is its Jira account, as a mention token…
+      expect(turn.calls.at(-1)!.prompt).toContain(`botMention: ${MENTION}`);
+      // …which the ticket gets as a real mention beside the command, not the token as text.
+      await eventually(() => {
+        const reply = jira.botRepliesOn(ASKED.key).at(-1)!.markdown;
+        expect(reply).toBe(
+          `To start one, comment @${JIRA_BOT_ACCOUNT_ID} \`build\` on this ticket. cc [~accountid:${ALICE.accountId}]`,
+        );
+      }, "the reply naming the bot");
     });
   });
 }
@@ -217,7 +247,7 @@ describe("e2e: jira (no run)", () => {
   beforeAll(async () => {
     h = await startHarness({
       scenario: "jira",
-      jira: { tickets: [ASKED, LABELLED, BUILD_ASK], allowedAccountIds: [ALICE.accountId] },
+      jira: { tickets: [ASKED, LABELLED, REVIEW_ASK], allowedAccountIds: [ALICE.accountId] },
       helperLlm,
     });
   });
@@ -227,17 +257,17 @@ describe("e2e: jira (no run)", () => {
     await h?.stop();
   });
 
-  it("tells the ticket a build isn't available from Jira yet, and starts no run", async () => {
+  it("tells the ticket a review isn't available from Jira yet, and starts no run", async () => {
     const jira = h.jira!;
     const before = (await h.runs()).length;
-    const asked = jira.addHumanComment(BUILD_ASK.key, ALICE.accountId, `${MENTION} please build dark mode`);
+    const asked = jira.addHumanComment(REVIEW_ASK.key, ALICE.accountId, `${MENTION} please review the dark mode PR`);
 
     await h.deliverJiraWebhook(
-      jiraCommentCreated(BUILD_ASK.key, { id: asked.id, body: `${MENTION} please build dark mode`, author: ALICE }),
+      jiraCommentCreated(REVIEW_ASK.key, { id: asked.id, body: `${MENTION} please review the dark mode PR`, author: ALICE }),
     );
 
     await eventually(() => {
-      const posted = jira.botRepliesOn(BUILD_ASK.key);
+      const posted = jira.botRepliesOn(REVIEW_ASK.key);
       expect(posted).toHaveLength(1);
       expect(posted[0]!.markdown).toMatch(/isn't available from Jira yet/);
       expect(posted[0]!.parentId).toBe(asked.id);

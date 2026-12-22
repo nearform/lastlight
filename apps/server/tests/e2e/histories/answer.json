@@ -23,7 +23,7 @@
   "github": [
     "POST /repos/acme/widgets/issues/9/reactions",
     "POST /repos/acme/widgets/issues/9/comments",
-    "POST /repos/acme/widgets/issues/9/labels",
-    "POST /repos/acme/widgets/issues/9/comments"
+    "POST /repos/acme/widgets/issues/9/comments",
+    "POST /repos/acme/widgets/issues/9/labels"
   ]
 }

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runCli } from "../src/cli.js";
-import { lineHash } from "../src/review-delta.js";
+import { lineHashesOf } from "../src/review-delta.js";
 import { EXIT_DEGRADED, EXIT_OK } from "../src/errors.js";
 import { checkFindings } from "../src/findings.js";
 import {
@@ -35,6 +35,9 @@ const at = (path: string, line: number, unitId: string) => ({
   unitId,
 });
 
+/** `src/a.ts` as the prior review saw it: the head file's first 100 lines. */
+const fileA = Array.from({ length: 100 }, (_, i) => `const line${i + 1} = ${i + 1};`);
+
 /** A checkout with `src/a.ts` (60 lines) and a hypothesis set giving two sites in it. */
 function workspace(): { repo: string; dir: string } {
   const repo = mkdtempSync(join(tmpdir(), "ll-site-review-"));
@@ -51,6 +54,12 @@ function workspace(): { repo: string; dir: string } {
   };
   for (const [family, list] of Object.entries(rows))
     writeFileSync(join(dir, "hypotheses", `${family}.jsonl`), `${list.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  // A units document with no coverage gap; the convergence tests below
+  // replace it with units of their own.
+  writeFileSync(
+    join(dir, "units.json"),
+    JSON.stringify({ units: [], degraded: [{ extractor: "units", reason: "nothing to survey: fixture" }], skipped: [], uncovered: [] }),
+  );
   return { repo, dir };
 }
 
@@ -416,6 +425,71 @@ describe("sites --check-select and --finalize", () => {
     expect(s.notes.join("\n")).toMatch(/site-002 \(missing\)/);
   });
 
+  it("never approves over a must-fix the PR's discussion already raised, though it stays internal", () => {
+    const raised = (importance: string) => {
+      const ws = workspace();
+      writeSitePlan(ws.dir);
+      writeFindings(ws.dir, "site-001", [finding("site-001", 12)]);
+      writeFindings(ws.dir, "site-002", [provenNone(ws.dir, "site-002")]);
+      writeSiteMerge(ws.dir, ws.repo);
+      writeFileSync(
+        join(ws.dir, "sites", "selected.json"),
+        JSON.stringify({ items: [{ findings: ["F1"], title: "Inverted guard", importance, alreadyRaised: "a comment on the PR" }] }),
+      );
+      const r = finalizeSiteFindings({ dir: ws.dir, repo: ws.repo });
+      const doc = JSON.parse(readFileSync(join(ws.dir, "findings.json"), "utf8"));
+      return { r, doc };
+    };
+    const mustFix = raised("must-fix");
+    expect(mustFix.doc.findings[0]).toMatchObject({ tier: "internal", importance: "must-fix" });
+    expect(mustFix.r).toMatchObject({ posted: 0, event: "COMMENT" });
+    expect(mustFix.doc.event).toBe("COMMENT");
+    // A worth-mentioning point already raised does not hold the approval.
+    expect(raised("worth-mentioning").r).toMatchObject({ posted: 0, event: "APPROVE" });
+  });
+
+  it("never approves over a units coverage gap, or without a units document", () => {
+    const answered = (): { repo: string; dir: string } => {
+      const ws = workspace();
+      writeSitePlan(ws.dir);
+      writeFindings(ws.dir, "site-001", [provenNone(ws.dir, "site-001")]);
+      writeFindings(ws.dir, "site-002", [provenNone(ws.dir, "site-002")]);
+      writeSiteMerge(ws.dir, ws.repo);
+      return ws;
+    };
+    // The baseline: every area answered, no gap.
+    const clean = answered();
+    expect(finalizeSiteFindings({ dir: clean.dir, repo: clean.repo }).event).toBe("APPROVE");
+
+    // A changed file no unit covers.
+    const gap = answered();
+    writeFileSync(
+      join(gap.dir, "units.json"),
+      JSON.stringify({
+        units: [{ kind: "module", file: "src/a.ts", key: "src/a.ts::module", lines: [1, 20], touched: 2, risk: "medium", id: "u1" }],
+        degraded: [{ extractor: "units", reason: "deploy.sh changed but no unit covers it" }],
+        skipped: [{ file: "deploy.sh", reason: "minified / bundled" }],
+        uncovered: [{ file: "deploy.sh", reason: "minified / bundled" }],
+      }),
+    );
+    const g = finalizeSiteFindings({ dir: gap.dir, repo: gap.repo });
+    expect(g.event).toBe("COMMENT");
+    expect(g.notes.join("\n")).toContain("deploy.sh");
+
+    // No units document at all.
+    const none = answered();
+    rmSync(join(none.dir, "units.json"));
+    expect(finalizeSiteFindings({ dir: none.dir, repo: none.repo }).event).toBe("COMMENT");
+
+    // An empty document that is not "nothing to survey" (the phase died).
+    const died = answered();
+    writeFileSync(
+      join(died.dir, "units.json"),
+      JSON.stringify({ units: [], coverage: "none", degraded: [{ extractor: "units", reason: "process exited 137" }] }),
+    );
+    expect(finalizeSiteFindings({ dir: died.dir, repo: died.repo }).event).toBe("COMMENT");
+  });
+
   it("does not let a dead pair slot hold back an approval its primary earned", () => {
     const ws = workspace();
     writeSitePlan(ws.dir, { pair: true, slots: 16 });
@@ -563,8 +637,8 @@ describe("re-review: scoping, the convergence gate and coverage", () => {
     const ws = workspace();
     writeUnits(ws.dir, units.map((u) => ({ ...u, risk })));
     if (withPrior) {
-      const lines = Array.from({ length: 100 }, (_, i) => lineHash(`const line${i + 1} = ${i + 1};`)).join("");
-      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines } }));
+      const lines = lineHashesOf("src/a.ts", fileA, [[1, 100]]);
+      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines }, lineHashFormat: 2 }));
     }
     writePlan(ws.dir);
     writeFindings(ws.dir, "site-001", [finding("site-001", 12, { importance })]);
@@ -616,8 +690,8 @@ describe("re-review: scoping, the convergence gate and coverage", () => {
     const only = (importance: string, risk: string) => {
       const ws = workspace();
       writeUnits(ws.dir, reached().map((u) => ({ ...u, risk })));
-      const lines = Array.from({ length: 100 }, (_, i) => lineHash(`const line${i + 1} = ${i + 1};`)).join("");
-      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines } }));
+      const lines = lineHashesOf("src/a.ts", fileA, [[1, 100]]);
+      writeFileSync(join(ws.dir, "prior-review.json"), JSON.stringify({ version: 1, head: "prior", units: [], files: { "src/a.ts": lines }, lineHashFormat: 2 }));
       writePlan(ws.dir);
       writeFindings(ws.dir, "site-001", [finding("site-001", 12, { importance })]);
       writeFindings(ws.dir, "site-002", [provenNone(ws.dir, "site-002")]);

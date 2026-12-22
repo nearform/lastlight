@@ -57,9 +57,15 @@ src/
   index.ts                Public library API: run, RunResult, sinks, types.
   run.ts                  Programmatic entry: run() — builds CollectorSink, returns RunResult.
   args.ts                 Flag parser. Source of truth for the CLI surface.
-  stdin.ts                Stdin slurp + splitSecretsFrame() — the --stdin-secrets
-                          first-line `{"env":{…}}` frame (MCP secrets kept out of
-                          /proc/<pid>/environ); errors never quote the input.
+  stdin.ts                Stdin slurp + splitSecretsFrame()/applySecretsFrame() —
+                          the --stdin-secrets first-line frame: `env` (MCP secrets
+                          kept out of /proc/<pid>/environ) and `agentContext`
+                          (the caller's persona); errors never quote the input.
+  agent-context.ts        withAgentContext() — places a caller's persona TEXT in
+                          pi's context-file list where a file at its `path` would
+                          sit (agentsFilesOverride), replacing that directory's
+                          file. How lastlight delivers its persona without
+                          writing AGENTS.md into the agent-writable workspace.
   emitter.ts              Sink abstraction (Stdout/Collector/Tee) + Emitter.
                           The runner emits through this; CLI and run() wire different sinks.
   models.ts               "provider/id" → getModel(provider, id) from pi-ai, plus
@@ -126,7 +132,10 @@ src/
     client.ts             Octokit wrapper with retry/backoff (ported from mcp-github-app).
     credentials.ts        gitAuthEnv() — github.com-scoped http.extraheader (GIT_CONFIG_*), no on-disk file.
     profiles.ts           4 profile names → tool name allowlists.
-    tools.ts              36 defineTool() registrations, github_ prefix.
+    tools.ts              36 defineTool() registrations, github_ prefix. Every
+                          schema is closed (StrictObject); undeclared keys are
+                          refused. The merge tools take only the run's PRs.
+    merge-targets.ts      AGENTIC_PI_MERGE_TARGETS name + parser (dependency-free).
   extensions/web-search/  Optional web_search / web_fetch via Tavily/Brave/Exa,
                           with SSRF-safe fetch + rate limiting.
   extensions/file-search/ Bundles FFF (@ff-labs/pi-fff), a Rust-backed fuzzy

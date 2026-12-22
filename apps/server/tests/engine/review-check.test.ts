@@ -44,15 +44,26 @@ function fakeGithub(over: Record<string, unknown> = {}) {
     createCheckRun: vi.fn().mockResolvedValue(4242),
     updateCheckRun: vi.fn().mockResolvedValue(undefined),
     getLatestBotReview: vi.fn().mockResolvedValue(null),
+    getPullRequestReview: vi.fn().mockResolvedValue(null),
     ...over,
   } as any;
 }
 
-/** A minimal run-store double that actually stores scratch. */
+/** A minimal run-store double that actually stores scratch, and an activity log of recorded review posts. */
 function fakeDb() {
   const rows = new Map<string, WorkflowRun>();
+  const posts: Array<{ id: string; action: string; outcome: string; targetType: string; targetId: string; detail: Record<string, unknown> }> = [];
   const store = {
     rows,
+    posts,
+    activity: {
+      list: vi.fn(async (q: { action?: string; targetType?: string; targetId?: string }) => ({
+        activity: posts
+          .filter((p) => (!q.action || p.action === q.action) && (!q.targetType || p.targetType === q.targetType) && (!q.targetId || p.targetId === q.targetId))
+          .sort((a, b) => (a.id < b.id ? 1 : -1)),
+        total: posts.length,
+      })),
+    },
     runs: {
       getRun: vi.fn((id: string) => rows.get(id) ?? null),
       getByTrigger: vi.fn(
@@ -203,8 +214,12 @@ describe("concludeReviewCheck — the terminal transition", () => {
     scratch: Record<string, unknown> = {
       reviewCheck: { checkRunId: 4242, owner: "cliftonc", repo: "lastlight", headSha: "sha-1" },
     },
+    recorded: Array<{ runId: string; reviewId: number }> = [{ runId: "run-1", reviewId: 555 }],
   ) {
     const db = fakeDb();
+    recorded.forEach((r, i) =>
+      db.posts.push({ id: `a${i}`, action: "review.post", outcome: "ok", targetType: "pr", targetId: "cliftonc/lastlight#8", detail: { runId: r.runId, headSha: "sha-1", reviewId: r.reviewId } }),
+    );
     const run = makeRun({ scratch, status });
     db.rows.set(run.id, run);
     await concludeReviewCheck(db, run, status, { github, botLogin: "last-light[bot]" });
@@ -213,7 +228,7 @@ describe("concludeReviewCheck — the terminal transition", () => {
 
   it("reads the conclusion from the review we actually POSTED, not from the exit code", async () => {
     const github = fakeGithub({
-      getLatestBotReview: vi.fn().mockResolvedValue({ state: "APPROVED", body: "lgtm" }),
+      getPullRequestReview: vi.fn().mockResolvedValue({ state: "APPROVED", body: "lgtm", commitId: "sha-1" }),
     });
     await conclude("succeeded", github);
     expect(github.updateCheckRun).toHaveBeenCalledWith(
@@ -222,20 +237,35 @@ describe("concludeReviewCheck — the terminal transition", () => {
       4242,
       expect.objectContaining({ status: "completed", conclusion: "success" }),
     );
+    // The review this run recorded posting, fetched by its id.
+    expect(github.getPullRequestReview).toHaveBeenCalledWith("cliftonc", "lastlight", 8, 555);
+    expect(github.getLatestBotReview).not.toHaveBeenCalled();
+  });
+
+  it("ignores a bot review this run did not record: no recorded id is NEUTRAL, whatever is on the head", async () => {
+    const github = fakeGithub({
+      getLatestBotReview: vi.fn().mockResolvedValue({ state: "APPROVED", body: "lgtm" }),
+      getPullRequestReview: vi.fn().mockResolvedValue({ state: "APPROVED", body: "lgtm", commitId: "sha-1" }),
+    });
+    // Another run's recorded review on the PR does not count either.
+    await conclude("succeeded", github, undefined, [{ runId: "run-other", reviewId: 777 }]);
+    expect(github.updateCheckRun.mock.calls[0][3].conclusion).toBe("neutral");
+    expect(github.getPullRequestReview).not.toHaveBeenCalled();
+  });
+
+  it("a recorded review submitted against another head than the check's is NEUTRAL", async () => {
     // Pinned to the SHA the check was created against — a rebase mid-review
     // produces a NEW head with its own check, it does not retro-judge this one.
-    expect(github.getLatestBotReview).toHaveBeenCalledWith(
-      "cliftonc",
-      "lastlight",
-      8,
-      "sha-1",
-      "last-light[bot]",
-    );
+    const github = fakeGithub({
+      getPullRequestReview: vi.fn().mockResolvedValue({ state: "APPROVED", body: "lgtm", commitId: "sha-2" }),
+    });
+    await conclude("succeeded", github);
+    expect(github.updateCheckRun.mock.calls[0][3].conclusion).toBe("neutral");
   });
 
   it("maps CHANGES_REQUESTED to a failing check", async () => {
     const github = fakeGithub({
-      getLatestBotReview: vi.fn().mockResolvedValue({ state: "CHANGES_REQUESTED", body: "no" }),
+      getPullRequestReview: vi.fn().mockResolvedValue({ state: "CHANGES_REQUESTED", body: "no", commitId: "sha-1" }),
     });
     await conclude("succeeded", github);
     expect(github.updateCheckRun.mock.calls[0][3].conclusion).toBe("failure");
@@ -246,7 +276,7 @@ describe("concludeReviewCheck — the terminal transition", () => {
     // say) must not claim a verdict it never gave — and `neutral` passes branch
     // protection, so it never blocks a merge either.
     const github = fakeGithub();
-    await conclude("succeeded", github);
+    await conclude("succeeded", github, undefined, []);
     expect(github.updateCheckRun.mock.calls[0][3].conclusion).toBe("neutral");
   });
 
@@ -267,7 +297,7 @@ describe("concludeReviewCheck — the terminal transition", () => {
       conclusion: "cancelled",
     });
     // No review lookup: a cancelled run posted nothing by definition.
-    expect(github.getLatestBotReview).not.toHaveBeenCalled();
+    expect(github.getPullRequestReview).not.toHaveBeenCalled();
   });
 
   it("clears the ref BEFORE the network call, so a second terminal notice is a no-op", async () => {
@@ -286,7 +316,7 @@ describe("concludeReviewCheck — the terminal transition", () => {
 
   it("survives a broken review lookup rather than leaving the check open", async () => {
     const github = fakeGithub({
-      getLatestBotReview: vi.fn().mockRejectedValue(new Error("502")),
+      getPullRequestReview: vi.fn().mockRejectedValue(new Error("502")),
     });
     await conclude("succeeded", github);
     expect(github.updateCheckRun).toHaveBeenCalled();

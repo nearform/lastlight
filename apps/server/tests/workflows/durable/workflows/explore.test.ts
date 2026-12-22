@@ -11,6 +11,7 @@ import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine"
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 import { JIRA_POST_EFFECT } from "#src/workflows/durable/lib/jira.js";
+import { PUBLISH_SPEC_EFFECT } from "#src/workflows/durable/lib/issue-actions.js";
 import {
   configLayer,
   definition,
@@ -21,6 +22,7 @@ import {
   options,
   PUBLISH_MESSAGES,
   READ_MESSAGES,
+  SPEC_NOT_POSTED,
   SYNTH_MESSAGES,
 } from "#workflows/explore.js";
 
@@ -40,28 +42,38 @@ const vars = {
 const PROMPTS = ["prompts/explore-read.md", "prompts/explore-ask.md", "prompts/explore-synthesize.md", "prompts/explore-publish.md"];
 const prompts = Object.fromEntries(PROMPTS.map((p) => [p, readFileSync(new URL(`../../../../workflows/${p}`, import.meta.url), "utf8")]));
 
+const note = (step: string, status: string, message = "") => ({ message, meta: { step, status } });
+
 const BASELINE = "What we know: webhooks are new. {{b}}";
 const Q1 = "  I'd extend `EventBus` rather than add a service. Sound right? {{q}}\n";
 const Q2 = "Should deliveries retry? I'd say 3 times.";
 const READY = "I have enough.\nREADY";
 const SPEC = "Spec covers delivery and retries.";
-const PUBLISHED = "**Spec published:** https://github.com/acme/widget/issues/12#issuecomment-5 {{p}}";
+/** The publish turn's output: the spec itself, which the harness posts. */
+const SPEC_OUT = "# Webhooks\n\nDeliveries retry 3 times. {{p}}";
+const SPEC_URL = "https://github.com/acme/widget/issues/12#issuecomment-5";
+/** The publish step's notes: the phase's own, then the harness's link to the posted spec. */
+const PUBLISHED_NOTES = [note("publish", "done", "Spec written."), note("publish", "done", `**Spec published:** ${SPEC_URL}`)];
 const AT = "2026-12-14T10:00:00.000Z";
-
-const note = (step: string, status: string, message = "") => ({ message, meta: { step, status } });
 const render = (template: string, extra: Record<string, unknown> = {}) =>
   renderTemplate(template, { ...vars, ...extra } as unknown as TemplateContext);
 const readStart = note("read_context", "running", render(READ_MESSAGES.onStart!));
 const readDone = note("read_context", "done", render(READ_MESSAGES.onSuccess!));
 const gateText = (question: string) => `${question.trim()}\n\n---\n\n${render(GATE_MESSAGE).trim()}`;
 
-const make = (agents: NonNullable<WorkflowTestOptions["agents"]>, opts: Partial<WorkflowTestOptions> = {}) =>
-  workflowTest(definition, {
+/** The harness's spec post, recording what it was asked to post. */
+const publishCalls: unknown[] = [];
+const publishEffect = async ({ args }: { args: unknown }) => (publishCalls.push(args), { ok: true, url: SPEC_URL });
+const make = (agents: NonNullable<WorkflowTestOptions["agents"]>, opts: Partial<WorkflowTestOptions> = {}) => {
+  publishCalls.length = 0;
+  return workflowTest(definition, {
     vars,
     prompts,
-    agents: { read_context: BASELINE, synthesize: SPEC, publish: PUBLISHED, ...agents },
+    agents: { read_context: BASELINE, synthesize: SPEC, publish: SPEC_OUT, ...agents },
     ...opts,
+    services: { ...opts.services, effects: { [PUBLISH_SPEC_EFFECT]: publishEffect as never, ...opts.services?.effects } },
   });
+};
 const promptOf = (t: ReturnType<typeof make>, step: string) => t.calls.find((c) => c.step === step)!.text;
 /** What the YAML engine renders for `{{scratch.socratic.qa}}` (`renderTemplate` → JSON.stringify). */
 const qaJson = (qa: Array<{ question: string; answer: string; sender: string; at: string }>) => JSON.stringify(qa);
@@ -95,7 +107,7 @@ describe("explore port: run", () => {
       note("synthesize", "running", SYNTH_MESSAGES.onStart),
       note("synthesize", "done"),
       note("publish", "running", PUBLISH_MESSAGES.onStart),
-      note("publish", "done", PUBLISHED),
+      ...PUBLISHED_NOTES,
     ]);
   });
 
@@ -133,7 +145,7 @@ describe("explore port: run", () => {
       note("synthesize", "running", SYNTH_MESSAGES.onStart),
       note("synthesize", "done"),
       note("publish", "running", PUBLISH_MESSAGES.onStart),
-      note("publish", "done", PUBLISHED),
+      ...PUBLISHED_NOTES,
     ]);
   });
 
@@ -150,7 +162,7 @@ describe("explore port: run", () => {
     const qa = qaJson(Array.from({ length: MAX_ROUNDS }, (_, i) => ({ question: Q2, answer: `answer ${i + 1}`, sender: "bob", at: AT })));
     expect(promptOf(t, "synthesize")).toContain(qa);
     expect(t.notifyCalls).toContainEqual(note("socratic", "failed"));
-    expect(t.notifyCalls.at(-1)).toEqual(note("publish", "done", PUBLISHED));
+    expect(t.notifyCalls.slice(-2)).toEqual(PUBLISHED_NOTES);
   });
 
   it("a soft round is retried once; still soft, the loop completes and the run goes on", async () => {
@@ -209,10 +221,28 @@ describe("explore port: run", () => {
     expect(p.notifyCalls.slice(-2)).toEqual([note("publish", "running", PUBLISH_MESSAGES.onStart), note("publish", "failed", PUBLISH_MESSAGES.onFailure)]);
   });
 
-  it("a `#N` in the publish output is the run's PR: the step is re-marked with the link (the YAML terminal-phase wrap-up)", async () => {
-    const t = make({ socratic_iter_1: READY, publish: "Opened https://github.com/acme/widget/pull/31 for #31" });
-    expect((await t.run()).outcome).toEqual({ success: true, summary: "Spec published", terminalPhase: "complete", prNumber: 31 });
-    expect(t.notifyCalls.at(-1)).toEqual(note("publish", "done", "[PR #31](https://github.com/acme/widget/pull/31)"));
+  it("every turn runs with a read-only token, and the harness posts the spec on the run's issue", async () => {
+    const access: Record<string, unknown> = {};
+    const rec = (step: string, out: string) => (call: { opts: { githubAccess?: { profile?: string } } }) => ((access[step] = call.opts.githubAccess?.profile), out);
+    const t = make({
+      read_context: rec("read_context", BASELINE),
+      socratic_iter_1: rec("socratic_iter_1", Q1),
+      socratic_iter_2: rec("socratic_iter_2", READY),
+      synthesize: rec("synthesize", SPEC),
+      publish: rec("publish", "Opened https://github.com/acme/widget/pull/31 for #31"),
+    });
+    await t.run();
+    await t.reply("socratic_iter_1", "yes");
+    expect(access).toEqual({ read_context: "read", socratic_iter_1: "read", socratic_iter_2: "read", synthesize: "read", publish: "read" });
+    // The agent's output is posted as the spec, never read as a PR link.
+    expect(t.state().outcome).toEqual({ success: true, summary: "Spec published", terminalPhase: "complete" });
+    expect(publishCalls).toEqual([{ markdown: "Opened https://github.com/acme/widget/pull/31 for #31" }]);
+  });
+
+  it("fails at publish, saying so, when the harness can't post the spec", async () => {
+    const t = make({ socratic_iter_1: READY }, { services: { effects: { [PUBLISH_SPEC_EFFECT]: (async () => ({ ok: false, error: "403" })) as never } } });
+    expect((await t.run()).outcome).toEqual({ success: false, summary: "Couldn't post the spec: 403" });
+    expect(t.notifyCalls.at(-1)).toEqual(note("publish", "failed", SPEC_NOT_POSTED));
   });
 
   it("parks on a usage limit with no failure note, resumes, and a replay re-posts nothing", async () => {
@@ -274,26 +304,20 @@ describe("explore port: config and parity", () => {
     });
   });
 
-  it("explore.defaultRepo is frozen into the options and rendered into the publish prompt as {{defaultRepo}}", async () => {
-    // (Rendered as `{{newIssueRepo}}` since #501 2b; the name is a step-names fixture key.)
+  it("explore.defaultRepo is frozen into the options and is where the harness opens a Slack run's spec issue", async () => {
     const cfg = { models: { default: "" }, variants: {} };
     expect(configLayer({ ...cfg, exploreDefaultRepo: "acme/ideas" }).defaultRepo).toBe("acme/ideas");
     expect(configLayer(cfg).defaultRepo).toBe("");
-    // A Slack run (no issue): the publish turn is told the configured repo.
-    const slack = { ...vars, issueNumber: 0, issueTitle: "" };
+    const slack = { ...vars, issueNumber: 0, issueTitle: "", triggerId: "slack:T:C:1" };
     const t = make({ socratic_iter_1: READY }, { vars: slack, options: { defaultRepo: "acme/ideas" } });
     await t.run();
+    expect(publishCalls).toEqual([{ markdown: SPEC_OUT, newIssueRepo: "acme/ideas" }]);
     const template = prompts["prompts/explore-publish.md"]!;
-    const publish = promptOf(t, "publish");
-    expect(publish).toBe(
-      renderTemplate(template, { ...slack, baseline: BASELINE, spec: SPEC, publishNewIssue: true, newIssueRepo: "acme/ideas" } as unknown as TemplateContext),
-    );
-    expect(publish).toContain("acme/ideas");
+    expect(promptOf(t, "publish")).toBe(renderTemplate(template, { ...slack, baseline: BASELINE, spec: SPEC } as unknown as TemplateContext));
     // Unset, the run's own repo is the destination.
     const unset = make({ socratic_iter_1: READY }, { vars: slack });
     await unset.run();
-    expect(promptOf(unset, "publish")).not.toContain("acme/ideas");
-    expect(promptOf(unset, "publish")).toContain(`otherwise \`${String(slack.owner)}/${String(slack.repo)}\``);
+    expect(publishCalls).toEqual([{ markdown: SPEC_OUT, newIssueRepo: "acme/widget" }]);
   });
 
 });
@@ -315,11 +339,7 @@ describe("explore port: a run started from a Jira ticket (#501, 2b)", () => {
     const { t, effect } = jiraRun({ ok: true, commentId: "10200", url: URL });
     const r = await t.run();
     expect(r.outcome).toEqual({ success: true, summary: "Spec published", terminalPhase: "complete" });
-    // The publish turn returns the spec rather than publishing it on GitHub.
-    const publish = promptOf(t, "publish");
-    expect(publish).toContain("Jira-originated");
-    expect(publish).not.toContain("github_add_issue_comment");
-    expect(publish).not.toContain("Create a **new GitHub issue**");
+    expect(publishCalls).toEqual([]);
     expect(effect).toHaveBeenCalledTimes(1);
     expect((effect.mock.calls[0] as unknown as [{ args: unknown }])[0].args).toEqual({ markdown: FULL_SPEC });
     expect(t.notifyCalls.slice(-2)).toEqual([

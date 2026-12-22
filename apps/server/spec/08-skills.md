@@ -1,7 +1,7 @@
 ---
 title: "Skills"
 order: 8
-description: "The SKILL.md format, skill staging into the agent workspace, the catalogue of skills referenced by workflows and chat, and the agent-context/ persona layer that becomes AGENTS.md at session start."
+description: "The SKILL.md format, skill staging into the agent workspace, the catalogue of skills referenced by workflows and chat, and the agent-context/ persona layer injected into the agent's context files at session start."
 ---
 
 ## Purpose
@@ -15,9 +15,10 @@ skill or a single rule can be reused across many workflows.
   workflow's agent step (`ctx.agent(name, { skills: [...] })`). Each skill is
   a directory under `skills/<name>/` containing a `SKILL.md` plus
   optional helper files.
-- **Agent context** (`AGENTS.md`) is the persona + operational rules
-  layer concatenated from `agent-context/*.md` at session start. Every
-  agent — sandboxed or chat — reads it.
+- **Agent context** is the persona + operational rules layer concatenated
+  from `agent-context/*.md` at session start and handed to the agent as text
+  (it sits where a workspace-root `AGENTS.md` would in pi's context files).
+  Every agent — sandboxed or chat — reads it.
 
 ## How skills reach the agent
 
@@ -215,7 +216,7 @@ then maps it to the agent explicitly via pi's `--skill` (docker) /
 
 ```
 <workspaceRoot>/              ← host workDir (bind-mounted whole on docker)
-├── AGENTS.md                  ← persona + rules (see below)
+│                                (no AGENTS.md: the persona travels as text — see below)
 ├── .lastlight-skills/         ← sibling of the repo, never in its git tree
 │   └── <phase>/               ← e.g. reviewer, architect (per-phase bundle)
 │       ├── pr-review/         ← staged from <repo>/skills/pr-review/
@@ -263,18 +264,18 @@ chat runtime:
 
 | Skill | Purpose | Used by |
 |---|---|---|
-| `issue-triage` | Label, deduplicate, request info, manage stale issues | `issue-triage`, `crons/triage-new-issues.yaml`, chat |
-| `issue-comment` | Handle non-build maintainer comments on issues: the one bounded action asked for (close, label, dedupe, a brief answer), then a reply. Its final message is the reply, which the workflow posts as one comment, as `answer` does; a failed run posts a short note. On a Jira ticket (a `jira` value in the context) it answers from the ticket text it is given and declines GitHub actions, which the workflow also denies it: on a Jira run its token is read-only | `issue-comment` |
+| `issue-triage` | Classify one issue, deduplicate, request info. Read-only: its final message is the comment plus an `issue-actions` block (labels, close/reopen) that the workflow applies to that issue. A label the harness reads (a stage's `enter` / `running` / `on_success` / `on_failure` label, the hold label, `review.requestLabel`, `security-scan`, `security`) is refused, except a stage entry or outcome label that is a canonical triage label (`ready-for-agent`, `ready-for-human`) | `issue-triage`, `crons/triage-new-issues.yaml`, chat |
+| `issue-comment` | Handle non-build maintainer comments on issues: the one bounded action asked for (close, label, dedupe, a brief answer), then a reply. Its final message is the reply, which the workflow posts as one comment, as `answer` does; a failed run posts a short note. Its token is read-only on every run: a close, label or reopen is an `issue-actions` block at the end of the reply, which the workflow strips and applies to the run's issue, never with a label the harness reads (a stage's `enter` / `running` / `on_success` / `on_failure` label, the hold label, `review.requestLabel`, `security-scan`, `security`). On a Jira ticket (a `jira` value in the context) it answers from the ticket text it is given and declines GitHub actions, which the workflow never applies there | `issue-comment` |
 | `pr-review` | Precision-first PR review: advance the discussion, keep only Critical / Important findings past a confidence gate. A **pure code review — no building** (CI validates the change builds/runs). Does **not** post the review itself — it writes review *content only* (`{ skip?, summary, event, findings[] }`) to `.lastlight/pr-review/findings.json` (schema in `references/findings-schema.md`); `pr-review`'s first-class `type: post-review` action reads that, supplies the PR number / base ref / head SHA / diff from the harness itself, and posts one formal review with the findings as line-anchored inline comments (demoting any off-diff finding to the body). A finding is anchored by its verbatim `existingCode` excerpt, not by a line number the model counted — `line`/`side` are advisory and get overwritten | `pr-review`, `crons/check-prs-awaiting-review.yaml`, chat |
 | `pr-comment` | Answer maintainer questions on open PRs, with code-cited evidence. Its final message is the reply, posted as one comment on the PR; a failed run posts a short note | `pr-comment` |
 | `repo-health` | Weekly health report (open / stale / velocity / labels) | `repo-health`, `crons/weekly-health-report.yaml`, chat |
-| `security-review` | Diff-based security scan since last review | `security-review`, `crons/weekly-security-scan.yaml` |
+| `security-review` | Diff-based security scan since last review. The prior-scan anchor (`priorScanSha` / `priorScanTs`) is read by the harness (`SECURITY_SCAN_ANCHOR_EFFECT`) from the newest `security-scan` issue the bot opened and passed in; the skill never looks it up | `security-review`, `crons/weekly-security-scan.yaml` |
 | `security-feedback` | Break out scan findings into individual issues | `security-feedback` |
 | `building` | Shared craft: install deps + run the repo's CI gate (build + test + lint + typecheck, mirroring `.github/workflows` / AGENTS.md) in the sandbox (package-manager detection from lockfile, install-first, TDD discipline when implementing, a decomposition budget (~15 cyclomatic), no compiler-silencing assertions, and building a runnable in-sandbox verification path when the only test path needs an unavailable external service) | build executor + reviewer, `pr-fix`, `dependabot-ci-fix` |
 | `fixing` | Diagnose a red PR **before** repairing it: read the real failure, read the CI definition, name the CI-versus-sandbox differences explicitly, reproduce the exact failing command, then classify into exactly one of five classes — `reproducible`, `env-mismatch`, `flaky`, `infra-dependent`, `upstream-broken`. Also owns publish discipline (publish only on a green local gate; never a speculative publish; the phase's work reaches the branch through `github_publish`, never `git push`, and a successful publish IS the phase's push — so it is reported `outcome=pushed`), the runtime-written `.git/lastlight-verify.sh` gate script (inside the checkout's `.git/`, which git never walks, so it cannot be committed; deleted by the harness each attempt so a superseded diagnosis cannot gate this one; run by the loop as `bash <script>`, so it must be a bash script and the harness scores the same gate the agent ran; `gate=skipped` counts as red) and **what belongs in it** — a *targeted reproduction* of the diagnosed failure, the narrowest command that would have failed before the fix and passes after it (one test file, one lint rule, one build target, one install; under two minutes), never a clone of the repo's CI pipeline (CI runs on the published commit and is the authority), never a check already watched passing in the same session, never anything that starts a service (there is no docker in the sandbox, so the guarded branches are dead code) and never anything that mutates git state (the harness re-runs it); a repair with **nothing** to reproduce — a resolved merge conflict is the motivating case — still writes one, either the coherence check the repair implies (no conflict marker left, the lockfile installs) or an honest one-line `exit 0` saying why, because leaving it unwritten burns the loop's remaining iterations on a finished repair and reports `gate=skipped`, the `DIAGNOSIS_COMPLETE` / `CI_FIX_COMPLETE` marker formats, and the **PR journal** — `<kind>: <one line>` appended to `.git/lastlight-notes` (same placement and same per-run delete), where `finding` / `constraint` / `ruled-out` / `todo` are the four kinds, `ruled-out` is the only one recording a verified negative, `class=` in a note is rejected outright because that token is parsed, and a note read back is a hint that can never authorise a push or stand in for the gate | `pr-fix`, `dependabot-ci-fix` (primary on both, both phases) |
 | `code-review` | Shared review rubric, precision-first: post **only Critical / Important** (Suggestions / Nits are dropped as noise), each with a concrete-impact line, past a self-refutation confidence gate + what to check (correctness incl. silent-default/dropped-output as a bug, security, edge cases, complexity, duplication, type-safety, regression risk, test coverage). The confidence gate is **scoped to what you post**: it fires on the pass that *produces* the review, and explicitly not on a pass recording hypotheses for a later stage to verify and select, which is told to over-produce because every downstream stage can only remove (Google's AutoCommenter measured a single global threshold as catastrophic — ~80% of what it discarded below `t = 0.98` was correct anyway). It also owns **what is not a finding**, a *category* rule rather than a second confidence bar: pre-existing issues, anything a linter/typechecker/compiler already catches (bar an assertion that *silences* one), defects on lines the diff never touched unless the diff is what makes them wrong, restatements of what the change is deliberately doing, points already explicitly suppressed in the code, conventions the reviewed repository does not actually follow — **the repository's conventions govern, not the ones it aspires to** — and (v2.4.0, mined from measured review noise) a **repeated literal the merged code already repeats** (a finding only when the change makes the copies observably diverge; sharing the constant is a Suggestion), **"X is never validated" with no consumer that misbehaves**, and **PR-description staleness** — though a doc/comment/example asserting something *checkable* about behaviour that is **false at head** IS a finding. Posting discipline: **one defect per comment** (never fold a second defect into an "Additionally…" sentence; two comments may share a line) and distinct claims stay distinct — "out of date" is not "wrong" | build cycle's branch-diff reviewer, `pr-review` (same rubric, different procedure) |
 | `dependency-impact` | Judge a **major** dependency bump by blast radius rather than semver magnitude — `low` / `medium` / `high` from evidence gathered with **no checkout** (dev-vs-runtime, release notes in the PR body, direct import-site count via `github_search_code`, security sensitivity, the settled check result), with **unknown ⇒ high**. Also owns the audit-evidence format an auto-merged major is recorded with | `dependabot-pr-merge` (alongside `code-review`) |
-| `issue-answer` | Answer a question directly: sourced neutral reply to a GitHub issue, Slack thread or Jira ticket; research repo docs + web; label `question` (GitHub only); never write a brief, mark ready-for-agent, or change code | `answer` |
+| `issue-answer` | Answer a question directly: sourced neutral reply to a GitHub issue, Slack thread or Jira ticket; research repo docs + web; no GitHub writes (read-only token; the harness posts the answer and labels a GitHub issue `question`); never write a brief, mark ready-for-agent, or change code | `answer` |
 | `verify` | Test a behaviour claim as an investigator: install + run the code in the sandbox, capture bash/text evidence, report CONFIRMED / REFUTED / INCONCLUSIVE; never fabricate or stage evidence | `verify` (text phase) |
 | `qa-test` | Drive a CLI or locally-served app through a flow and report step-level pass/fail with evidence; continue past failures unless one blocks everything | `qa-test` (text phase) |
 | `browser-qa` | Drive a web UI in a real headless Chromium and capture screenshot evidence (bundled `agent-browser` Playwright CLI: `doctor` probe + `run <flow.json>`; opt-in `--record-dir DIR` mode screen-records the whole session via Playwright `recordVideo` → `session.webm`, used by the `demo` skill). Used only in the docker-gated browser phase on the `lastlight-sandbox-qa` image; degrades to the text path when unavailable | `verify` + `qa-test` (browser phase, `sandboxImage: "qa"`), `demo` |
@@ -412,29 +413,40 @@ file whose basename an operator-owned layer already provides, recording an
 against that repo. A repo can still **add** context under any other filename.
 See [Configuration](/spec/02-configuration).
 
-## AGENTS.md materialization
+## Agent context delivery
 
 ### Sandbox
 
 The runner composes the run's context **once**, off that run's asset resolver,
 and threads it as `ExecutorConfig.agentContext`. The orchestrator's
-`deliverAgentContext` (`src/engine/executors/orchestrator.ts`) then picks the
-delivery, reading the value through `agentContextFor(config)` —
-`config.agentContext ?? loadAgentContext(...)`, so a run with no repo layer is
-byte-identical to the pre-#180 behaviour:
+`agentContextOpt` (`src/engine/executors/orchestrator.ts`) reads it through
+`agentContextFor(config)` — `config.agentContext ?? loadAgentContext(...)`, so a
+run with no repo layer is byte-identical to the pre-#180 behaviour — and hands
+it to the agent turn as **text**, `RunAgentOpts.agentContext =
+{ path: sandbox.sandboxPathFor("AGENTS.md"), content }`. The same delivery on
+every backend:
 
-- **host-shared backends** (docker / gondolin / none / smol) — written to
-  `<hostWorkspaceDir>/AGENTS.md`. An empty context writes no file.
-- **kubernetes** — `hostWorkspaceDir` is an in-pod path, so the text goes to the
-  adapter through the `AgentContextSink` capability
-  (`provideAgentContext(sandbox, md)` → `KubernetesSandbox.setAgentContext`) and
-  is served over its own per-run init-fetch channel. See
-  [Sandbox](/spec/09-sandbox).
+- **in-process** (gondolin / none) — `run({ agentContext })`.
+- **container** (docker / smol / kubernetes) — the first line of the agent's
+  stdin, the frame agentic-pi reads with `--stdin-secrets`
+  (`{"env":{…},"agentContext":{"path":…,"content":…}}`, `env` only with a pi
+  config; `src/sandbox/stdin-secrets.ts`). On kubernetes that line leads the
+  prompt Secret's file.
 
-Best-effort on both paths: a failure degrades the agent's context, it never
-fails the phase. The value is used **verbatim** downstream — re-composing it
-anywhere else would drop the repo layer, or include it without the
-additive-only filter.
+Nothing is written into the workspace: its root is writable by the agent and
+reused across phases, and a host write there would follow a link left in its
+place. agentic-pi (`withAgentContext`, `packages/agentic-pi/src/agent-context.ts`)
+places the text in pi's context-file list exactly where the walk up from `cwd`
+would have found a file at `path` — after the agent dir's file and any ancestor
+above the workspace root, **before** the repo's own `AGENTS.md`/`CLAUDE.md` —
+and drops any file the walk found in that directory (a stale or planted
+`<workspace>/AGENTS.md`), as the old written file shadowed it. The system
+prompt is byte-identical to the old file delivery. An empty context is no
+context. The repo's own context files still load through pi's normal walk.
+
+Best-effort: a failure degrades the agent's context, it never fails the phase.
+The value is used **verbatim** downstream — re-composing it anywhere else would
+drop the repo layer, or include it without the additive-only filter.
 
 `loadAgentContext(_dir?)` (`src/engine/github/profiles.ts`) is the
 operator-only composition; its directory argument is accepted for call-site
@@ -452,10 +464,8 @@ The same helper, injected directly into the chat system prompt rather than
 dropped on disk, with the chat-specific suffix and the skill catalogue XML
 appended. Chat is not repo-scoped, so it carries **no** repo layer.
 
-The docker sandbox image's entrypoint still ships a
-`cat /app/agent-context/*.md` fallback, but it is guarded by
-`[ ! -f "$WORKSPACE/AGENTS.md" ]` and the orchestrator's write overwrites the
-same path — so it only ever applies when the composition was empty.
+The sandbox images carry no baked agent context and their entrypoint writes
+nothing for it.
 
 ## Skills vs prompts vs full workflows
 
@@ -475,9 +485,9 @@ state belongs in `workflows/prompts/`.
 
 ## Invariants
 
-- **One canonical `AGENTS.md`** is materialised per session. Mutating
-  it after startup will not propagate — pi-coding-agent reads it once
-  at session start.
+- **One agent context per turn**, handed over as text at session start
+  and never written into the workspace — pi-coding-agent reads its context
+  files once, at session construction.
 - **Skill names are flat and alphanumeric.** `[a-zA-Z0-9_-]+` only.
   No slashes, no nesting via the loader.
 - **Frontmatter is mandatory.** Skills without `name` + `description`
@@ -493,8 +503,8 @@ state belongs in `workflows/prompts/`.
   next to a SKILL.md are visible at
   `.lastlight-skills/<phase>/<name>/...` and runnable / readable by the
   agent's bash and read tools.
-- **Agent context is *append-only* per session.** The sandbox writes
-  `AGENTS.md` at startup and never modifies it. Chat injects it once
+- **Agent context is *append-only* per session.** A sandbox turn gets
+  it once, at session start. Chat injects it once
   into the system prompt. Drift between sessions only happens if
   `agent-context/*.md` itself changes on disk.
 
@@ -510,8 +520,8 @@ state belongs in `workflows/prompts/`.
 | Chat catalogue wiring | `src/server.ts` (ChatRunner boot) |
 | Skills | `skills/<name>/SKILL.md` |
 | Agent context layer | `agent-context/{rules,security,soul}.md` |
-| In-process `loadAgentContext()` / per-run `agentContextFor()` / `AgentContextSink` | `src/engine/github/profiles.ts` |
-| AGENTS.md delivery (workspace write vs k8s sink) | `src/engine/executors/orchestrator.ts` (`deliverAgentContext`) |
+| In-process `loadAgentContext()` / per-run `agentContextFor()` | `src/engine/github/profiles.ts` |
+| Agent context delivery (text, every backend) | `src/engine/executors/orchestrator.ts` (`agentContextOpt`), `src/sandbox/stdin-secrets.ts` (the frame), `packages/agentic-pi/src/agent-context.ts` (`withAgentContext`) |
 
 ## Rebuild notes
 

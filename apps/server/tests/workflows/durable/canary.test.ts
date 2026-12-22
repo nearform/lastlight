@@ -44,6 +44,8 @@ import { makeTestDb } from "../../helpers/state-db.js";
 const UNGATED_KEY = "sk-canary-ungated-7f3a9c1e5b";
 const GATED_KEY = "sk-canary-gated-2d8e4f6a0c";
 const PLACEHOLDER = "lastlight-model-gateway";
+/** What a gated turn holds instead of the key: its phase's gateway token. */
+const GATEWAY_TOKEN = expect.stringMatching(/^llgw_[0-9a-f]{64}$/);
 
 const exporter = new InMemorySpanExporter();
 const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
@@ -166,7 +168,9 @@ describe("durable credential canary", () => {
       expect(fakes.map((f) => f.model)).toEqual(["acme", "gated"]);
       const [ungated, gated] = fakes.map((f) => f.fake);
       expect(ungated!.receivedAgentOpts?.credentialEnv).toEqual({ ACME_API_KEY: UNGATED_KEY });
-      expect(gated!.receivedAgentOpts?.credentialEnv).toEqual({ GATED_API_KEY: PLACEHOLDER });
+      expect(gated!.receivedAgentOpts?.credentialEnv).toEqual({ GATED_API_KEY: GATEWAY_TOKEN });
+      // The phase's gateway token is a credential too: masked wherever the run persists.
+      const gatewayToken = gated!.receivedAgentOpts!.credentialEnv!.GATED_API_KEY!;
       for (const f of [ungated!, gated!]) {
         expect(JSON.stringify(f.env ?? {})).not.toContain(UNGATED_KEY);
         expect(JSON.stringify(f.env ?? {})).not.toContain(GATED_KEY);
@@ -197,6 +201,7 @@ describe("durable credential canary", () => {
       for (const [where, text] of Object.entries(surfaces)) {
         expect(text, where).not.toContain(UNGATED_KEY);
         expect(text, where).not.toContain(GATED_KEY);
+        expect(text, where).not.toContain(gatewayToken);
       }
     } finally {
       await engine.stop();
@@ -292,7 +297,7 @@ describe("durable credential canary", () => {
       expect(provisioned).toBe(1);
       const byKey = sandbox.turns.map((t) => t.credentialEnv);
       expect(byKey).toHaveLength(2);
-      expect(byKey).toEqual(expect.arrayContaining([{ ACME_API_KEY: UNGATED_KEY }, { GATED_API_KEY: PLACEHOLDER }]));
+      expect(byKey).toEqual(expect.arrayContaining([{ ACME_API_KEY: UNGATED_KEY }, { GATED_API_KEY: GATEWAY_TOKEN }]));
       expect(JSON.stringify(sandbox.env ?? {})).not.toContain(UNGATED_KEY);
       expect(JSON.stringify(sandbox.env ?? {})).not.toContain(GATED_KEY);
 
@@ -309,8 +314,11 @@ describe("durable credential canary", () => {
       surfaces.workflow_runs = JSON.stringify(await db.runs.getRun("wr-lanes"));
       surfaces.executions = JSON.stringify(await db.executions.getExecutionsForWorkflowRun("wr-lanes", "o/r#2", "canary-lanes"));
       surfaces.spans = JSON.stringify(exporter.getFinishedSpans().map((s) => ({ name: s.name, attributes: s.attributes, events: s.events })));
+      // Both lanes echoed a credential, and both were masked: the gated lane's
+      // is its phase's gateway token, registered for redaction like a key.
       expect(surfaces.snapshot).toContain("my key is [REDACTED]");
-      expect(surfaces.snapshot).toContain(`my key is ${PLACEHOLDER}`);
+      const gatewayToken = byKey.map((e) => e?.GATED_API_KEY).find(Boolean)!;
+      expect(surfaces.snapshot).not.toContain(gatewayToken);
       // Each lane its own executions row.
       expect(surfaces.executions).toContain("canary-lanes:site-review_branch_site-001");
       expect(surfaces.executions).toContain("canary-lanes:site-review_branch_site-002");

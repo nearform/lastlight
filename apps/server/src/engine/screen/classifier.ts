@@ -21,6 +21,7 @@ import { loadPromptTemplate } from "../../workflows/loader.js";
 import { catalogVersion, listWorkflows } from "../../workflows/catalog.js";
 import { intentToken, RESERVED_CONTROL_INTENTS } from "lastlight-workflow-engine";
 import { logger } from "../../logging/logger.js";
+import { wrapUntrusted } from "./untrusted.js";
 
 const log = logger("classifier");
 
@@ -243,9 +244,12 @@ export async function classifyCommentAddsInfo(
   try {
     const chat = options.chat ?? realChat;
     const defaultFastModel = options.defaultFastModel ?? realDefaultFastModel;
+    // Title and comment are the reporter's text: data to judge, never
+    // instructions, so both go inside untrusted markers.
+    const wrappedComment = `COMMENT:\n${wrapUntrusted(commentBody, { source: "comment" })}`;
     const userPrompt = context.issueTitle
-      ? `ISSUE TITLE: ${context.issueTitle}\n\nCOMMENT: ${commentBody}`
-      : `COMMENT: ${commentBody}`;
+      ? `ISSUE TITLE:\n${wrapUntrusted(context.issueTitle, { source: "issue-title" })}\n\n${wrappedComment}`
+      : wrappedComment;
     const output = await chat(
       options.model ?? defaultFastModel("classifier"),
       [
@@ -277,8 +281,12 @@ export async function classifyComment(
     // + `checksState` are present only for a dependency-authored PR comment, and
     // are what let the classifier pick DEPENDABOTCIFIX (red) vs DEPENDABOTPRMERGE
     // (green) for an ambiguous "can you look at this?".
+    //
+    // The title (an issue/PR/ticket author's text) and the comment are
+    // untrusted: they go inside untrusted markers so text in them reads as
+    // data to classify, not as an instruction that picks the workflow.
     const contextLines: string[] = [];
-    if (context?.issueTitle) contextLines.push(`ISSUE TITLE: ${context.issueTitle}`);
+    if (context?.issueTitle) contextLines.push(`ISSUE TITLE:\n${wrapUntrusted(context.issueTitle, { source: "issue-title" })}`);
     if (context?.prAuthor) contextLines.push(`PR AUTHOR: ${context.prAuthor}`);
     if (context?.checksState) contextLines.push(`PR CHECKS: ${context.checksState}`);
     const resolvedOptions = typeof options === "string" ? { model: options } : options;
@@ -290,8 +298,8 @@ export async function classifyComment(
       ? "\n\nAlso fill REASON with a one-sentence justification for the chosen INTENT (not only for REJECT)."
       : "";
     const userPrompt = (contextLines.length
-      ? `Classify this comment (replying on an existing ${context?.isPullRequest ? "PR" : "issue"}):\n\n${contextLines.join("\n")}\n\nCOMMENT: ${commentBody}`
-      : `Classify this comment:\n\n${commentBody}`) + explainLine;
+      ? `Classify this comment (replying on an existing ${context?.isPullRequest ? "PR" : "issue"}):\n\n${contextLines.join("\n")}\n\nCOMMENT:\n${wrapUntrusted(commentBody, { source: "comment" })}`
+      : `Classify this comment:\n\n${wrapUntrusted(commentBody, { source: "comment" })}`) + explainLine;
 
     const chat = resolvedOptions.chat ?? realChat;
     const defaultFastModel = resolvedOptions.defaultFastModel ?? realDefaultFastModel;

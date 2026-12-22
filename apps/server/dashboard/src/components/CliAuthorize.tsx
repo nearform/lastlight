@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { auth } from "../api";
+import { cliCallbackUrl } from "../lib/session-auth";
 
 /**
  * Shown after the user is authenticated when the dashboard was opened by
  * `lastlight login` (a loopback `cli_callback` was present in the URL). It
- * hands the session token back to the local CLI by redirecting the browser to
- * the loopback callback with `?token=&state=`.
+ * hands a session to the local CLI by redirecting the browser to the loopback
+ * callback with `?code=&state=`: a one-time code (bound to the CLI's `state`)
+ * the CLI redeems by POST, so the token itself never rides a URL.
  *
  * The callback host is validated as loopback by App.tsx before we ever get
  * here, so we only redirect to 127.0.0.1 / localhost. We still require explicit
@@ -55,13 +57,23 @@ export function CliAuthorize({
         setWorking(false);
         return;
       }
+      const codeRes = await fetch("/admin/api/auth/login-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ nonce: state }),
+      });
+      const code = codeRes.ok ? (((await codeRes.json()) as { code?: string }).code ?? null) : null;
+      if (!code) {
+        setError("Could not create a login code to hand to the CLI.");
+        setWorking(false);
+        return;
+      }
       // Consume the one-shot handoff BEFORE navigating away: the sessionStorage
       // stash survives the round-trip to the loopback callback and back, so
       // without this, returning to /admin re-hydrates it and traps the tab on
       // this authorize screen.
       onAuthorized();
-      const url = `${callback}?token=${encodeURIComponent(token)}&state=${encodeURIComponent(state)}`;
-      window.location.href = url;
+      window.location.href = cliCallbackUrl(callback, code, state);
     } catch (e) {
       setError((e as Error).message);
       setWorking(false);
@@ -76,7 +88,8 @@ export function CliAuthorize({
           <p className="text-sm text-strong">
             A command-line tool on this machine (<code className="text-xs">{host}</code>) is
             requesting access to this Last Light instance. Authorizing sends it a session token
-            valid for ~30 days (and the CLI keeps it renewed while you use it).
+            valid for 12 hours, which the CLI renews while you use it, for up to 30 days from
+            when you signed in here.
           </p>
           {error && <div className="alert alert-error text-sm">{error}</div>}
           <div className="card-actions justify-end mt-2">

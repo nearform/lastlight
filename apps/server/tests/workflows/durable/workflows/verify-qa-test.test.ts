@@ -129,6 +129,20 @@ for (const port of PORTS) {
   });
 
   describe(`${port.name} port: run`, () => {
+    it("every turn, which runs the PR's code or reads its output, gets a read-only token: only the harness posts", async () => {
+      const access: Record<string, unknown> = {};
+      const recording = (step: string, out: string) => (call: { opts: { githubAccess?: { profile?: string } } }) => {
+        access[step] = call.opts.githubAccess?.profile;
+        return out;
+      };
+      const t = make({
+        services: QA_HOST,
+        agents: { [T]: recording(T, TEXT), [B]: recording(B, BROWSER), synthesize: recording("synthesize", SYNTH) },
+      });
+      await t.run();
+      expect(access).toEqual({ [T]: "read", [B]: "read", synthesize: "read" });
+    });
+
     it("runs all three turns on docker + QA, then sets the synthesis as the footer, unrendered", async () => {
       const t = make({
         services: QA_HOST,

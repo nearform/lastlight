@@ -65,12 +65,12 @@
         },
         {
           "from": "bot",
-          "text": "*🤖 build for #12*\n\n*Add a multiply helper*\n\nBranch: <https://github.com/acme/widgets/tree/lastlight/12-add-a-multiply-helper|`lastlight/12-add-a-multiply-helper`>\nLive run: <http://127.0.0.1/admin/?run=<id>&tab=runs&wf=build|watch on the dashboard>\n\n- ✅ *Guardrails · setup* — Setup verified (install, typecheck, lint) — running the full test suite next\n- ✅ *Guardrails · full test suite* — READY — full test suite passed — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/guardrails-report.md|guardrails-report.md>\n- ❌ *Architect*\n- ⬜ *Executor*\n- ⬜ *Reviewer*\n- ⬜ *PR*",
+          "text": "*🤖 build for #12*\n\n*Add a multiply helper*\n\nBranch: <https://github.com/acme/widgets/tree/lastlight/12-add-a-multiply-helper|`lastlight/12-add-a-multiply-helper`>\nLive run: <http://127.0.0.1/admin/?run=<id>&amp;tab=runs&amp;wf=build|watch on the dashboard>\n\n- ✅ *Guardrails · setup* — Setup verified (install, typecheck, lint) — running the full test suite next\n- ✅ *Guardrails · full test suite* — READY — full test suite passed — <https://github.com/acme/widgets/blob/lastlight%2F12-add-a-multiply-helper/.lastlight/issue-12/guardrails-report.md|guardrails-report.md>\n- ❌ *Architect*\n- ⬜ *Executor*\n- ⬜ *Reviewer*\n- ⬜ *PR*",
           "edited": true
         },
         {
           "from": "bot",
-          "text": "*Architect analysis complete* — approval required before implementation.\n\n- Branch: `lastlight/12-add-a-multiply-helper`\n- Plan: `.lastlight/issue-12/architect-plan.md`\n\n*Review & decide:* http://127.0.0.1/admin/?approval=<id>\n*Or comment:* `@last-light approve` / `@last-light reject [reason]`\n",
+          "text": "*Architect analysis complete* — approval required before implementation.\n\n- Branch: `lastlight/12-add-a-multiply-helper`\n- Plan: `.lastlight/issue-12/architect-plan.md`\n\n*Review &amp; decide:* http://127.0.0.1/admin/?approval=<id>\n*Or comment:* `@last-light approve` / `@last-light reject [reason]`\n",
           "edited": false,
           "actions": [
             "approval_approve",

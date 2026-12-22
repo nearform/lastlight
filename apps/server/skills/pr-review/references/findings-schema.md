@@ -15,7 +15,7 @@ reads this file and posts **one** formal GitHub review:
 You write only the review **content** — `skip?` / `summary` / `event` /
 `findings[]`. The PR number, base ref, head SHA and diff come from the harness's
 own run context and the checkout, so you do **not** record any of that metadata.
-You never call `github_create_pull_request_review` yourself; writing this file is
+You never submit a review yourself; writing this file is
 how you submit.
 
 > **Analysis mode writes a superset.** When the review evidence pipeline is on,

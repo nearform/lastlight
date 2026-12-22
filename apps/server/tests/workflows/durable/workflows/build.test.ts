@@ -446,3 +446,19 @@ describe("build port: config and parity", () => {
   });
 
 });
+
+describe("build port: how an approval gate says to answer it", () => {
+  const vars = { branch: "lastlight/12-x", issueDir: ".lastlight/12-x", botMention: "@last-light" };
+  it.each([
+    ["ARCHITECT_GATE_MESSAGE", ARCHITECT_GATE_MESSAGE],
+    ["REVIEW_GATE_MESSAGE", REVIEW_GATE_MESSAGE],
+  ])("%s links the dashboard when there's a link, and leaves no empty line without one", (_name, message) => {
+    const linked = renderTemplate(message, { ...vars, publicUrl: "https://ll.example", approvalId: "ap-1" } as never);
+    expect(linked).toContain("**Review & decide:** https://ll.example/admin/?approval=ap-1\n**Or comment:** `@last-light approve` / `@last-light reject [reason]`");
+
+    const unlinked = renderTemplate(message, { ...vars, approvalId: "ap-1" } as never);
+    expect(unlinked).not.toContain("Review & decide");
+    expect(unlinked).toContain("**To decide, comment:** `@last-light approve` / `@last-light reject [reason]`");
+  });
+});
+

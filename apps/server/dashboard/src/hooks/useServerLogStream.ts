@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { auth } from "../api";
+import { openStreamUrl } from "../api";
 import type { StreamStatus } from "./useSessionStream";
 
 /**
@@ -35,14 +35,22 @@ export function useServerLogStream(
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
-      const token = auth.getToken();
       const qs = new URLSearchParams();
-      if (token) qs.set("token", token);
       qs.set("container", container);
       qs.set("tail", String(maxRowsRef.current));
-      es = new EventSource(`/admin/api/server/logs/stream?${qs}`);
+      let url: string;
+      try {
+        url = await openStreamUrl("/admin/api/server/logs/stream", qs);
+      } catch {
+        if (cancelled) return;
+        setStatus("reconnecting");
+        reconnectTimer = setTimeout(connect, 2000);
+        return;
+      }
+      if (cancelled) return;
+      es = new EventSource(url);
 
       es.onmessage = (ev) => {
         if (cancelled) return;
@@ -71,7 +79,7 @@ export function useServerLogStream(
       };
     };
 
-    connect();
+    void connect();
 
     return () => {
       cancelled = true;

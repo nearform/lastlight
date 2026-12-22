@@ -28,7 +28,10 @@ lastlight status            # instance URL, server health, token validity
 If the token is missing/expired, log in (`lastlight login https://<instance>`,
 or `--password` for headless) — that's the **`lastlight-client`** flow. For
 one-off targeting without saving, pass `--url` / `--token` on any command, or
-set `LASTLIGHT_URL` / `LASTLIGHT_TOKEN` (env wins over the saved config).
+set `LASTLIGHT_URL` / `LASTLIGHT_TOKEN` (env wins over the saved config). A
+pasted token is never renewed and lasts 12 hours; for headless use prefer
+`lastlight login <url> --password`, whose saved token the CLI keeps renewed (up
+to 30 days).
 
 ## 2. Find the broken run
 

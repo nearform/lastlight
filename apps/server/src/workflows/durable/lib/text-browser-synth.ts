@@ -50,7 +50,9 @@ export async function textBrowserSynth(ctx: WorkflowContext<unknown>, spec: Text
     skills: p.skills,
     model: p.model || undefined,
     variant: p.variant || undefined,
-    access: "issues-write" as const,
+    // Every pass runs the PR's code or reads its output, and only the harness
+    // posts (`phaseNote`, `postFinal`): no turn needs a token that writes.
+    access: "read" as const,
   });
 
   const text = await phase(ctx, spec.text.key, spec.text.messages, () => ctx.agent(spec.text.key, turn(spec.text)));

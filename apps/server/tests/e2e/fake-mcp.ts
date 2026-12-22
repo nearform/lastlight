@@ -36,6 +36,11 @@ export interface FakeMcpOptions {
   rotateRefreshTokens?: boolean;
   /** Answer token requests without `expires_in` (OAuth makes it optional). */
   omitExpiresIn?: boolean;
+  /**
+   * Advertise a `revocation_endpoint` (RFC 7009) at `POST /revoke`. `"fail"`
+   * answers every revocation with a 503.
+   */
+  revocation?: "ok" | "fail";
 }
 
 export interface FakeMcpCall {
@@ -65,6 +70,8 @@ export interface FakeMcp {
   tokenGrants: Array<"authorization_code" | "refresh_token">;
   /** The access tokens issued, newest last. */
   accessTokens: string[];
+  /** Revocation requests (RFC 7009), in order: the token and its hint. */
+  revocations: Array<{ token: string; hint: string | null; clientId: string | null }>;
   /** Make every access token issued so far unusable (as time passing would). */
   expireAccessTokens(): void;
   /** Lifetime of access tokens issued from now on. */
@@ -100,6 +107,7 @@ export async function startFakeMcp(opts: FakeMcpOptions): Promise<FakeMcp> {
     registrations: [],
     tokenGrants: [],
     accessTokens: [],
+    revocations: [],
     expireAccessTokens: () => {
       for (const t of access.values()) t.revoked = true;
     },
@@ -186,7 +194,22 @@ export async function startFakeMcp(opts: FakeMcpOptions): Promise<FakeMcp> {
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none"],
         scopes_supported: ["tools"],
+        ...(opts.revocation ? { revocation_endpoint: `${base}/revoke` } : {}),
       });
+      return true;
+    }
+    if (req.method === "POST" && url.pathname === "/revoke" && opts.revocation) {
+      const form = new URLSearchParams(await readBody(req));
+      const t = form.get("token") ?? "";
+      fake.revocations.push({ token: t, hint: form.get("token_type_hint"), clientId: form.get("client_id") });
+      if (opts.revocation === "fail") {
+        res.writeHead(503).end();
+        return true;
+      }
+      const issued = access.get(t);
+      if (issued) issued.revoked = true;
+      refresh.delete(t);
+      res.writeHead(200).end();
       return true;
     }
     if (req.method === "POST" && url.pathname === "/register") {

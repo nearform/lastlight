@@ -146,9 +146,10 @@ The board's logic is pure, exported and DOM-free — `sortGatedFirst`, `isGated`
 `encode` / `decodeDragPayload` pair, `resolveStageDrop`,
 `performStageMove`) — and `tests/` now covers it under vitest:
 `pnpm --filter @lastlight/dashboard test`. `vitest.config.ts` is deliberately
-node-environment and pure-function only: **no jsdom, no testing-library, no
-renderer**. A component test that genuinely needed a DOM would have to add those
-first — prefer extracting the logic, as the board did. The server side is covered
+node-environment and pure-function first: no testing-library. A test that
+genuinely needs a DOM opts into jsdom per file (`// @vitest-environment jsdom`),
+as `tests/artifactMarkdownEditor.test.ts` does to check what reaches the live
+DOM — otherwise prefer extracting the logic, as the board did. The server side is covered
 by `apps/server/tests/admin/board*.test.ts`.
 
 ## The durable flow graphs (#435 Phase 3, slice 3)
@@ -195,6 +196,26 @@ YAML pipeline and definition diagrams (`WorkflowPipeline`,
 
 All of `lib/run-graph.ts` and `lib/run-phase-list.ts` is pure and tested
 (`tests/runGraph.test.ts` lays out every committed graph in node).
+
+## Rendering agent Markdown
+
+`timeline/markdown.ts` renders every transcript and artifact Markdown body
+(`components/timeline/Markdown.tsx`). That text quotes issues, comments and
+fetched pages, so the renderer emits only what Markdown produces: raw HTML is
+escaped as text, a remote image renders as a link ("image: <url>") rather than
+loading (only an image on this origin's artifact routes renders inline), a link
+keeps only an http(s) / mailto / relative target and always gets our own
+`rel="noopener noreferrer" target="_blank"`. DOMPurify runs after it with no
+`style`, forms or embedded documents (`MARKDOWN_PURIFY_CONFIG` + a hook). The
+pure step, `markdownToHtml`, is tested in `tests/markdown.test.ts`.
+
+The build-asset **editor** (`components/ArtifactMarkdownEditor.tsx`, MDXEditor)
+mounts the same agent-written docs with `suppressHtmlProcessing`: with HTML
+processing on, MDXEditor turns tags into nodes that copy every attribute onto
+the live DOM. A doc holding raw HTML then fails to load in the editor, and
+`ArtifactEditor` shows it read-only through the renderer above. The dashboard's
+pre-paint theme script is `public/theme-init.js`, not inline, because `/admin`
+responses carry `script-src 'self'`.
 
 ## Commands
 

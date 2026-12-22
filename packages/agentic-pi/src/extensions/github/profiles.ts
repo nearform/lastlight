@@ -16,9 +16,13 @@
  * labelling on a pull request requires `pull_requests: write` (GitHub checks
  * the target's type, not the endpoint's path — lastlight issue #239), and
  * that is also the coarsest grain GitHub offers. The profiles diverge here, in
- * the tool sets: only `review-write`+ registers `github_create_pull_request` /
- * `github_create_pull_request_review`. This gate — not the token — is what
- * keeps a comment workflow from submitting a formal review.
+ * the tool sets: only `review-write`+ registers `github_create_pull_request`.
+ *
+ * No profile submits a formal pull request review. lastlight's harness posts
+ * every review itself (`post-review`), after the floors and downgrades that
+ * decide whether an APPROVE may stand; an agent that could submit one would
+ * bypass them. `review-write` keeps its name so existing workflows and
+ * overlays that name it still load.
  */
 
 export type GitAccessProfile = "read" | "issues-write" | "review-write" | "repo-write";
@@ -70,7 +74,6 @@ const ISSUES_WRITE_TOOLS = [
 const REVIEW_WRITE_TOOLS = [
   ...ISSUES_WRITE_TOOLS,
   "github_create_pull_request",
-  "github_create_pull_request_review",
 ] as const;
 
 const REPO_WRITE_TOOLS = [

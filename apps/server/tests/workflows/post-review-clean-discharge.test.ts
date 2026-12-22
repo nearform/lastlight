@@ -190,4 +190,17 @@ describe("parseJsonlRows", () => {
   it("never lets a broken or torn line swallow the rows after it", () => {
     expect(parseJsonlRows(`{"n": 1, "bad": }\n{"n":2}\n\`\`\`\n{\n  "claim": "cut off`)).toEqual([{ n: 2 }]);
   });
+
+  it("scans a file of unclosed openers a bounded number of times its length", () => {
+    const text = "{\n".repeat(50_000);
+    const stats = { scanned: 0 };
+    expect(parseJsonlRows(text, stats)).toEqual([]);
+    expect(stats.scanned).toBeLessThanOrEqual(8 * text.length);
+  });
+
+  it("still recovers pretty-printed rows after a torn line, as code-facts does", () => {
+    const pretty = JSON.stringify({ claim: "x", n: 2 }, null, 2);
+    const text = `{"claim": "torn\n${`${pretty}\n`.repeat(200)}`;
+    expect(parseJsonlRows(text)).toHaveLength(200);
+  });
 });

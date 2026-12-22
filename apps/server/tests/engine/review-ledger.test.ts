@@ -89,13 +89,33 @@ describe("folding a review into the ledger", () => {
       path: "src/a.ts",
       isResolved,
       isOutdated: false,
+      resolvedBy: "maintainer",
       comments: [{ author, isBot: author === "last-light", body }],
     });
-    const resolved = fold({ prior: first, head: "h2", threads: [thread("last-light", "**Inverted guard** — …", true)] });
+    const trustedResolvers = new Set(["maintainer"]);
+    const resolved = fold({ prior: first, head: "h2", threads: [thread("last-light", "**Inverted guard** — …", true)], trustedResolvers });
     expect(resolved.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
     // A human's thread with the same words resolves nothing.
-    const notOurs = fold({ prior: first, head: "h2", threads: [thread("alice", "Inverted guard", true)] });
+    const notOurs = fold({ prior: first, head: "h2", threads: [thread("alice", "Inverted guard", true)], trustedResolvers });
     expect(notOurs.findings[0]!.status).toBe("open");
+  });
+
+  it("a thread resolved by anyone not in the trusted set (the PR author, an unknown resolver) keeps the finding open", () => {
+    const first = fold({ dispositions: [row("inline", "src/a.ts", "a()", "Inverted guard")] });
+    const thread = (resolvedBy: string | null) => ({
+      path: "src/a.ts",
+      isResolved: true,
+      isOutdated: false,
+      resolvedBy,
+      comments: [{ author: "last-light", isBot: true, body: "**Inverted guard** — …" }],
+    });
+    const trustedResolvers = new Set(["maintainer"]);
+    expect(fold({ prior: first, head: "h2", threads: [thread("contributor")], trustedResolvers }).findings[0]!.status).toBe("open");
+    expect(fold({ prior: first, head: "h2", threads: [thread(null)], trustedResolvers }).findings[0]!.status).toBe("open");
+    // No trusted set at all: no thread resolution counts.
+    expect(fold({ prior: first, head: "h2", threads: [thread("maintainer")] }).findings[0]!.status).toBe("open");
+    // The bot's own later review still closes it when the quoted code is gone.
+    expect(fold({ prior: first, head: "h2", threads: [thread("contributor")], trustedResolvers, excerptPresent: () => false }).findings[0]!.status).toBe("addressed");
   });
 
   it("on a truncated thread read, still closes a finding whose resolved thread is in the page it holds", () => {
@@ -104,11 +124,13 @@ describe("folding a review into the ledger", () => {
       prior: first,
       head: "h2",
       threadsTruncated: true,
+      trustedResolvers: new Set(["maintainer"]),
       threads: [
         {
           path: "src/a.ts",
           isResolved: true,
           isOutdated: false,
+          resolvedBy: "maintainer",
           comments: [{ author: "last-light", isBot: true, body: "**Inverted guard** — …" }],
         },
       ],
@@ -215,9 +237,22 @@ describe("storage — the ledger rides only where it is read (issue #429)", () =
 
   it("derives the template keys from the persisted snapshot, so none is stored in context", () => {
     const keys = reviewLedgerContext(state);
-    expect(JSON.parse(keys.priorReviewJson)).toEqual({ version: 1, head: "h1", units: ledger.units, files: { "src/a.ts": "AbCdEf" } });
+    expect(JSON.parse(keys.priorReviewJson)).toEqual({ version: 1, head: "h1", units: ledger.units, files: { "src/a.ts": "AbCdEf" }, lineHashFormat: 2 });
     expect(keys.priorLedger).toContain("Posted");
     expect(reviewLedgerContext(undefined)).toEqual({ priorReviewJson: "", priorLedger: "" });
+  });
+
+  it("never hands on line hashes from a ledger written by an older hash format", () => {
+    // A ledger persisted before the format marker: its lines carry no `linesFormat`.
+    const { linesFormat: _f, ...legacy } = ledger;
+    const old = coerceLedger(JSON.parse(JSON.stringify(legacy)));
+    expect(old?.lines).toEqual({ "src/a.ts": "AbCdEf" });
+    expect(priorReviewOf(old)).toEqual({ version: 1, head: "h1", units: ledger.units });
+    // Carried forward by a fold that cut no units, they stay unmarked — and unread.
+    const carried = fold({ prior: old, head: "h2" });
+    expect(priorReviewOf(carried)?.files).toBeUndefined();
+    // Read back with the marker, they are handed on.
+    expect(priorReviewOf(coerceLedger(JSON.parse(JSON.stringify(ledger))))?.lineHashFormat).toBe(2);
   });
 
   it("caps the line hashes, dropping the largest files first", () => {

@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -151,6 +151,36 @@ describe("ensureImage", () => {
       assert.equal(second.imagePath, first.imagePath);
     } finally {
       rmSync(cacheRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("downloads into a private, unpredictable temp dir (mkdtemp)", async () => {
+    const { body, sha256, size } = makeArchive();
+    const cacheRoot = mkdtempSync(path.join(tmpdir(), "loader-test-cache-"));
+    const privateTmp = mkdtempSync(path.join(tmpdir(), "loader-test-tmp-"));
+    const savedTmp = process.env.TMPDIR;
+    process.env.TMPDIR = privateTmp;
+    const seen: Array<{ name: string; mode: number }> = [];
+    try {
+      const inner = stubFetch(body);
+      const fetchImpl = (async (url: string) => {
+        // The loader has created its temp dir by the time it fetches.
+        for (const name of readdirSync(privateTmp)) {
+          seen.push({ name, mode: statSync(path.join(privateTmp, name)).mode & 0o777 });
+        }
+        return inner(url);
+      }) as unknown as typeof fetch;
+      await ensureImage("default", { manifest: manifestFor("aarch64", sha256, size), cacheRoot, arch: "aarch64", fetch: fetchImpl });
+      assert.equal(seen.length, 1, JSON.stringify(seen));
+      assert.match(seen[0]!.name, /^agentic-pi-image-/);
+      // mkdtemp: owner-only, and not the old `<pid>-<ms>` name another user could pre-create.
+      assert.equal(seen[0]!.mode, 0o700);
+      assert.doesNotMatch(seen[0]!.name, new RegExp(`^agentic-pi-image-${process.pid}-\\d+$`));
+    } finally {
+      if (savedTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = savedTmp;
+      rmSync(cacheRoot, { recursive: true, force: true });
+      rmSync(privateTmp, { recursive: true, force: true });
     }
   });
 

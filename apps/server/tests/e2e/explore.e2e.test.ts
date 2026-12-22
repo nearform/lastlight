@@ -32,7 +32,8 @@ const QUESTION = "I'd add a `WebhookDispatcher` beside `EventBus`. Should delive
 const ANSWER = "Yes: 3 retries with backoff.";
 const SPEC = "Spec written to explore-spec.md: delivery, signing, 3 retries.";
 const SPEC_COMMENT = "## Outgoing webhooks\n\nDeliver order events, retry 3 times.";
-const PUBLISHED = "**Spec published:** see the comment above.";
+/** The harness's done note for the publish step, linking the spec it posted. */
+const PUBLISHED = "**Spec published:** https://github.com/";
 const usage = { input: 1000, output: 50 };
 
 const need = (prompt: string, ...wants: string[]) => {
@@ -84,13 +85,8 @@ for (const twin of twins("explore", definition)) {
         registerScript("explore-architect", [
           { text: SPEC, usage, expect: (ctx) => need(ctx.prompt, "## Full Q&A transcript", ANSWER) },
         ]),
-        registerScript("explore-executor", [
-          {
-            toolCalls: [{ name: "github_add_issue_comment", args: { owner: h.owner, repo: h.repo, issue_number: ISSUE.number, body: SPEC_COMMENT } }],
-            usage,
-          },
-          { text: PUBLISHED, usage },
-        ]),
+        // The publish turn returns the spec; the harness posts it.
+        registerScript("explore-executor", [{ text: SPEC_COMMENT, usage }]),
       );
     }, 120_000);
 
@@ -130,10 +126,11 @@ for (const twin of twins("explore", definition)) {
 
       await h.restartServer();
 
-      // A plain comment (no @mention, not a maintainer): the reply route.
+      // A collaborator's plain comment (no @mention): the reply route. (Only
+      // the issue's author or a maintainer answers the gate.)
       const res = await h.deliverWebhook(
         "issue_comment",
-        issueComment({ owner: h.owner, repo: h.repo }, { number: ISSUE.number, title: ISSUE.title, body: ISSUE.body }, { body: ANSWER, author: "alice", association: "NONE" }),
+        issueComment({ owner: h.owner, repo: h.repo }, { number: ISSUE.number, title: ISSUE.title, body: ISSUE.body }, { body: ANSWER, author: "alice", association: "COLLABORATOR" }),
       );
       expect(res.status).toBeLessThan(300);
 
@@ -145,8 +142,8 @@ for (const twin of twins("explore", definition)) {
       for (const s of scripts) s.assertConsumed();
 
       const comments = h.github.commentsOn(ISSUE.number);
-      // carol's seed, the checklist, the question note, the spec (the publish
-      // turn's own comment). The human's answer arrived by webhook only.
+      // carol's seed, the checklist, the question note, the spec (posted by
+      // the harness from the publish turn's output). The human's answer arrived by webhook only.
       expect(comments).toHaveLength(4);
       expect(comments[3]).toBe(SPEC_COMMENT);
       const checklist = comments[1]!;
@@ -159,7 +156,7 @@ for (const twin of twins("explore", definition)) {
       expect(checklist).toContain("Read existing context** — Context doc written to");
       const checklistPosts = h.github.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/issues/${ISSUE.number}/comments`));
       const edits = h.github.calls.filter((c) => c.method === "PATCH" && /\/issues\/comments\/\d+$/.test(c.path));
-      // The checklist, the note, and the publish turn's own comment.
+      // The checklist, the note, and the spec the harness posted.
       expect(checklistPosts).toHaveLength(3);
       expect(edits.length).toBeGreaterThan(0);
 

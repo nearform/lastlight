@@ -77,7 +77,7 @@
  *   `degraded[]` from `openSnapshot` itself.
  */
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, constants as fsConstants } from "node:fs";
 import type {
   CallExpression,
   ClassLikeBase,
@@ -326,14 +326,54 @@ export function referenceNodes(project: Project, nameNode: Node): Node[] {
  * where they get a working checker.
  */
 function isUsableTsConfig(candidate: string): boolean {
-  if (!existsSync(candidate)) return false;
+  const raw = readTsConfigText(candidate);
+  if (raw === null) return false;
+  return !(/"references"\s*:/.test(raw) && !/"include"\s*:|"files"\s*:/.test(raw));
+}
+
+/** Largest tsconfig read to decide whether to open it; a bigger one is not used. */
+export const MAX_TSCONFIG_BYTES = 1024 * 1024;
+
+/**
+ * A tsconfig's text, or `null` when it is absent, not a regular file (a
+ * symlink — to `/dev/zero`, say — or a FIFO, which an open would block on), or
+ * over {@link MAX_TSCONFIG_BYTES}. The checkout is the PR head's.
+ */
+function readTsConfigText(candidate: string): string | null {
+  let fd: number;
   try {
-    const raw = readFileSync(candidate, "utf8");
-    return !(/"references"\s*:/.test(raw) && !/"include"\s*:|"files"\s*:/.test(raw));
+    if (!lstatSync(candidate).isFile()) return null;
+    fd = openSync(candidate, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
   } catch {
-    return false;
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_TSCONFIG_BYTES) return null;
+    const buf = Buffer.alloc(st.size);
+    let read = 0;
+    while (read < buf.length) {
+      const n = readSync(fd, buf, read, buf.length - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.subarray(0, read).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
   }
 }
+
+/**
+ * Most changed files handed to one compiler snapshot, and most bytes across
+ * them. The PR chooses both; a file past either cap is not type-analysed and
+ * the document names it (`overBudget`).
+ */
+export const MAX_TSGO_OPEN_FILES = 2000;
+export const MAX_TSGO_OPEN_BYTES = 64 * 1024 * 1024;
+/** Most tsconfig projects one snapshot opens; the diff's largest shares first. */
+export const MAX_TSGO_PROJECTS = 32;
 
 function nearestTsConfig(repo: string, path: string, cache: Map<string, string | null>): string | null {
   const chain: string[] = [];
@@ -416,6 +456,13 @@ export interface TsgoTargets {
    * caller rather than dropped from the diff.
    */
   compilerHostile: string[];
+  /**
+   * Changed paths not handed to the compiler because of a bound, repo-relative:
+   * past {@link MAX_TSGO_OPEN_FILES} / {@link MAX_TSGO_OPEN_BYTES}, under a
+   * tsconfig past {@link MAX_TSGO_PROJECTS}, or not a regular file at head
+   * (a symlink or special file). Named by the caller.
+   */
+  overBudget: string[];
 }
 
 /**
@@ -454,6 +501,7 @@ export function discoverTsgoTargets(options: {
       orphans: [],
       nearestByPath: new Map(),
       compilerHostile: analysable.filter((c) => !isCompilerParsable(c.path)).map((c) => c.path),
+      overBudget: [],
     };
   }
 
@@ -462,7 +510,31 @@ export function discoverTsgoTargets(options: {
   const orphans: string[] = [];
   const nearestByPath = new Map<string, string>();
   const compilerHostile = analysable.filter((c) => !isCompilerParsable(c.path)).map((c) => c.path);
-  const openable = analysable.filter((c) => isCompilerParsable(c.path));
+  const overBudget: string[] = [];
+  const openable: ChangedPath[] = [];
+  let bytes = 0;
+  for (const change of analysable.filter((c) => isCompilerParsable(c.path))) {
+    let size = 0;
+    if (change.status !== "deleted") {
+      let st;
+      try {
+        st = lstatSync(join(repo, change.path));
+      } catch {
+        st = null; // absent at head: the base overlay serves it
+      }
+      if (st && !st.isFile()) {
+        overBudget.push(change.path);
+        continue;
+      }
+      size = st?.size ?? 0;
+    }
+    if (openable.length >= MAX_TSGO_OPEN_FILES || bytes + size > MAX_TSGO_OPEN_BYTES) {
+      overBudget.push(change.path);
+      continue;
+    }
+    bytes += size;
+    openable.push(change);
+  }
   for (const change of openable) {
     const found = nearestTsConfig(repo, change.path, cache);
     if (found) {
@@ -470,20 +542,31 @@ export function discoverTsgoTargets(options: {
       nearestByPath.set(change.path, found);
     } else orphans.push(change.path);
   }
-  const openFiles = openable.map((change) => join(repo, change.path));
+  // Largest share of the diff first: `EngineSnapshot.lookup` gives the earlier
+  // project ownership of a file two programs both hold, and the program that
+  // covers most of the diff is the one whose reference sets are worth most.
+  const ranked = [...share.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([path]) => path);
+  const tsConfigPaths = ranked.slice(0, MAX_TSGO_PROJECTS);
+  const kept = new Set(tsConfigPaths);
+  const opened = openable.filter((change) => {
+    const nearest = nearestByPath.get(change.path);
+    if (nearest === undefined || kept.has(nearest)) return true;
+    overBudget.push(change.path);
+    nearestByPath.delete(change.path);
+    return false;
+  });
+  const openFiles = opened.map((change) => join(repo, change.path));
 
   return {
-    // Largest share of the diff first: `EngineSnapshot.lookup` gives the earlier
-    // project ownership of a file two programs both hold, and the program that
-    // covers most of the diff is the one whose reference sets are worth most.
-    tsConfigPaths: [...share.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([path]) => path),
+    tsConfigPaths,
     openFiles: [...new Set(openFiles)],
     analysable: analysable.map((c) => c.path),
     orphans,
     nearestByPath,
     compilerHostile,
+    overBudget,
   };
 }
 

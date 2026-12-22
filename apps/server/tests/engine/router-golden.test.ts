@@ -139,6 +139,8 @@ interface DepsSpec {
   approvals?: string[];
   /** Trigger ids that already have a build run. */
   builds?: string[];
+  /** Trigger ids with a build in progress (queued, running or paused). */
+  activeBuilds?: string[];
   /** The GitHub client for dependency-PR signals. */
   github?: "clean" | "red" | "green-pending" | "throws";
   /** `resolveRepoPolicy` answer. */
@@ -158,6 +160,8 @@ function makeDeps(spec: DepsSpec = {}): RouterDeps {
       runs: {
         hasRunForTrigger: async (triggerId: string, workflow: string) =>
           workflow === "build" && !!spec.builds?.includes(triggerId),
+        activeForTrigger: async (workflows: string[], triggerId: string) =>
+          workflows.includes("build") && spec.activeBuilds?.includes(triggerId) ? { id: `wr-build-${triggerId}` } : null,
       },
     } as unknown as RouterDeps["db"];
   }
@@ -326,7 +330,9 @@ const CASES: Case[] = [
   { name: "pr.checks_passed with merge disabled → ignored, no workflow reacts", envelope: env({ type: "pr.checks_passed", prNumber: 10, headSha: "s2" }), without: ["dependabot-pr-merge"] },
 
   // ── comment.created: reply gate + reporter re-triage ─────────────────────
-  { name: "comment: a pending reply gate takes any comment → explore-reply", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "rando" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate takes the issue author's comment → explore-reply", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "reporter" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate takes a maintainer's comment → explore-reply", envelope: issueComment("my answer is 42", { sender: "maint" }), deps: { replyGates: [`${REPO}#7`] } },
+  { name: "comment: a pending reply gate ignores a stranger's comment, which routes as usual", envelope: issueComment("my answer is 42", { authorAssociation: "NONE", sender: "rando" }), deps: { replyGates: [`${REPO}#7`] } },
   { name: "comment: needs-info answered by the author → re-triage", envelope: issueComment("here are the logs", { sender: "reporter", authorAssociation: "NONE", labels: ["needs-info"] }) },
   { name: "comment: needs-info answered by a maintainer → re-triage", envelope: issueComment("repro steps: ...", { sender: "maint", labels: ["needs-info"] }) },
   { name: "comment: the author adds information → re-triage", envelope: issueComment("it also fails on linux", { sender: "reporter", authorAssociation: "NONE" }), addsInfo: true },
@@ -390,6 +396,7 @@ const CASES: Case[] = [
 
   // ── comment.created: classified issue comments ───────────────────────────
   { name: "issue intent build → build", envelope: issueComment("@last-light build this"), comment: { intent: "build" } },
+  { name: "issue intent build with a build in progress → reply (#633)", envelope: issueComment("@last-light build this"), comment: { intent: "build" }, deps: { activeBuilds: [`${REPO}#7`] } },
   { name: "issue intent explore → explore", envelope: issueComment("@last-light explore options"), comment: { intent: "explore" } },
   { name: "issue intent verify → verify", envelope: issueComment("@last-light is this still broken?"), comment: { intent: "verify" } },
   { name: "issue intent qa-test → qa-test", envelope: issueComment("@last-light try the flow"), comment: { intent: "qa-test" } },
@@ -401,7 +408,8 @@ const CASES: Case[] = [
   { name: "issue intent security → issue-comment", envelope: issueComment("@last-light scan it"), comment: { intent: "security" } },
   { name: "issue intent dependabot-ci-fix → dependabot-ci-fix (latent: issue surface)", envelope: issueComment("@last-light fix ci"), comment: { intent: "dependabot-ci-fix" } },
   { name: "issue novel intent → the overlay workflow", envelope: issueComment("@last-light deploy"), comment: { intent: "deploy" }, withDeploy: true },
-  { name: "issue comment on a security-scan summary → security-feedback (any intent)", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"] }), comment: { intent: "build" } },
+  { name: "issue comment on a security-scan summary → security-feedback (any intent)", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"], issueAuthor: "last-light[bot]" }), comment: { intent: "build" } },
+  { name: "issue comment on a security-scan issue the bot did not open → normal routing", envelope: issueComment("@last-light create issues for the highs", { labels: ["security-scan"] }), comment: { intent: "build" } },
   { name: "issue comment on a security sub-issue → normal routing", envelope: issueComment("@last-light build this fix", { labels: ["security", "high"] }), comment: { intent: "build" } },
   { name: "issue comment, screener flagged → flag prefix", envelope: issueComment("@last-light build"), comment: { intent: "build" }, screen: { flagged: true } },
 
@@ -421,6 +429,7 @@ const CASES: Case[] = [
   { name: "slack: build with no repo → chat", envelope: slack("delete my files"), comment: { intent: "build" } },
   { name: "slack: build on an unmanaged repo → reply", envelope: slack("build evil/elsewhere#1"), comment: { intent: "build", repo: UNMANAGED, issueNumber: 1 } },
   { name: "slack: build → build (no triggerId)", envelope: slack("build acme/app#4"), comment: { intent: "build", repo: REPO, issueNumber: 4 } },
+  { name: "slack: build of an issue with a build in progress → reply (#633)", envelope: slack("build acme/app#4"), comment: { intent: "build", repo: REPO, issueNumber: 4 }, deps: { activeBuilds: [`${REPO}#4`] } },
   { name: "slack: triage with no repo → reply", envelope: slack("triage something"), comment: { intent: "triage" } },
   { name: "slack: triage on an unmanaged repo → reply", envelope: slack("triage evil/elsewhere#2"), comment: { intent: "triage", repo: UNMANAGED, issueNumber: 2 } },
   { name: "slack: triage with no issue → reply", envelope: slack("triage acme/app"), comment: { intent: "triage", repo: REPO } },
@@ -461,7 +470,9 @@ const CASES: Case[] = [
   { name: "jira: comment chat → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "chat" } },
   { name: "jira: comment question → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "question" } },
   { name: "jira: comment status → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "status" } },
-  { name: "jira: comment build → not available reply", envelope: jira("ticket.comment"), comment: { intent: "build" } },
+  { name: "jira: comment build → build", envelope: jira("ticket.comment"), comment: { intent: "build" } },
+  { name: "jira: comment build with a build in progress → reply", envelope: jira("ticket.comment"), comment: { intent: "build" }, deps: { activeBuilds: ["jira:acme.atlassian.net:APP-9"] } },
+  { name: "jira: comment review → not available reply", envelope: jira("ticket.comment"), comment: { intent: "review" } },
   { name: "jira: comment approve → not available reply", envelope: jira("ticket.comment"), comment: { intent: "approve" } },
   { name: "jira: comment, screener flagged", envelope: jira("ticket.comment"), comment: { intent: "chat" }, screen: { flagged: true, reason: "y" } },
   { name: "jira: a top-level comment has no thread root", envelope: jira("ticket.comment", { jira: jiraHandle({ commentId: "c-5" }) as EventEnvelope["jira"] }), comment: { intent: "question" } },

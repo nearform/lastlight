@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -10,6 +10,11 @@ import { defaultReviewPolicy } from "lastlight-shared/config-types";
 import {
   SURVEY_UNIT_TOOL,
   findUnitObject,
+  MAX_UNIT_REPLY_CHARS,
+  MAX_SURVEY_UNITS,
+  readUnitsDocument,
+  replyScanWorkForTests,
+  UNIT_REPLY_SCAN_FACTOR,
   isUsableUnitReply,
   surveyUnitsBody,
   runUnitSurvey,
@@ -263,6 +268,32 @@ async function transcript(row: { sessionId?: string; transcriptPath?: string }) 
 function cacheDirFor(stateDir: string, owner: string, repo: string): string {
   return join(stateDir, "blobs", "cache", "unit-survey", ...unitCacheScope(owner, repo).split("/"));
 }
+
+describe("survey-units — a symlink in the checkout is never deleted through or written into", () => {
+  it("degrades when `units` is a symlink out of the checkout, leaving its target untouched", async () => {
+    writeUnits([unit("u-001")]);
+    const outside = join(root, "host");
+    mkdirSync(join(outside, "responses"), { recursive: true });
+    writeFileSync(join(outside, "responses", "keep.txt"), "host file");
+    symlinkSync(outside, join(prDir, "units"));
+    const call = new FakeCall();
+    const { outcome } = await runSurvey(call);
+    expect(outcome.status).toBe("succeeded");
+    expect(outcome.results[0].output).toMatch(/SURVEY DEGRADED/);
+    expect(call.requests).toHaveLength(0);
+    expect(readdirSync(join(outside, "responses"))).toEqual(["keep.txt"]);
+  });
+
+  it("degrades when units.json is a symlink (never read through)", async () => {
+    const outside = join(root, "host-units.json");
+    writeFileSync(outside, JSON.stringify({ version: 1, coverage: "full", degraded: [], units: [unit("u-001")] }));
+    symlinkSync(outside, join(prDir, "units.json"));
+    const call = new FakeCall();
+    const { outcome } = await runSurvey(call);
+    expect(outcome.results[0].output).toMatch(/SURVEY DEGRADED/);
+    expect(call.requests).toHaveLength(0);
+  });
+});
 
 describe("survey-units — the file contract", () => {
   it("writes one response per unit, exactly per the contract", async () => {
@@ -988,5 +1019,52 @@ describe("runUnitSurvey — the runner the handler wraps, callable on its own", 
     expect(readdirSync(responsesDir).sort()).toEqual(["u-001.json", "u-002.json"]);
     expect(existsSync(join(root, "unit-survey-cache"))).toBe(false);
     expect(existsSync(join(root, "blobs"))).toBe(false);
+  });
+});
+
+describe("findUnitObject: bounded scan work", () => {
+  // Mirrored in the other copy of the reply rule's tests.
+  it("scans a run of unclosed braces a bounded number of times the capped reply", () => {
+    replyScanWorkForTests(true);
+    const raw = "{".repeat(200_000);
+    expect(findUnitObject(raw, "u-1")).toBeNull();
+    expect(replyScanWorkForTests()).toBeLessThanOrEqual(UNIT_REPLY_SCAN_FACTOR * raw.length);
+  });
+
+  it("scans nested non-JSON spans a bounded number of times", () => {
+    replyScanWorkForTests(true);
+    const raw = `${"{x".repeat(50_000)}${"}".repeat(50_000)}`;
+    expect(findUnitObject(raw, "u-1")).toBeNull();
+    expect(replyScanWorkForTests()).toBeLessThanOrEqual(UNIT_REPLY_SCAN_FACTOR * raw.length);
+  });
+
+  it("reads only the first MAX_UNIT_REPLY_CHARS of a reply", () => {
+    const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
+    expect(findUnitObject(`${reply}${" ".repeat(MAX_UNIT_REPLY_CHARS)}`, "u-1")).not.toBeNull();
+    expect(findUnitObject(`${" ".repeat(MAX_UNIT_REPLY_CHARS)}${reply}`, "u-1")).toBeNull();
+  });
+
+  it("still finds the reply after a stray unclosed brace in prose", () => {
+    const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
+    expect(findUnitObject(`I think { this is odd.\n${reply}`, "u-1")).toEqual({ unitId: "u-1", answers: [], defects: [] });
+  });
+});
+
+describe("readUnitsDocument — the survey's own unit ceiling", () => {
+  it("reads at most MAX_SURVEY_UNITS units, keeping the pr unit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ll-units-cap-"));
+    try {
+      const units = [
+        ...Array.from({ length: MAX_SURVEY_UNITS + 5 }, (_, i) => ({ id: `u-${String(i).padStart(4, "0")}`, kind: "symbol", request: `r${i}` })),
+        { id: "u-pr", kind: "pr", request: "pr" },
+      ];
+      writeFileSync(join(dir, "units.json"), JSON.stringify({ units }));
+      const doc = readUnitsDocument(join(dir, "units.json"));
+      expect(doc.units).toHaveLength(MAX_SURVEY_UNITS);
+      expect(doc.units.at(-1)!.id).toBe("u-pr");
+      expect(doc.units.slice(0, -1).map((u) => u.id)).toEqual(units.slice(0, MAX_SURVEY_UNITS - 1).map((u) => u.id));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
