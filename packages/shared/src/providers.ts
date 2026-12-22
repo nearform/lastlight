@@ -64,6 +64,8 @@ export interface ProviderSpec {
   readonly preserveNestedModelId?: boolean;
   /** Extra request headers (OpenRouter's referer/title, a custom provider's `headers`). */
   readonly extraHeaders?: Readonly<Record<string, string>>;
+  /** Custom providers only: header that carries a per-conversation id (see {@link ProviderOverride.sessionHeader}). */
+  readonly sessionHeader?: string;
   /** Optional wizard hint for the API-key prefix (used in placeholder + loose validation). */
   readonly keyPrefix?: string;
 }
@@ -377,6 +379,15 @@ export interface ProviderOverride {
    * in-process helpers, gondolin, none) are unchanged.
    */
   readonly sandboxGateway?: boolean;
+  /**
+   * Custom providers only: a header that carries a conversation id on every
+   * model call, for gateways that key prompt caching or admission on one
+   * (Command Code's Provider API wants `CommandCode-Session-Id` and refuses
+   * calls without one from 2026-12-23). Each agent step sends one fresh
+   * `lastlight-<uuid>` on all its calls; each in-process helper call, being a
+   * one-turn conversation, sends its own.
+   */
+  readonly sessionHeader?: string;
 }
 
 export type ProviderOverrides = Readonly<Record<string, ProviderOverride>>;
@@ -410,6 +421,8 @@ export interface ProviderEndpoint {
   readonly baseUrlOverridden?: boolean;
   /** Set only when the override said `sandboxGateway: true`. */
   readonly sandboxGateway?: true;
+  /** Custom providers only: the header {@link providerEndpointOverrides} puts a per-run id in. */
+  readonly sessionHeader?: string;
 }
 
 /**
@@ -511,6 +524,29 @@ export function normalizeProviderBaseUrl(
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 /** Where the API key travels. `envKey` owns these, so a header may not replace them. */
 const CREDENTIAL_HEADERS = new Set(["authorization", "x-api-key"]);
+
+/**
+ * Validate a provider's `sessionHeader` name: the same name rules as `headers`,
+ * and refused when `headers` already sets it, since a fixed value there would
+ * put every run in one conversation.
+ */
+export function normalizeSessionHeader(
+  name: string,
+  headers: Readonly<Record<string, string>>,
+  ctx: { prefix: string },
+): string {
+  const path = `providers.${ctx.prefix}.sessionHeader`;
+  const trimmed = name.trim();
+  if (!HEADER_NAME.test(trimmed)) throw new Error(`${path}: not a valid HTTP header name`);
+  if (CREDENTIAL_HEADERS.has(trimmed.toLowerCase())) {
+    throw new Error(`${path}: credentials go in providers.${ctx.prefix}.envKey, not in a header`);
+  }
+  // A fixed value under the same name would put every run in one conversation.
+  if (Object.keys(headers).some((h) => h.toLowerCase() === trimmed.toLowerCase())) {
+    throw new Error(`${path}: also set in headers; drop it there so each run gets its own id`);
+  }
+  return trimmed;
+}
 
 /**
  * Validate a provider's `headers` map. Values must be literal, because pi
@@ -625,6 +661,13 @@ export function resolveProviderRegistry(
           `built in. Declare a new prefix with baseUrl + api + envKey + headers and use it in models:.`,
       );
     }
+    // Refused for the same reason as headers: it travels as a header.
+    if (override.sessionHeader) {
+      throw new Error(
+        `providers.${spec.prefix}.sessionHeader is only supported on a provider of your own: "${spec.prefix}" is ` +
+          `built in. Declare a new prefix with baseUrl + api + envKey + sessionHeader and use it in models:.`,
+      );
+    }
     const baseUrl = override.baseUrl
       ? normalizeProviderBaseUrl(override.baseUrl, { prefix: spec.prefix, allowInsecure: opts.allowInsecure })
       : spec.baseUrl;
@@ -672,6 +715,9 @@ export function resolveProviderRegistry(
     const fastModel = override.fastModel ?? "";
     const headers = override.headers ? normalizeProviderHeaders(override.headers, { prefix }) : {};
     const hasHeaders = Object.keys(headers).length > 0;
+    const sessionHeader = override.sessionHeader
+      ? normalizeSessionHeader(override.sessionHeader, headers, { prefix })
+      : undefined;
     custom.push({
       prefix,
       displayName: override.displayName ?? prefix,
@@ -682,6 +728,7 @@ export function resolveProviderRegistry(
       fastModel,
       sampleModel: override.sampleModel ?? fastModel,
       ...(hasHeaders ? { extraHeaders: headers } : {}),
+      ...(sessionHeader ? { sessionHeader } : {}),
     });
     endpoints.push({
       prefix,
@@ -696,6 +743,7 @@ export function resolveProviderRegistry(
       maxTokens: override.maxTokens,
       ...(hasHeaders ? { headers } : {}),
       ...(override.sandboxGateway === true ? { sandboxGateway: true as const } : {}),
+      ...(sessionHeader ? { sessionHeader } : {}),
     });
   }
 

@@ -139,6 +139,32 @@ describe("providers: config block", () => {
     expect(providerEndpointOverrides()!.acme.headers).toEqual({ "x-retention": "none" });
   });
 
+  // One id per run: every model call in a run shares it (so the gateway can
+  // reuse that run's prompt cache), and the next run gets a new one.
+  it("adds a fresh session id under sessionHeader to each run's payload", () => {
+    vi.stubEnv(
+      "LASTLIGHT_OVERLAY_DIR",
+      overlayWith(
+        'providers:\n  acme:\n    baseUrl: https://llm.corp.example/v1\n    headers:\n      x-retention: "none"\n    sessionHeader: CommandCode-Session-Id\n',
+      ),
+    );
+    loadConfig();
+    const first = providerEndpointOverrides()!.acme.headers!;
+    const second = providerEndpointOverrides()!.acme.headers!;
+    expect(first["x-retention"]).toBe("none");
+    expect(first["CommandCode-Session-Id"]).toMatch(/^lastlight-[0-9a-f-]{36}$/);
+    expect(second["CommandCode-Session-Id"]).toMatch(/^lastlight-[0-9a-f-]{36}$/);
+    expect(second["CommandCode-Session-Id"]).not.toBe(first["CommandCode-Session-Id"]);
+  });
+
+  it("refuses a non-string sessionHeader", () => {
+    vi.stubEnv(
+      "LASTLIGHT_OVERLAY_DIR",
+      overlayWith("providers:\n  acme:\n    baseUrl: https://llm.corp.example/v1\n    sessionHeader: true\n"),
+    );
+    expect(() => loadConfig()).toThrow(/providers\.acme\.sessionHeader must be a non-empty string/);
+  });
+
   it("asks for quotes when YAML reads a header value as a number", () => {
     vi.stubEnv(
       "LASTLIGHT_OVERLAY_DIR",

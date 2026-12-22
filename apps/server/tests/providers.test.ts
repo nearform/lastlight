@@ -218,6 +218,32 @@ describe("resolveProviderRegistry — endpoint overrides (issue #373)", () => {
   });
 });
 
+describe("resolveProviderRegistry — sessionHeader", () => {
+  it("carries the header name to the in-process helper and the sandbox payload", () => {
+    const registry = resolveProviderRegistry({
+      acme: { baseUrl: "https://llm.corp.example/v1", sessionHeader: "CommandCode-Session-Id" },
+    });
+    expect(registry.byPrefix("acme")!.sessionHeader).toBe("CommandCode-Session-Id");
+    expect(registry.endpoints[0].sessionHeader).toBe("CommandCode-Session-Id");
+  });
+
+  it("refuses it on a built-in provider", () => {
+    expect(() => resolveProviderRegistry({ anthropic: { sessionHeader: "x-session-id" } })).toThrow(
+      /providers\.anthropic\.sessionHeader is only supported on a provider of your own/,
+    );
+  });
+
+  it("refuses a malformed or credential header name, and one headers already sets", () => {
+    const withName = (sessionHeader: string, headers?: Record<string, string>) => () =>
+      resolveProviderRegistry({ acme: { baseUrl: "https://gw/v1", sessionHeader, ...(headers ? { headers } : {}) } });
+    expect(withName("bad name")).toThrow(/providers\.acme\.sessionHeader: not a valid HTTP header name/);
+    expect(withName("Authorization")).toThrow(/providers\.acme\.sessionHeader: credentials go in/);
+    expect(withName("commandcode-session-id", { "CommandCode-Session-Id": "fixed" })).toThrow(
+      /providers\.acme\.sessionHeader: also set in headers/,
+    );
+  });
+});
+
 describe("resolveProviderRegistry — custom provider headers", () => {
   it("carries a custom provider's headers to the in-process helper and the sandbox payload", () => {
     const registry = resolveProviderRegistry({
