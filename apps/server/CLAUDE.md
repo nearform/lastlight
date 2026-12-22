@@ -360,7 +360,13 @@ src/
                         credential choice), jira-cli.ts (the `lastlight-jira`
                         bin that `lastlight jira webhook sync|status` runs in
                         the agent container, as `server db` runs
-                        `lastlight-state`).
+                        `lastlight-state`), sync.ts (`JiraSync`: a build's
+                        ticket follows it — `jira.transitions` on run start /
+                        PR opened / merged, remote links to the run and PR, a
+                        comment when a PR closes unmerged; only the bot's
+                        own PRs, never a fork's or anyone else's; fed by the durable
+                        boot's `ticketSync` hook and the GitHub connector's
+                        `onPullRequestLifecycle`).
   workflows/            See src/workflows/CLAUDE.md. Dispatch-time policy
                         (catalog, target-policy, pr-scope, run-setup,
                         run-approval, fix-policy), admission + boot requeue,
