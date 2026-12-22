@@ -139,6 +139,8 @@ interface DepsSpec {
   approvals?: string[];
   /** Trigger ids that already have a build run. */
   builds?: string[];
+  /** Trigger ids with a build in progress (queued, running or paused). */
+  activeBuilds?: string[];
   /** The GitHub client for dependency-PR signals. */
   github?: "clean" | "red" | "green-pending" | "throws";
   /** `resolveRepoPolicy` answer. */
@@ -158,6 +160,8 @@ function makeDeps(spec: DepsSpec = {}): RouterDeps {
       runs: {
         hasRunForTrigger: async (triggerId: string, workflow: string) =>
           workflow === "build" && !!spec.builds?.includes(triggerId),
+        activeForTrigger: async (workflows: string[], triggerId: string) =>
+          workflows.includes("build") && spec.activeBuilds?.includes(triggerId) ? { id: `wr-build-${triggerId}` } : null,
       },
     } as unknown as RouterDeps["db"];
   }
@@ -464,7 +468,9 @@ const CASES: Case[] = [
   { name: "jira: comment chat → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "chat" } },
   { name: "jira: comment question → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "question" } },
   { name: "jira: comment status → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "status" } },
-  { name: "jira: comment build → not available reply", envelope: jira("ticket.comment"), comment: { intent: "build" } },
+  { name: "jira: comment build → build", envelope: jira("ticket.comment"), comment: { intent: "build" } },
+  { name: "jira: comment build with a build in progress → reply", envelope: jira("ticket.comment"), comment: { intent: "build" }, deps: { activeBuilds: ["jira:acme.atlassian.net:APP-9"] } },
+  { name: "jira: comment review → not available reply", envelope: jira("ticket.comment"), comment: { intent: "review" } },
   { name: "jira: comment approve → not available reply", envelope: jira("ticket.comment"), comment: { intent: "approve" } },
   { name: "jira: comment, screener flagged", envelope: jira("ticket.comment"), comment: { intent: "chat" }, screen: { flagged: true, reason: "y" } },
   { name: "jira: a top-level comment has no thread root", envelope: jira("ticket.comment", { jira: jiraHandle({ commentId: "c-5" }) as EventEnvelope["jira"] }), comment: { intent: "question" } },

@@ -165,14 +165,25 @@ export class ApprovalStore {
     return row ? deserialize(row) : null;
   }
 
-  /** Find the pending approval by trigger ID (join with workflow_runs) */
+  /**
+   * The newest pending APPROVE gate of a run on this trigger (join with
+   * workflow_runs). Only `approve` gates: a reply gate (an exploration's
+   * question) is never resolved by an `approve` / `reject`, whatever order the
+   * router checks them in.
+   */
   async getPendingByTrigger(triggerId: string): Promise<WorkflowApproval | null> {
     const { workflowApprovals, workflowRuns } = this.t;
     const [row] = await this.client
       .select(approvalColumns(this.t))
       .from(workflowApprovals)
       .innerJoin(workflowRuns, eq(workflowApprovals.workflowRunId, workflowRuns.id))
-      .where(and(eq(workflowRuns.triggerId, triggerId), eq(workflowApprovals.status, "pending")))
+      .where(
+        and(
+          eq(workflowRuns.triggerId, triggerId),
+          eq(workflowApprovals.status, "pending"),
+          eq(workflowApprovals.kind, "approve"),
+        ),
+      )
       .orderBy(desc(workflowApprovals.createdAt))
       .limit(1);
     return row ? deserialize(row) : null;

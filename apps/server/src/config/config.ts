@@ -74,21 +74,8 @@ const log = logger("config");
 export function loadDotEnv(path: string): void {
   if (process.env.LASTLIGHT_SKIP_DOTENV === "1") return;
   if (!existsSync(path)) return;
-  const content = readFileSync(path, "utf-8");
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eqIdx = trimmed.indexOf("=");
-    if (eqIdx === -1) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    let value = trimmed.slice(eqIdx + 1).trim();
-    if ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-    if (!(key in process.env)) {
-      process.env[key] = value;
-    }
+  for (const [key, value] of Object.entries(parseDotEnv(readFileSync(path, "utf-8")))) {
+    if (!(key in process.env)) process.env[key] = value;
   }
 }
 
@@ -234,6 +221,7 @@ import {
   type ReviewPolicy,
   type SandboxTimeoutsConfig,
 } from "lastlight-shared/config-types";
+import { parseDotEnv } from "./dotenv.js";
 export type {
   DependenciesConfig,
   DependencyImpact,

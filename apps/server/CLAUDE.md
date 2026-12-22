@@ -360,7 +360,13 @@ src/
                         credential choice), jira-cli.ts (the `lastlight-jira`
                         bin that `lastlight jira webhook sync|status` runs in
                         the agent container, as `server db` runs
-                        `lastlight-state`).
+                        `lastlight-state`), sync.ts (`JiraSync`: a build's
+                        ticket follows it — `jira.transitions` on run start /
+                        PR opened / merged, remote links to the run and PR, a
+                        comment when a PR closes unmerged; only the bot's
+                        own PRs, never a fork's or anyone else's; fed by the durable
+                        boot's `ticketSync` hook and the GitHub connector's
+                        `onPullRequestLifecycle`).
   workflows/            See src/workflows/CLAUDE.md. Dispatch-time policy
                         (catalog, target-policy, pr-scope, run-setup,
                         run-approval, fix-policy), admission + boot requeue,
@@ -908,7 +914,11 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   gitignored `secrets/` subdir (`.env`, `*.pem`). It's never baked into the
   image (no rebuild needed). Applying an edit: `config.yaml` and
   adding/changing an `.env` value take effect on `docker compose restart agent`
-  (the entrypoint re-sources `.env`). **Removing** an `.env` value needs a
+  (the entrypoint re-sources `.env`). Code that reads a `.env` itself (core's
+  `loadDotEnv`, the eval harness) parses it with `parseDotEnv`
+  (`src/config/dotenv.ts`), which reads the file as the shell and compose do —
+  an inline `#` comment needs whitespace before it (#636) — except that it
+  never expands `$VAR`; don't add another parser. **Removing** an `.env` value needs a
   recreate — `docker compose up -d agent` / `lastlight server start agent` —
   because compose injects `env_file` vars at container *creation* and a restart
   can't unset them. The dashboard `/config` endpoint surfaces Default / Overlay

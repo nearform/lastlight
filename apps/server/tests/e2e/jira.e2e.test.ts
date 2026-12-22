@@ -7,7 +7,7 @@
  *    that thread gets its reply in the same thread;
  *  - the trigger label → `answer`, unclassified → its "Researching…" start
  *    message and the answer, both on the ticket;
- *  - a mention asking for something Jira can't start yet (build) → a short
+ *  - a mention asking for something Jira can't start yet (review) → a short
  *    "isn't available from Jira yet" note and no run;
  *  - a delivery with the wrong signature → 401, counted on the admin
  *    dashboard's Jira health endpoint (plan §11).
@@ -37,16 +37,16 @@ const LABELLED = {
   description: "Before we upgrade, which OAuth library does the login service depend on?",
   labels: ["lastlight"],
 };
-const BUILD_ASK = { key: "KAN-3", summary: "Add a dark mode", description: "Users keep asking for it." };
+const REVIEW_ASK = { key: "KAN-3", summary: "Dark mode PR", description: "The dark mode PR is up." };
 
 const REPLY = "The slow step is the session lookup: it scans every session row. An index on `user_id` would fix it.";
 const FOLLOW_UP = "The `sessions` table.";
 const ANSWER = "The login service depends on `openid-client` (see `package.json`).";
 
-/** The screener says clean; a build ask classifies BUILD, anything else QUESTION. */
+/** The screener says clean; a review ask classifies REVIEW, anything else QUESTION. */
 const helperLlm: HelperLlmResponder = ({ system, user }) => {
   if (/INJECTION:/.test(system)) return "INJECTION: NO\nREASON: NONE";
-  const intent = /dark mode|build/i.test(user) ? "BUILD" : "QUESTION";
+  const intent = /review/i.test(user) ? "REVIEW" : "QUESTION";
   return `INTENT: ${intent}\nREPO: NONE\nISSUE: NONE\nREASON: NONE`;
 };
 
@@ -247,7 +247,7 @@ describe("e2e: jira (no run)", () => {
   beforeAll(async () => {
     h = await startHarness({
       scenario: "jira",
-      jira: { tickets: [ASKED, LABELLED, BUILD_ASK], allowedAccountIds: [ALICE.accountId] },
+      jira: { tickets: [ASKED, LABELLED, REVIEW_ASK], allowedAccountIds: [ALICE.accountId] },
       helperLlm,
     });
   });
@@ -257,17 +257,17 @@ describe("e2e: jira (no run)", () => {
     await h?.stop();
   });
 
-  it("tells the ticket a build isn't available from Jira yet, and starts no run", async () => {
+  it("tells the ticket a review isn't available from Jira yet, and starts no run", async () => {
     const jira = h.jira!;
     const before = (await h.runs()).length;
-    const asked = jira.addHumanComment(BUILD_ASK.key, ALICE.accountId, `${MENTION} please build dark mode`);
+    const asked = jira.addHumanComment(REVIEW_ASK.key, ALICE.accountId, `${MENTION} please review the dark mode PR`);
 
     await h.deliverJiraWebhook(
-      jiraCommentCreated(BUILD_ASK.key, { id: asked.id, body: `${MENTION} please build dark mode`, author: ALICE }),
+      jiraCommentCreated(REVIEW_ASK.key, { id: asked.id, body: `${MENTION} please review the dark mode PR`, author: ALICE }),
     );
 
     await eventually(() => {
-      const posted = jira.botRepliesOn(BUILD_ASK.key);
+      const posted = jira.botRepliesOn(REVIEW_ASK.key);
       expect(posted).toHaveLength(1);
       expect(posted[0]!.markdown).toMatch(/isn't available from Jira yet/);
       expect(posted[0]!.parentId).toBe(asked.id);

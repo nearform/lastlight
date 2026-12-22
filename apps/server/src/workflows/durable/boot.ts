@@ -93,6 +93,11 @@ export interface DurableBoot {
 
 export interface DurableBootDeps {
   db: StateDb;
+  /**
+   * A Jira ticket's sync (#501 plan §8), told when a run first starts, after
+   * its checklist (so the run's thread exists). Best effort: it never throws.
+   */
+  ticketSync?: { onRunStart(run: WorkflowRun): Promise<void> };
   config: DurableConfig;
   executorConfig: ExecutorConfig;
   blobs: BlobStore;
@@ -270,8 +275,17 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     // Before the run's first turn, never again (a park and resume does not
     // re-admit from scratch): a branch an earlier run of this issue left on
     // GitHub, which this run's fresh-from-base checkout could not publish over.
-    if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
-    await checklist.start(run, def);
+    try {
+      if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
+      await checklist.start(run, def);
+    } finally {
+      // The ticket's start (status, run link) doesn't depend on the checklist
+      // posting: the bridge starts the run either way, and nothing retries this.
+      // Not awaited: the bridge waits for onStart before the run starts, and a
+      // slow Jira (several calls, each with its timeout and retries) must not
+      // hold up the first turn for something best effort.
+      void deps.ticketSync?.onRunStart(run).catch((err: unknown) => log.warn("Jira ticket sync failed at run start", { runId: run.id, err }));
+    }
   };
   const clearLeftoverBranch = async (run: WorkflowRun): Promise<void> => {
     const github = deps.transport.github;

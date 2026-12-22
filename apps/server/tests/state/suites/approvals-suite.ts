@@ -78,6 +78,20 @@ export function runApprovalsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(approval!.id).toBe(approvalId);
       });
 
+      it("getPendingApprovalByTrigger returns only approve gates: a waiting reply gate is never an approval (#501)", async () => {
+        const triggerId = "jira:acme.atlassian.net:KAN-7";
+        const exploring = randomUUID();
+        await db.runs.createRun({ id: exploring, workflowName: "explore", triggerId, currentPhase: "socratic", status: "paused", startedAt: new Date().toISOString() });
+        await db.approvals.create({ id: randomUUID(), workflowRunId: exploring, gate: "socratic_iter_1", summary: "A question", kind: "reply", createdAt: new Date().toISOString() });
+        expect(await db.approvals.getPendingByTrigger(triggerId)).toBeNull();
+
+        const building = randomUUID();
+        await db.runs.createRun({ id: building, workflowName: "build", triggerId, currentPhase: "architect", status: "paused", startedAt: new Date().toISOString() });
+        const gate = randomUUID();
+        await db.approvals.create({ id: gate, workflowRunId: building, gate: "post_architect", summary: "The plan", createdAt: new Date().toISOString() });
+        expect((await db.approvals.getPendingByTrigger(triggerId))?.id).toBe(gate);
+      });
+
       it("getPendingApprovalByTrigger returns null when trigger has no pending approval", async () => {
         expect(await db.approvals.getPendingByTrigger("owner/repo#9999")).toBeNull();
       });

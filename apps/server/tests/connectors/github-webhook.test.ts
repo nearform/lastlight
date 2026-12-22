@@ -1522,3 +1522,82 @@ describe("GitHubWebhookConnector — board invalidation", () => {
     expect(emitted?.type).toBe("issue.labeled");
   });
 });
+
+/**
+ * The PR a Jira ticket follows (#501 plan §8). Like the board hook, it sits
+ * above the filters, because Last Light's own PRs are what a ticket follows
+ * (the bot-PR filter drops them) and `closed` never reaches the filters; and it
+ * must not change what happens to the delivery.
+ */
+describe("GitHubWebhookConnector — pull-request lifecycle hook", () => {
+  beforeEach(() => {
+    setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig);
+  });
+  afterEach(() => resetRuntimeConfigForTests());
+
+  const hooked = (onPullRequestLifecycle: (e: { action: string }) => void) =>
+    new GitHubWebhookConnector({ port: 0, webhookSecret: SECRET, botLogin: BOT_LOGIN, onPullRequestLifecycle });
+
+  it.each(["opened", "closed"])("hears the bot's own PR %s, and the delivery is filtered as before", async (action) => {
+    const hook = vi.fn();
+    const { json } = await postPullRequest(hooked(hook), { action, authorLogin: BOT_LOGIN, senderLogin: BOT_LOGIN });
+    await new Promise((r) => setImmediate(r));
+    expect(hook).toHaveBeenCalledWith(expect.objectContaining({ action, pull_request: expect.objectContaining({ number: 109 }) }));
+    expect(json.filtered).toBe(true);
+  });
+
+  it("is not told about a same-name repository that isn't the one approved (its id), as dispatch isn't", async () => {
+    setRuntimeConfig({ managedRepos: [REPO], requireRepoApproval: true } as unknown as LastLightConfig);
+    setInstallationRepos("1", [{ name: REPO, id: 11 }]);
+    setStoredRepoIdPins({ [REPO]: 11 });
+    try {
+      const hook = vi.fn();
+      const conn = hooked(hook);
+      const deliver = async (id: number) => {
+        const body = JSON.stringify({
+          action: "opened",
+          installation: { id: 1 },
+          repository: { id, full_name: REPO, owner: { login: "acme" } },
+          sender: { login: BOT_LOGIN, type: "Bot" },
+          pull_request: { number: 109, title: "t", body: "<!-- lastlight:jira KAN-7 -->", labels: [], user: { login: BOT_LOGIN } },
+        });
+        await conn.honoApp.request("/webhooks/github", {
+          method: "POST",
+          headers: { "x-hub-signature-256": sign(body), "x-github-event": "pull_request", "x-github-delivery": `pr-${id}`, "content-type": "application/json" },
+          body,
+        });
+        await new Promise((r) => setImmediate(r));
+      };
+      await deliver(99);
+      expect(hook).not.toHaveBeenCalled();
+      await deliver(11);
+      expect(hook).toHaveBeenCalledTimes(1);
+    } finally {
+      setStoredRepoIdPins({});
+      resetInstallationReposForTests();
+    }
+  });
+
+  it("is not told about other PR actions", async () => {
+    const hook = vi.fn();
+    await postPullRequest(hooked(hook), { action: "ready_for_review", authorLogin: "alice", senderLogin: "alice" });
+    await new Promise((r) => setImmediate(r));
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it("is not told about an unmanaged repo, and a hook that throws costs nothing", async () => {
+    setRuntimeConfig({ managedRepos: ["someone-else/other"] } as unknown as LastLightConfig);
+    const quiet = vi.fn();
+    await postPullRequest(hooked(quiet), { action: "opened", authorLogin: "alice", senderLogin: "alice" });
+    expect(quiet).not.toHaveBeenCalled();
+
+    setRuntimeConfig({ managedRepos: [REPO] } as unknown as LastLightConfig);
+    const { status } = await postPullRequest(hooked(() => { throw new Error("jira down"); }), {
+      action: "opened",
+      authorLogin: BOT_LOGIN,
+      senderLogin: BOT_LOGIN,
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(status).toBe(200);
+  });
+});
