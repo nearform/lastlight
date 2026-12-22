@@ -140,24 +140,19 @@ export interface DispositionRow {
 /** One review thread, the fields `getPullRequestDiscussion` returns. */
 export interface LedgerThread {
   path: string;
-  line?: number | null;
-  originalLine?: number | null;
-  startLine?: number | null;
-  originalStartLine?: number | null;
-  diffSide?: string | null;
   isResolved: boolean;
   isOutdated: boolean;
   /** Who resolved it (GraphQL `resolvedBy`); null or absent = unknown, which never counts. */
   resolvedBy?: string | null;
-  comments: { author: string; isBot: boolean; body: string; diffHunk?: string | null }[];
+  comments: { author: string; isBot: boolean; body: string }[];
 }
 
 const FP_MARKER_RE = /^<!--\s*lastlight:fp\s+([0-9a-f]{16})\s*-->/i;
 
 /**
- * Hidden marker embedded in inline review comments so `threadFor` can match a
- * thread back to its ledger finding by fingerprint, never by title prose
- * (issue #600).
+ * The hidden marker leading each inline comment we post, so `matchThreads`
+ * can tie its thread back to the ledger finding by fingerprint, never by the
+ * title's prose (issue #600).
  */
 export function fpMarker(fp: string): string {
   return `<!-- lastlight:fp ${fp} -->`;
@@ -180,12 +175,12 @@ function normaliseCode(code: string): string {
  * whitespace-normalised. A finding with no quote falls back to its title —
  * the one case where prose decides, and the weakest identity there is.
  */
-export function findingFingerprint(path: string, existingCode: string | undefined, title: string | undefined): string {
-  const safePath = typeof path === "string" ? path : String(path ?? "");
-  const code = typeof existingCode === "string" && existingCode ? normaliseCode(existingCode) : "";
-  const safeTitle = typeof title === "string" ? title : title === undefined || title === null ? "" : String(title);
-  const basis = code ? `code\0${code}` : `title\0${safeTitle.trim().toLowerCase()}`;
-  return createHash("sha1").update(`${safePath}\0${basis}`).digest("hex").slice(0, 16);
+export function findingFingerprint(path: string, existingCode: unknown, title: unknown): string {
+  // Both come from the agent's review JSON, which nothing types at runtime.
+  const code = typeof existingCode === "string" ? normaliseCode(existingCode) : "";
+  const label = typeof title === "string" ? title : title == null ? "" : String(title);
+  const basis = code ? `code\0${code}` : `title\0${label.trim().toLowerCase()}`;
+  return createHash("sha1").update(`${path}\0${basis}`).digest("hex").slice(0, 16);
 }
 
 const POSTED: ReadonlySet<LedgerTier> = new Set(["inline", "body"]);
@@ -243,70 +238,15 @@ export function coerceLedger(value: unknown): ReviewLedger | null {
   };
 }
 
-function diffHunkCode(diffHunk: string, diffSide?: string | null): string {
-  const dropPrefix = diffSide === "LEFT" ? "+" : "-";
-  const lines: string[] = [];
-  for (const line of diffHunk.split("\n")) {
-    if (line.startsWith("@@") || line.startsWith("\\")) continue;
-    if (line.startsWith(dropPrefix)) continue;
-    lines.push(line.slice(1));
-  }
-  return normaliseCode(lines.join("\n"));
-}
-
-function diffHunkMatchScore(diffHunk: string, excerpt: string, diffSide?: string | null): number {
-  if (!excerpt) return 0;
-  const lines = excerpt.split("\n");
-  const lastLine = lines[lines.length - 1] ?? "";
-  const scoreSide = (side?: string | null): number => {
-    const code = diffHunkCode(diffHunk, side);
-    if (!code) return 0;
-    if (code.includes(excerpt)) return code.endsWith(excerpt) ? 5 : 4;
-    if (lines.length > 1 && lastLine.length >= 12 && code.includes(lastLine)) {
-      return code.endsWith(lastLine) ? 5 : 4;
-    }
-    return 0;
-  };
-  if (diffSide === "LEFT" || diffSide === "RIGHT") return scoreSide(diffSide);
-  return Math.max(scoreSide("RIGHT"), scoreSide("LEFT"));
-}
-
-function lineMatchesThread(line: number | null, t: LedgerThread): boolean {
-  if (line === null) return false;
-  const inSpan = (start: number | null | undefined, end: number | null | undefined) =>
-    typeof end === "number" && (line === end || (typeof start === "number" && line >= start && line <= end));
-  return inSpan(t.startLine, t.line) || inSpan(t.originalStartLine, t.originalLine);
-}
-
-function scoreUnmarkedThread(f: LedgerFinding, t: LedgerThread): number {
-  const first = t.comments[0]!;
-  const titleMatch = Boolean(f.title && first.body.includes(f.title));
-  // Without an excerpt or a matching title, an unmarked thread at the same line
-  // could belong to an unrelated comment from an earlier round.
-  if (!f.excerpt && !titleMatch) return 0;
-  const lineMatch = f.tier === "inline" && lineMatchesThread(f.line, t);
-  const hasHunk = Boolean(first.diffHunk && f.excerpt);
-  const hunkScore =
-    f.tier === "inline" && first.diffHunk && f.excerpt && (f.excerpt.length >= 8 || lineMatch)
-      ? diffHunkMatchScore(first.diffHunk, f.excerpt, t.diffSide)
-      : 0;
-  // When a complete diffHunk and a code excerpt exist and disagree, do not match
-  // on line alone — another round's thread on older code can share a line number.
-  // A truncated hunk (missing leading `@@`) is incomplete rather than contradictory.
-  const completeHunk = Boolean(first.diffHunk && first.diffHunk.trimStart().startsWith("@@"));
-  const hunkContradicts = Boolean(hasHunk && completeHunk && hunkScore === 0);
-  const lineScore = lineMatch && !hunkContradicts ? 2 : 0;
-  return (titleMatch ? 4 : 0) + hunkScore + lineScore;
-}
-
 /**
- * Match open ledger findings 1-to-1 against bot-authored review threads:
- * 1. Exact `<!-- lastlight:fp -->` marker at the comment start (newest thread
- *    first, so a later reposted finding is never closed by an older resolved
- *    thread on the same code).
- * 2. Unmarked threads (pre-fix comments or synthetic test fixtures) matched
- *    1-to-1 by structural score (`diffHunk` excerpt, line/span, title), leaving
- *    tied/ambiguous matches open rather than risking false closure.
+ * Match open ledger findings to our own review threads, 1-to-1:
+ * 1. By the `<!-- lastlight:fp … -->` marker leading our first comment
+ *    (#600), newest thread first, so an older resolved thread on the same code
+ *    never closes a finding posted again since.
+ * 2. A thread with no marker was posted before the marker existed: it keeps
+ *    the old rule, same file and our first comment carrying the finding's
+ *    title. Such threads only live on PRs already open when the marker
+ *    shipped, so no closer reading is worth keeping for them.
  */
 function matchThreads(
   openFindings: readonly LedgerFinding[],
@@ -314,67 +254,33 @@ function matchThreads(
   bot: string,
 ): Map<LedgerFinding, LedgerThread> {
   const matched = new Map<LedgerFinding, LedgerThread>();
-  const botThreads = threads.filter((t) => {
+  const ours = threads.filter((t) => {
     const first = t.comments[0];
     return !!first?.isBot && first.author === bot;
   });
-  if (!botThreads.length || !openFindings.length) return matched;
-
   const claimed = new Set<LedgerThread>();
-
-  // Pass 1: exact leading fingerprint marker, preferring the newest thread.
+  const claim = (f: LedgerFinding, t: LedgerThread | undefined): void => {
+    if (!t) return;
+    matched.set(f, t);
+    claimed.add(t);
+  };
   for (const f of openFindings) {
-    for (let i = botThreads.length - 1; i >= 0; i--) {
-      const t = botThreads[i]!;
-      if (claimed.has(t) || t.path !== f.path) continue;
-      if (threadFingerprint(t.comments[0]!.body) === f.fp) {
-        matched.set(f, t);
-        claimed.add(t);
-        break;
-      }
-    }
+    const marked = ours.filter((t) => !claimed.has(t) && t.path === f.path && threadFingerprint(t.comments[0]!.body) === f.fp);
+    claim(f, marked[marked.length - 1]);
   }
-
-  // Pass 2: 1-to-1 ambiguity-safe matching on remaining unmarked threads.
-  const unmarked = botThreads.filter((t) => !claimed.has(t) && threadFingerprint(t.comments[0]!.body) === null);
-  const unmatched = openFindings.filter((f) => !matched.has(f));
-  if (!unmarked.length || !unmatched.length) return matched;
-
-  interface Candidate {
-    finding: LedgerFinding;
-    thread: LedgerThread;
-    score: number;
+  for (const f of openFindings) {
+    if (matched.has(f) || !f.title) continue;
+    claim(
+      f,
+      ours.find(
+        (t) =>
+          !claimed.has(t) &&
+          t.path === f.path &&
+          threadFingerprint(t.comments[0]!.body) === null &&
+          t.comments[0]!.body.includes(f.title),
+      ),
+    );
   }
-  let pairs: Candidate[] = [];
-  for (const f of unmatched) {
-    for (const t of unmarked) {
-      if (t.path !== f.path) continue;
-      const score = scoreUnmarkedThread(f, t);
-      if (score > 0) pairs.push({ finding: f, thread: t, score });
-    }
-  }
-
-  while (pairs.length) {
-    let topScore = 0;
-    for (const p of pairs) if (p.score > topScore) topScore = p.score;
-    const topPairs = pairs.filter((p) => p.score === topScore);
-    const chosen: Candidate[] = [];
-    for (const p of topPairs) {
-      const sameFindingTie = topPairs.some((o) => o !== p && o.finding === p.finding);
-      const sameThreadTie = topPairs.some((o) => o !== p && o.thread === p.thread);
-      if (!sameFindingTie && !sameThreadTie) chosen.push(p);
-    }
-    if (!chosen.length) break;
-    const pairedFindings = new Set<LedgerFinding>();
-    const pairedThreads = new Set<LedgerThread>();
-    for (const p of chosen) {
-      matched.set(p.finding, p.thread);
-      pairedFindings.add(p.finding);
-      pairedThreads.add(p.thread);
-    }
-    pairs = pairs.filter((p) => !pairedFindings.has(p.finding) && !pairedThreads.has(p.thread));
-  }
-
   return matched;
 }
 

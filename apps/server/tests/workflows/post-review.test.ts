@@ -1357,7 +1357,7 @@ describe("post-review action (runPostReview)", () => {
 
         // Round 3: quoted code is still present (shifted down by lines inserted above),
         // and a maintainer resolved the bot thread. Even if the ledger carried the old
-        // internal title (e.g. from before this fix), the fp marker / diffHunk closes it.
+        // internal title (e.g. from before this fix), the fp marker closes it.
         const legacyLedger = {
           ...(latestLedger as Record<string, unknown>),
           findings: [
@@ -1371,7 +1371,6 @@ describe("post-review action (runPostReview)", () => {
           {
             path: "src/foo.ts",
             line: 14,
-            originalLine: 10,
             isResolved: true,
             resolvedBy: { login: "maintainer" },
             isOutdated: false,
@@ -1380,7 +1379,6 @@ describe("post-review action (runPostReview)", () => {
                 {
                   author: { __typename: "Bot", login: "last-light" },
                   body: postedR2.comments[0]!.body,
-                  diffHunk: "@@ -7,3 +7,4 @@\n line7\n line8\n line9\n+line10-added",
                 },
               ],
             },
@@ -1405,46 +1403,6 @@ describe("post-review action (runPostReview)", () => {
         const postedR3 = reviews[1]!.body as { event: string; body: string };
         expect(postedR3.event).toBe("APPROVE");
         expect(postedR3.body).not.toContain("Still open");
-
-        // Also verify the unmarked fallback (pre-fix thread with no fp marker,
-        // mismatched title, and shifted line) closes and preserves APPROVE.
-        setDiscussionThreads([
-          {
-            path: "src/foo.ts",
-            line: 14,
-            originalLine: 10,
-            isResolved: true,
-            resolvedBy: { login: "maintainer" },
-            isOutdated: false,
-            comments: {
-              nodes: [
-                {
-                  author: { __typename: "Bot", login: "last-light" },
-                  body: "**[Important] Phase parent issues can lose their own phase label**\n\nPre-fix body with no marker.",
-                  diffHunk: "@@ -7,3 +7,4 @@\n line7\n line8\n line9\n+line10-added",
-                },
-              ],
-            },
-          },
-        ]);
-        const taskR3Unmarked = "widget-42-600-r3-unmarked";
-        seedFindings(taskR3Unmarked, "widget", {
-          summary: "Fixed cleanly.",
-          event: "APPROVE",
-          findings: [],
-        });
-        const r3Unmarked = makeExecutor(
-          taskR3Unmarked,
-          { analysisEnabled: "true", prState: { reviewLedger: legacyLedger } } as Partial<TemplateContext>,
-          { store, workflowId: "run-600-3-unmarked" },
-        );
-        expect((await r3Unmarked.executor.execute()).status).toBe("succeeded");
-        expect(latestLedger).toMatchObject({
-          findings: [{ fp, status: "resolved", closedAt: HEAD }],
-        });
-        const postedUnmarked = reviews[2]!.body as { event: string; body: string };
-        expect(postedUnmarked.event).toBe("APPROVE");
-        expect(postedUnmarked.body).not.toContain("Still open");
       });
     });
   });

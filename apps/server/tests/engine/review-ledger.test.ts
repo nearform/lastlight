@@ -201,8 +201,6 @@ describe("folding a review into the ledger", () => {
     const fp = prior.findings[0]!.fp;
     const thread: LedgerThread = {
       path: ".github/workflows/sync.yml",
-      line: 194,
-      originalLine: 190,
       isResolved: true,
       resolvedBy: "maintainer",
       isOutdated: false,
@@ -238,7 +236,6 @@ describe("folding a review into the ledger", () => {
       threads: [
         {
           path: "src/a.ts",
-          line: 10,
           isResolved: true,
           resolvedBy: "maintainer",
           isOutdated: false,
@@ -249,57 +246,31 @@ describe("folding a review into the ledger", () => {
     expect(folded.findings[0]!.status).toBe("open");
   });
 
-  it("matches an unmarked resolved thread by diffHunk excerpt or original line span when the title differs", () => {
+  it("matches a thread posted before the marker by the old rule: same file, our first comment carrying the title", () => {
     const code = "stale_labels=$(gh issue view \"$num\")";
-    const first = fold({
-      dispositions: [row("inline", "src/a.ts", code, "The phase-label removal in L0185-L0190…", { line: 185 })],
+    const first = fold({ dispositions: [row("inline", "src/a.ts", code, "Phase parent issues lose their label", { line: 185 })] });
+    const unmarked = (body: string) => ({
+      path: "src/a.ts",
+      isResolved: true,
+      resolvedBy: "maintainer",
+      isOutdated: false,
+      comments: [{ author: "last-light", isBot: true, body }],
     });
-    // 1. Matched via diffHunk when line shifted and title differs.
-    const byHunk = fold({
+    const byTitle = fold({
       prior: first,
       head: "h2",
-      excerptPresent: () => true,
       trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 194,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [
-            {
-              author: "last-light",
-              isBot: true,
-              body: "**[Important] Phase parent issues can lose their own phase label and milestone**",
-              diffHunk: "@@ -184,3 +184,4 @@\n # comment\n+stale_labels=$(gh issue view \"$num\")",
-            },
-          ],
-        },
-      ],
+      threads: [unmarked("**[Important] Phase parent issues lose their label**")],
     });
-    expect(byHunk.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
-
-    // 2. Matched via originalStartLine..originalLine span when diffHunk is absent and line shifted.
-    const byOriginalSpan = fold({
+    expect(byTitle.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+    // No marker and another title: nothing ties the thread to the finding.
+    const otherTitle = fold({
       prior: first,
       head: "h2",
-      excerptPresent: () => true,
       trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 194,
-          originalLine: 190,
-          originalStartLine: 185,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [{ author: "last-light", isBot: true, body: "**[Important] Completely different title**" }],
-        },
-      ],
+      threads: [unmarked("**[Important] Something else entirely**")],
     });
-    expect(byOriginalSpan.findings[0]).toMatchObject({ status: "resolved", closedAt: "h2" });
+    expect(otherTitle.findings[0]!.status).toBe("open");
   });
 
   it("does not close an entry whose quoted code merely shifted when its thread is NOT resolved", () => {
@@ -316,8 +287,6 @@ describe("folding a review into the ledger", () => {
       threads: [
         {
           path: "src/a.ts",
-          line: 194,
-          originalLine: 190,
           isResolved: false,
           isOutdated: false,
           comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Phase parent issues**` }],
@@ -329,7 +298,7 @@ describe("folding a review into the ledger", () => {
     expect(renderLedgerStatus(stillOpen)).toBe("**Still open:** Phase parent issues (`src/a.ts`)");
   });
 
-  it("does not close an unmarked finding at the same line when diffHunk holds different code, nor close a body finding via an inline thread", () => {
+  it("does not close an unmarked finding on a thread with another title, nor a body finding via an inline thread", () => {
     const first = fold({
       dispositions: [
         row("inline", "src/a.ts", "newCode()", "New inline bug", { line: 10 }),
@@ -343,8 +312,6 @@ describe("folding a review into the ledger", () => {
       threads: [
         {
           path: "src/a.ts",
-          line: 10,
-          originalLine: 10,
           isResolved: true,
           resolvedBy: "maintainer",
           isOutdated: true,
@@ -352,15 +319,12 @@ describe("folding a review into the ledger", () => {
             {
               author: "last-light",
               isBot: true,
-              body: "**[Minor] Older bug**",
-              diffHunk: "@@ -8,3 +8,3 @@\n-oldCode()\n+unrelatedCode()",
+              body: "**[Minor] Older bug**"
             },
           ],
         },
         {
           path: "src/b.ts",
-          line: 10,
-          originalLine: 10,
           isResolved: true,
           resolvedBy: "maintainer",
           isOutdated: false,
@@ -374,158 +338,25 @@ describe("folding a review into the ledger", () => {
     ]);
   });
 
-  it("matches unmarked threads 1-to-1 and leaves ambiguous or older-resolved threads open", () => {
-    // 1. Two findings in one hunk, single resolved thread anchored at saveDraft():
-    //    only saveDraft() closes; checkLimits() stays open.
-    const sharedHunk = "@@ -10,4 +10,5 @@\n+checkLimits();\n const a = 1;\n+saveDraft();";
-    const twoInHunk = fold({
-      dispositions: [
-        row("inline", "src/a.ts", "checkLimits();", "Limits unchecked", { line: 11 }),
-        row("inline", "src/a.ts", "saveDraft();", "Draft unsaved", { line: 13 }),
-      ],
-    });
-    const oneClosed = fold({
-      prior: twoInHunk,
-      head: "h2",
-      trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 13,
-          originalLine: 13,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [{ author: "last-light", isBot: true, body: "**[Important] Different title**", diffHunk: sharedHunk }],
-        },
-      ],
-    });
-    expect(oneClosed.findings.map((f) => [f.title, f.status])).toEqual([
-      ["Limits unchecked", "open"],
-      ["Draft unsaved", "resolved"],
-    ]);
-
-    // 2. Two findings in one hunk with equal ambiguous score against one unmarked thread: neither closes.
-    const ambiguous = fold({
-      prior: twoInHunk,
-      head: "h2",
-      trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 99,
-          originalLine: 99,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [
-            {
-              author: "last-light",
-              isBot: true,
-              body: "**[Important] Different title**",
-              diffHunk: "@@ -10,5 +10,6 @@\n+checkLimits();\n+saveDraft();\n+tailLine();",
-            },
-          ],
-        },
-      ],
-    });
-    expect(ambiguous.findings.map((f) => f.status)).toEqual(["open", "open"]);
-
-    // 3. Old resolved thread + newer unresolved thread with the same fp marker:
-    //    newest thread wins, so the reposted finding stays open.
-    const reposted = fold({
-      dispositions: [row("inline", "src/a.ts", "saveDraft();", "Draft unsaved", { line: 13 })],
-    });
+  it("prefers the newest thread carrying the marker, reads it only at the start, and never title-matches a marked thread", () => {
+    const reposted = fold({ dispositions: [row("inline", "src/a.ts", "saveDraft();", "Draft unsaved", { line: 13 })] });
     const fp = reposted.findings[0]!.fp;
-    const staysOpen = fold({
-      prior: reposted,
-      head: "h2",
-      trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 13,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: true,
-          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Earlier title**` }],
-        },
-        {
-          path: "src/a.ts",
-          line: 13,
-          isResolved: false,
-          isOutdated: false,
-          comments: [{ author: "last-light", isBot: true, body: `${fpMarker(fp)}\n**[Important] Draft unsaved**` }],
-        },
-      ],
+    const thread = (resolved: boolean, body: string) => ({
+      path: "src/a.ts",
+      isResolved: resolved,
+      ...(resolved ? { resolvedBy: "maintainer" } : {}),
+      isOutdated: false,
+      comments: [{ author: "last-light", isBot: true, body }],
     });
-    expect(staysOpen.findings[0]!.status).toBe("open");
+    const folded = (threads: ReturnType<typeof thread>[]) =>
+      fold({ prior: reposted, head: "h2", trustedResolvers: TRUSTED, threads }).findings[0]!.status;
 
-    // 4. Marker quoted mid-body is ignored; truncated diffHunk still allows line fallback.
-    const midBodyMarker = fold({
-      prior: reposted,
-      head: "h2",
-      trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 99,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [{ author: "last-light", isBot: true, body: `Quoted example:\n${fpMarker(fp)}` }],
-        },
-      ],
-    });
-    expect(midBodyMarker.findings[0]!.status).toBe("open");
-
-    const truncatedHunk = fold({
-      prior: reposted,
-      head: "h2",
-      trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 13,
-          originalLine: 13,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [
-            {
-              author: "last-light",
-              isBot: true,
-              body: "**[Important] Different title**",
-              diffHunk: " const truncatedTop = true;\n+otherLine();",
-            },
-          ],
-        },
-      ],
-    });
-    expect(truncatedHunk.findings[0]!.status).toBe("resolved");
-
-    // 5. An inline finding without an excerpt never closes on line alone when an
-    //    unmarked thread carries a different title.
-    const noExcerpt = fold({
-      dispositions: [row("inline", "src/a.ts", "", "Missing null check", { line: 13 })],
-    });
-    const noExcerptFolded = fold({
-      prior: noExcerpt,
-      head: "h2",
-      trustedResolvers: TRUSTED,
-      threads: [
-        {
-          path: "src/a.ts",
-          line: 13,
-          originalLine: 13,
-          isResolved: true,
-          resolvedBy: "maintainer",
-          isOutdated: false,
-          comments: [{ author: "last-light", isBot: true, body: "**[Minor] Unrelated earlier note**" }],
-        },
-      ],
-    });
-    expect(noExcerptFolded.findings[0]!.status).toBe("open");
+    // An older resolved thread and a newer open one, same marker: the newer decides.
+    expect(folded([thread(true, `${fpMarker(fp)}\n**[Important] Earlier title**`), thread(false, `${fpMarker(fp)}\n**[Important] Draft unsaved**`)])).toBe("open");
+    // A marker quoted mid-body is not ours.
+    expect(folded([thread(true, `Quoted example:\n${fpMarker(fp)}`)])).toBe("open");
+    // Another finding's marker: its thread is that finding's, whatever its title says.
+    expect(folded([thread(true, `${fpMarker("0123456789abcdef")}\n**[Important] Draft unsaved**`)])).toBe("open");
   });
 
   it("full #600 lifecycle: withheld internal title → promoted inline → shifted & resolved → no Still open", () => {
@@ -559,8 +390,6 @@ describe("folding a review into the ledger", () => {
       threads: [
         {
           path: ".github/workflows/sync.yml",
-          line: 194,
-          originalLine: 190,
           isResolved: true,
           resolvedBy: "maintainer",
           isOutdated: false,
