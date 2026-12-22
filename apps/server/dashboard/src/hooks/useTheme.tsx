@@ -31,7 +31,7 @@ const systemPrefersDark = (): boolean =>
   typeof window !== "undefined" && !!window.matchMedia?.(DARK_QUERY).matches;
 
 /**
- * The preference the pre-paint script in `index.html` already read.
+ * The preference the pre-paint script in `public/theme-init.js` already read.
  *
  * Read from storage rather than from the `data-theme` attribute it set: the
  * attribute is the RESOLVED theme, and `lastlight` there is ambiguous — it

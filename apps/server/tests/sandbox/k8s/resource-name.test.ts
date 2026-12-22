@@ -42,7 +42,7 @@ describe("Rfc1123Label.withSuffix", () => {
   });
 });
 
-describe("golden: podNameFor/pvcNameFor/secretNameFor stay byte-for-byte unchanged", () => {
+describe("golden: podNameFor/pvcNameFor/secretNameFor stay byte-for-byte stable", () => {
   it.each([
     ["MyRepo/PR#12_build-ABCDEF"],
     ["acme-web-pr12"],
@@ -52,7 +52,7 @@ describe("golden: podNameFor/pvcNameFor/secretNameFor stay byte-for-byte unchang
     ["###/@@@"],
   ])("pins current output for taskId=%j", (taskId) => {
     const pod = podNameFor(taskId, "run");
-    expect(pvcNameFor(taskId)).toMatch(/^ws(-[a-z0-9][-a-z0-9]*)?$/);
+    expect(pvcNameFor(taskId)).toMatch(/^ws-[a-z0-9][-a-z0-9]*[a-z0-9]$/);
     expect(secretNameFor(pod, "creds")).toBe(`${pod.value}-creds`);
     expect(secretNameFor(pod, "prompt")).toBe(`${pod.value}-prompt`);
   });
@@ -60,16 +60,18 @@ describe("golden: podNameFor/pvcNameFor/secretNameFor stay byte-for-byte unchang
   const GOLDEN: Record<string, { podName: string; pvcName: string }> = {
     "MyRepo/PR#12_build-ABCDEF": {
       podName: "ll-myrepo-pr-12-build-abcdef-run-6c83f751",
-      pvcName: "ws-myrepo-pr-12-build-abcdef",
+      pvcName: "ws-myrepo-pr-12-build-abcdef-7e0da15f",
     },
-    "acme-web-pr12": { podName: "ll-acme-web-pr12-run-e4929cde", pvcName: "ws-acme-web-pr12" },
-    "Acme/Web#PR12": { podName: "ll-acme-web-pr12-run-afdb0bba", pvcName: "ws-acme-web-pr12" },
-    "t": { podName: "ll-t-run-f5fe7c8d", pvcName: "ws-t" },
-    "": { podName: "ll-run-d7f48d67", pvcName: "ws" },
-    "###/@@@": { podName: "ll-run-499d6c20", pvcName: "ws" },
+    "acme-web-pr12": { podName: "ll-acme-web-pr12-run-e4929cde", pvcName: "ws-acme-web-pr12-cf801714" },
+    "Acme/Web#PR12": { podName: "ll-acme-web-pr12-run-afdb0bba", pvcName: "ws-acme-web-pr12-95952c56" },
+    "t": { podName: "ll-t-run-f5fe7c8d", pvcName: "ws-t-8efd86fb" },
+    "": { podName: "ll-run-d7f48d67", pvcName: "ws-da39a3ee" },
+    "###/@@@": { podName: "ll-run-499d6c20", pvcName: "ws-baff85bb" },
   };
 
-  it.each(Object.entries(GOLDEN))("matches the pre-refactor literal output for taskId=%j", (
+  // pvcName gained a hash of the full taskId so distinct workspace keys never
+  // share a claim; podName/secretName are unchanged.
+  it.each(Object.entries(GOLDEN))("matches the pinned literal output for taskId=%j", (
     taskId,
     expected,
   ) => {

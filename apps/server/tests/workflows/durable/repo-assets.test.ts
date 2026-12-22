@@ -13,6 +13,8 @@ import { z } from "zod";
 import type { AgentPort, ExecutorConfig } from "lastlight-workflow-engine";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { RepoLayer } from "#src/config/repo-config.js";
+import { resetRuntimeConfigForTests, setRuntimeConfig, type LastLightConfig } from "#src/config/config.js";
+import { defaultRepoConfigPolicy } from "lastlight-shared/repo-config-schema";
 import { registerRunEngine, type StateDb } from "#src/state/db.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { RunBlobs } from "#src/storage/namespaces.js";
@@ -87,6 +89,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetRuntimeConfigForTests();
   configureWorkflowAssets();
   clearWorkflowCache();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -219,6 +222,28 @@ describe("runAssetsFor + createWorkflowServices", () => {
     });
     expect(runAssets.assets.loadPromptTemplate("prompts/triage.md")).toBe("operator triage prompt");
     expect(runAssets.agentContext).toBeUndefined();
+  });
+
+  it("an operator who turns repo assets off while the run waits takes them from the run, agent-context snapshot included", async () => {
+    await createRow("wr-rev", record("t1"));
+    const blobs = new MemoryBlobStore();
+    const resolveLayer = async () => layer("t1", repoT1);
+    const first = await runAssetsFor({ runId: "wr-rev", globalAssets, store: db, blobs, resolveLayer });
+    expect(first.agentContext).toContain("repo team notes");
+
+    setRuntimeConfig({ repoConfig: { ...defaultRepoConfigPolicy(), allowAssets: false } } as unknown as LastLightConfig);
+    const second = await runAssetsFor({ runId: "wr-rev", globalAssets, store: db, blobs, resolveLayer });
+    expect(second.assets).toBe(globalAssets);
+    expect(second.agentContext).toBeUndefined();
+  });
+
+  it("an operator who disables repo config takes a recorded run's services away", async () => {
+    const services = { db: { image: "docker.io/library/postgres:16" } };
+    const bounds = { allowedImages: ["docker.io/library/postgres:*"], maxServices: 2 };
+    await createRow("wr-svc-off", { ...record("t1", []), applied: { services, serviceBounds: bounds } });
+    setRuntimeConfig({ repoConfig: { ...defaultRepoConfigPolicy(), enabled: false } } as unknown as LastLightConfig);
+    const runAssets = await runAssetsFor({ runId: "wr-svc-off", globalAssets, store: db });
+    expect(runAssets.repoExecutorConfig).toBeUndefined();
   });
 
   it("no repo layer, or one with no assets: the operator's assets and no agent-context override", async () => {

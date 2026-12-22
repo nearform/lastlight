@@ -18,11 +18,13 @@
  *                           `function` field (hence `calleeOf`)
  */
 import { JAVA_TEST_PATH_RE } from "../project.js";
-import type {
-  ConstantRule,
-  DeclarationRule,
-  LanguageDescriptor,
-  SyntaxNode,
+import {
+  MAX_CALLEE_CHARS,
+  nodeLength,
+  type ConstantRule,
+  type DeclarationRule,
+  type LanguageDescriptor,
+  type SyntaxNode,
 } from "./descriptor.js";
 
 const TYPE_KINDS = [
@@ -59,8 +61,8 @@ const DECLARATIONS: DeclarationRule[] = [
 ];
 
 /**
- * `static final` on the enclosing `field_declaration` — both words, either
- * order, before the `=`. Unused while `constants` is scoped to `tsjs` (see
+ * `static final` on the enclosing `field_declaration` — both keywords in its
+ * `modifiers`, either order. Unused while `constants` is scoped to `tsjs` (see
  * `constants.ts`), but it is the row that extractor would read.
  */
 const CONSTANTS: ConstantRule[] = [
@@ -69,21 +71,51 @@ const CONSTANTS: ConstantRule[] = [
     nameField: "name",
     valueField: "value",
     enclosingKind: "field_declaration",
-    enclosingTextRe: /^[^=]*\bstatic\b[^=]*\bfinal\b|^[^=]*\bfinal\b[^=]*\bstatic\b/,
+    enclosingTextRe: null,
+    enclosingModifiers: { childKind: "modifiers", required: ["static", "final"] },
   },
 ];
 
-/** `a.b.c(x)` → `a.b.c`; a bare `run(x)` → `run`. */
+let textChars = 0;
+/** A node's text, counted for {@link javaTextCharsForTests}. */
+function textOf(node: SyntaxNode): string {
+  const text = node.text();
+  textChars += text.length;
+  return text;
+}
+/** Test seam: characters of node text this descriptor has read since the last reset. */
+export function javaTextCharsForTests(reset = false): number {
+  const n = textChars;
+  if (reset) textChars = 0;
+  return n;
+}
+
+/**
+ * `a.b.c(x)` → `a.b.c`; a bare `run(x)` → `run`. Null, with nothing read, when
+ * the callee would be longer than {@link MAX_CALLEE_CHARS}: in a chain
+ * `a.b().b()…` every receiver is the whole chain before it.
+ */
 function calleeOf(node: SyntaxNode): string | null {
-  const name = node.field("name")?.text();
+  const nameNode = node.field("name");
+  if (!nameNode) return null;
+  const objectNode = node.field("object");
+  const length = nodeLength(nameNode) + (objectNode ? nodeLength(objectNode) + 1 : 0);
+  if (length > MAX_CALLEE_CHARS) return null;
+  const name = textOf(nameNode);
   if (!name) return null;
-  const object = node.field("object")?.text();
+  const object = objectNode ? textOf(objectNode) : "";
   return object ? `${object}.${name}` : name;
 }
 
-/** The `modifiers` child of a declaration, when it has one. */
+/**
+ * The `modifiers` child of a declaration, when it has one. The grammar puts it
+ * FIRST on every declaration that can carry one, so this reads one child: a
+ * `children()` walk would list every declarator of a field declaration, once
+ * per declarator.
+ */
 function modifiersOf(node: SyntaxNode): SyntaxNode | null {
-  return node.children().find((child) => child.kind() === "modifiers") ?? null;
+  const first = node.child(0);
+  return first !== null && first.kind() === "modifiers" ? first : null;
 }
 
 /**
@@ -93,8 +125,10 @@ function modifiersOf(node: SyntaxNode): SyntaxNode | null {
 function isExported(_name: string, node: SyntaxNode): boolean {
   const holder = node.kind() === "variable_declarator" ? node.parent() : node;
   if (holder === null) return false;
+  // The keyword's own child kind, never the modifiers' text: one annotation of
+  // any size stands in front of every declarator of a field declaration.
   const modifiers = modifiersOf(holder);
-  if (modifiers !== null && /\bpublic\b/.test(modifiers.text())) return true;
+  if (modifiers !== null && modifiers.children().some((child) => child.kind() === "public")) return true;
   // interface_body → interface_declaration
   const body = holder.parent();
   const owner = body?.parent() ?? null;

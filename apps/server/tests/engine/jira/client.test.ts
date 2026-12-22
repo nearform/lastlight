@@ -117,6 +117,48 @@ describe("JiraClient issue reads/writes", () => {
     expect(f.calls[0].headers["Content-Type"]).toBe("application/json");
   });
 
+  describe("mentions: the bot's own only (#639)", () => {
+    const mentioning = (...ids: string[]) => ({
+      type: "doc" as const,
+      version: 1,
+      content: [{ type: "paragraph", content: ids.map((id) => ({ type: "mention", attrs: { id } })) }],
+    });
+    const self = myselfFixture.accountId;
+
+    it("keeps a mention of its own account, makes any other plain text, and looks itself up once", async () => {
+      const f = stubFetch([{ json: myselfFixture }, { status: 201, json: { id: "560" } }, { status: 204 }]);
+      const client = new JiraClient(CREDS, { fetch: f.impl });
+      await client.addComment("PROJ-1", mentioning(self, "ceo-9"));
+      await client.updateComment("PROJ-1", "560", mentioning("ceo-9"));
+      expect(f.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+        "GET /rest/api/3/myself",
+        "POST /rest/api/3/issue/PROJ-1/comment",
+        "PUT /rest/api/3/issue/PROJ-1/comment/560",
+      ]);
+      expect((f.calls[1].body as { body: unknown }).body).toEqual({
+        type: "doc",
+        version: 1,
+        content: [{ type: "paragraph", content: [{ type: "mention", attrs: { id: self } }, { type: "text", text: "[~accountid:ceo-9]" }] }],
+      });
+      expect((f.calls[2].body as { body: unknown }).body).toEqual({
+        type: "doc",
+        version: 1,
+        content: [{ type: "paragraph", content: [{ type: "text", text: "[~accountid:ceo-9]" }] }],
+      });
+    });
+
+    it("mentions nobody when it can't look itself up, and asks again next time", async () => {
+      const f = stubFetch([{ status: 500, json: {} }, { status: 201, json: { id: "561" } }, { json: myselfFixture }, { status: 201, json: { id: "562" } }]);
+      const client = new JiraClient(CREDS, { fetch: f.impl, sleep: async () => {} });
+      await client.addComment("PROJ-1", mentioning(self));
+      const posted = f.calls.filter((c) => c.method === "POST").map((c) => (c.body as { body: { content: Array<{ content: unknown[] }> } }).body.content[0].content);
+      expect(posted[0]).toEqual([{ type: "text", text: `[~accountid:${self}]` }]);
+      await client.addComment("PROJ-1", mentioning(self));
+      const again = f.calls.filter((c) => c.method === "POST").map((c) => (c.body as { body: { content: Array<{ content: unknown[] }> } }).body.content[0].content);
+      expect(again.at(-1)).toEqual([{ type: "mention", attrs: { id: self } }]);
+    });
+  });
+
   it("addComment with a parentId posts a reply in that thread, the id as a number", async () => {
     const f = stubFetch([{ status: 201, json: { id: "556" } }]);
     const body = { type: "doc" as const, version: 1, content: [] };

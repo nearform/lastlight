@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import type { StateDb } from "#src/state/db.js";
 import type { SessionReader } from "#src/admin/sessions.js";
 
@@ -41,7 +41,7 @@ function makeConfig(): AdminConfig {
 
 function authed(path: string) {
   return new Request(`http://localhost${path}`, {
-    headers: { Authorization: `Bearer ${createToken(SECRET)}` },
+    headers: { Authorization: `Bearer ${testToken(SECRET, "password", undefined, { adminPassword: "pw" })}` },
   });
 }
 

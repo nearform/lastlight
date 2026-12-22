@@ -138,6 +138,19 @@ OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod`} />
 		<li><strong>No new exfil surface.</strong> The collector only ever forwards to its configured backend; sandbox traffic can't redirect where it exports, only influence the span content sent to your own backend.</li>
 	</ul>
 
+	<h3>kubernetes / smol backends</h3>
+
+	<p>
+		A pod or micro-VM has no collector Last Light writes for it, and the agent
+		can read its own environment, so these sandboxes get the span and resource
+		labels only (<code>OTEL_SERVICE_NAME</code>, <code>OTEL_RESOURCE_ATTRIBUTES</code>,
+		the exporter selectors) — never your backend endpoint or its auth headers. To
+		collect their telemetry, run a collector the sandbox can reach that holds the
+		backend credentials itself (an in-cluster Service), and name it in
+		<code>LASTLIGHT_SANDBOX_OTEL_ENDPOINT</code>; on kubernetes, also list its host
+		in <code>otel.collectorHosts</code> so the strict egress policy admits it.
+	</p>
+
 	<h3>gondolin / none backends</h3>
 
 	<p>

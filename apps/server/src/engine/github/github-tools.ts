@@ -83,6 +83,16 @@ function tokenizeQuery(q: string): string[] {
 export function parseSearchScope(q: string): SearchScope {
   const scope: SearchScope = { repos: [], accounts: [], problems: [] };
   const tokens = tokenizeQuery(q);
+  // GitHub reads `OR`/`AND` and parentheses as boolean search: `repo:a/b OR
+  // is:issue` is a union that reaches every repository. Such a query is
+  // refused rather than parsed: a client-side reading of boolean structure is
+  // exactly where it could differ from GitHub's.
+  if (tokens.some((t) => t === "OR" || t === "AND")) {
+    scope.problems.push("boolean operators (`OR`, `AND`) are not allowed in a chat search");
+  }
+  if (tokens.some((t) => !t.startsWith('"') && /[()]/.test(t.replace(/"[^"]*"/g, "")))) {
+    scope.problems.push("parentheses are not allowed in a chat search");
+  }
   for (const [i, raw] of tokens.entries()) {
     let t = raw;
     let negated = tokens[i - 1] === "NOT";
@@ -116,7 +126,39 @@ export function parseSearchScope(q: string): SearchScope {
       scope.accounts.push(value);
     }
   }
+  // Two scoping qualifiers are an OR to GitHub (`repo:a/b repo:c/d` searches
+  // both), so a chat search names exactly one.
+  if (scope.repos.length + scope.accounts.length > 1) {
+    scope.problems.push("name exactly one `repo:` (or `org:`/`user:`/`owner:`) qualifier");
+  }
   return scope;
+}
+
+/** `owner/name` from a search item's `repository_url` (`…/repos/<owner>/<name>`). */
+function repoFromApiUrl(url: unknown): string | undefined {
+  if (typeof url !== "string") return undefined;
+  const m = /\/repos\/([^/]+)\/([^/]+)\/?$/.exec(url);
+  return m ? `${m[1]}/${m[2]}` : undefined;
+}
+
+/**
+ * Keep only the items whose repository is managed. The query's scope is
+ * checked before the search, but GitHub's reading of a query is the one that
+ * counts, so every result is checked too. `total_count` is GitHub's figure for
+ * the query, kept only when nothing was dropped.
+ */
+function managedResults<T>(
+  scope: ChatRepoScope,
+  totalCount: number,
+  items: T[],
+  repoOf: (item: T) => string | undefined,
+): { total_count?: number; items: T[]; dropped_outside_allowlist?: number } {
+  const kept = items.filter((i) => {
+    const repo = repoOf(i);
+    return repo !== undefined && scope.isManagedRepo(repo);
+  });
+  const dropped = items.length - kept.length;
+  return dropped === 0 ? { total_count: totalCount, items: kept } : { items: kept, dropped_outside_allowlist: dropped };
 }
 
 const NOT_MANAGED_HINT =
@@ -467,16 +509,18 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth, scope: ChatRepoScope)
           q,
           per_page: per_page ?? 20,
         });
-        return {
-          total_count: data.total_count,
-          items: data.items.map((i) => ({
+        return managedResults(
+          scope,
+          data.total_count,
+          data.items.map((i) => ({
             number: i.number,
             title: i.title,
             state: i.state,
             html_url: i.html_url,
             repository_url: i.repository_url,
           })),
-        };
+          (i) => repoFromApiUrl(i.repository_url),
+        );
       },
     ),
 
@@ -490,14 +534,16 @@ export function buildChatGitHubTools(auth: ChatGitHubAuth, scope: ChatRepoScope)
       async ({ q, per_page }) => {
         const octokit = await octokitForQuery(q);
         const { data } = await octokit.rest.search.code({ q, per_page: per_page ?? 20 });
-        return {
-          total_count: data.total_count,
-          items: data.items.map((i) => ({
+        return managedResults(
+          scope,
+          data.total_count,
+          data.items.map((i) => ({
             path: i.path,
-            repository: i.repository.full_name,
+            repository: i.repository?.full_name,
             html_url: i.html_url,
           })),
-        };
+          (i) => i.repository,
+        );
       },
     ),
   ];

@@ -99,6 +99,8 @@ export interface ReviewCommentSeed {
   /** The thread's resolution — GraphQL-only on GitHub (`reviewThreads.isResolved`),
    * so only the discussion query serves it. Default false. */
   resolved?: boolean;
+  /** Who resolved it (GraphQL `resolvedBy`); absent = unknown. */
+  resolved_by?: string;
   /**
    * The commit the comment was made on (GitHub's `original_commit_id`). With
    * it, the fake computes the thread's `isOutdated` the way a re-review sees
@@ -287,6 +289,8 @@ interface InlineComment {
   id: number;
   /** A seeded thread's resolution, served by the discussion GraphQL query. */
   resolved?: boolean;
+  /** Who resolved it — the seed's `resolved_by`, or the `x-fake-github-actor` of the resolving mutation. */
+  resolvedBy?: string;
   user: { login: string };
   path: string;
   line?: number;
@@ -497,7 +501,7 @@ export interface FakeGitHub {
    * a `resolveReviewThread` mutation takes, the anchor, the first comment's
    * author, and whether it is resolved.
    */
-  threads: (prNumber: number) => Array<{ id: string; path: string; line: number | null; author: string; body: string; isResolved: boolean }>;
+  threads: (prNumber: number) => Array<{ id: string; path: string; line: number | null; author: string; body: string; isResolved: boolean; resolvedBy: string | null }>;
   /** The merge a run performed on a PR, if it merged one outright. */
   mergeOf: (prNumber: number) => { method: string } | undefined;
   /** The auto-merge a run enabled on a PR, if it took the gated route. */
@@ -546,6 +550,12 @@ export interface FakeGitHubOptions {
    * `fake-git-data.ts`). Absent ⇒ those routes 404, as before.
    */
   gitRemote?: FakeGitRemote;
+  /**
+   * Repository permissions by login (`admin` | `write` | `read`), served at
+   * `GET /repos/:o/:r/collaborators/:user/permission`. A login not listed is
+   * not a collaborator (404).
+   */
+  collaborators?: Record<string, string>;
 }
 
 const NOW = "2026-01-01T00:00:00Z";
@@ -673,6 +683,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         line: c.line,
         body: c.body,
         ...(c.resolved ? { resolved: true } : {}),
+        ...(c.resolved && c.resolved_by ? { resolvedBy: c.resolved_by } : {}),
         // Only when seeded: a case that names neither serves the same JSON it
         // always did.
         ...(c.commit_id ? { commit_id: c.commit_id, original_commit_id: c.commit_id } : {}),
@@ -861,7 +872,8 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
 
       try {
         const accept = String(req.headers.accept ?? "");
-        const handled = route(method, path, body, json, accept, res);
+        const actor = String(req.headers["x-fake-github-actor"] ?? "");
+        const handled = route(method, path, body, json, accept, res, actor);
         if (!handled) json(404, { message: `fake-github: no route for ${method} ${path}` });
       } catch (err) {
         json(500, { message: `fake-github error: ${(err as Error).message}` });
@@ -877,6 +889,8 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     /** Request `Accept` — the diff media type is how `pulls.get` asks for a patch. */
     accept: string,
     res: ServerResponse,
+    /** Who the caller is, for a mutation GitHub attributes to the token (`x-fake-github-actor`). */
+    actor: string,
   ): boolean {
     // ── GraphQL: the auto-merge mutation ────────────────────────────────
     //
@@ -909,6 +923,9 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
           return true;
         }
         comment.resolved = resolveOp === "resolveReviewThread";
+        // GitHub records the token's identity; the fake takes it from a header.
+        if (comment.resolved && actor) comment.resolvedBy = actor;
+        else delete comment.resolvedBy;
         json(200, { data: { [resolveOp]: { thread: { id: threadId, isResolved: comment.resolved } } } });
         return true;
       }
@@ -1005,6 +1022,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
             repository: {
               pullRequest: pr
                 ? {
+                    author: { login: pr.user.login },
                     reviews: { nodes: pr.reviews.map((r) => ({ author: author(r.user.login), state: r.state, body: r.body, submittedAt: r.submitted_at })) },
                     reviewThreads: {
                       pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + size) : null },
@@ -1016,6 +1034,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
                         ...(typeof c.start_line === "number" ? { startLine: c.start_line, originalStartLine: c.start_line } : {}),
                         ...(c.side ? { diffSide: c.side } : {}),
                         isResolved: c.resolved === true,
+                        resolvedBy: c.resolved && c.resolvedBy ? { login: c.resolvedBy } : null,
                         isOutdated: isOutdated(c),
                         comments: { nodes: [{ author: author(c.user.login), body: c.body }] },
                       })),
@@ -1098,6 +1117,14 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
     }
 
     // GET /repos/:owner/:repo
+    const permissionRead = path.match(new RegExp(`^${escapeRe(repoBase)}/collaborators/([^/]+)/permission$`));
+    if (method === "GET" && permissionRead) {
+      const login = decodeURIComponent(permissionRead[1]!);
+      const permission = opts.collaborators?.[login];
+      if (!permission) json(404, { message: `${login} is not a collaborator` });
+      else json(200, { permission, role_name: permission, user: { login } });
+      return true;
+    }
     if (method === "GET" && path === repoBase) {
       json(200, {
         full_name: `${owner}/${repo}`,
@@ -1129,6 +1156,18 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
           if (refused) json(422, { message: refused });
           else json(201, { ref, object: { sha, type: "commit" } });
         }
+        return true;
+      }
+    }
+
+    // Without git data, a seeded `.lastlight/` still needs its branch to
+    // resolve: the real `fetchRepoConfigTree` reads `heads/<default>` to a
+    // commit SHA and then the tree by that SHA (the generic tree route below
+    // serves any SHA). Unseeded, the ref 404s, which also reads as "no layer".
+    if (!gitData && repoConfigTreeSha && method === "GET") {
+      const refRead = path.match(new RegExp(`^${escapeRe(repoBase)}/git/ref/(.+)$`));
+      if (refRead && decodeURIComponent(refRead[1]!) === `heads/${defaultBranch}`) {
+        json(200, { ref: `refs/heads/${defaultBranch}`, object: { sha: "1".repeat(40), type: "commit" } });
         return true;
       }
     }
@@ -1407,6 +1446,16 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
       }
     }
 
+    // One review by id: /repos/:owner/:repo/pulls/:n/reviews/:id (`pulls.getReview`).
+    const reviewByIdMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/pulls/(\\d+)/reviews/(\\d+)$`));
+    if (reviewByIdMatch && method === "GET") {
+      const pr = pulls.find((p) => p.number === Number(reviewByIdMatch[1]));
+      const review = pr?.reviews.find((r) => r.id === Number(reviewByIdMatch[2]));
+      if (!review) json(404, { message: "review not found" });
+      else json(200, serializeReview(review));
+      return true;
+    }
+
     // Per-PR routes: /repos/:owner/:repo/pulls/:n[/reviews|/comments|/files|/merge]
     const pullMatch = path.match(new RegExp(`^${escapeRe(repoBase)}/pulls/(\\d+)(/reviews|/comments|/files|/merge)?$`));
     if (pullMatch) {
@@ -1624,6 +1673,7 @@ export async function startFakeGitHub(opts: FakeGitHubOptions): Promise<FakeGitH
         author: c.user.login,
         body: c.body,
         isResolved: c.resolved === true,
+        resolvedBy: c.resolvedBy ?? null,
       }));
     },
     mergeOf: (n) => pulls.find((p) => p.number === n)?.mergedBy,

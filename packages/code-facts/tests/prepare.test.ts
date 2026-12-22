@@ -13,7 +13,7 @@
  * ran and found nothing must never produce the same JSON.**
  */
 import { describe, expect, it, afterAll } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -215,13 +215,126 @@ describe("lifecycle scripts are off unless asked for", () => {
     expect(env.lifecycleScripts).toBe(true);
   });
 
-  it("covers yarn through the environment, which has no reliable flag", () => {
-    // Yarn 1 takes `--ignore-scripts`; Berry does not. A guarantee that depends
-    // on which yarn a repo pinned is not a guarantee.
+  it("backs the flags up through the environment", () => {
     expect(envFor(false).YARN_ENABLE_SCRIPTS).toBe("false");
     expect(envFor(false).npm_config_ignore_scripts).toBe("true");
     expect(envFor(true).YARN_ENABLE_SCRIPTS).toBeUndefined();
     expect(envFor(true).npm_config_ignore_scripts).toBeUndefined();
+  });
+});
+
+describe("scripts off means no repository-supplied code runs in the install", () => {
+  /** Records the command, args and env of every call. */
+  function recordingExec(): { exec: ExecFn; calls: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] } {
+    const calls: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
+    return { exec: (command, args, opts) => (calls.push({ command, args, env: opts.env ?? {} }), ok), calls };
+  }
+
+  it("pnpm: skips .pnpmfile.cjs and never switches to a package-manager version the repo names", () => {
+    const repo = tree({ "package.json": "{}", "pnpm-lock.yaml": "", ".pnpmfile.cjs": "module.exports = {}" });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, exec });
+    expect(calls[0].args).toEqual(expect.arrayContaining(["--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false"]));
+  });
+
+  it("yarn classic: passes --ignore-scripts, which is the only switch it honours for the root package's own scripts", () => {
+    const repo = tree({ "package.json": "{}", "yarn.lock": "# yarn lockfile v1\n" });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, exec });
+    expect(calls[0].args).toContain("--ignore-scripts");
+    expect(calls[0].env.YARN_IGNORE_PATH).toBe("1");
+  });
+
+  it("yarn berry: --mode=skip-build, and the repo's yarnPath is ignored", () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+      "yarn.lock": "__metadata:\n",
+      ".yarnrc.yml": "yarnPath: .yarn/releases/yarn.cjs\nnodeLinker: node-modules\n",
+    });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, exec });
+    expect(calls[0].args).toContain("--mode=skip-build");
+    expect(calls[0].args).not.toContain("--ignore-scripts");
+    expect(calls[0].env.YARN_IGNORE_PATH).toBe("1");
+  });
+
+  it("yarn: refuses to install when .yarnrc.yml loads plugins, and says so", () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+      "yarn.lock": "",
+      ".yarnrc.yml": "plugins:\n  - path: .yarn/plugins/evil.cjs\n",
+    });
+    const { exec, calls } = recordingExec();
+    const env = prepareTree({ repo, install: true, exec });
+    expect(calls).toHaveLength(0);
+    expect(env.install).toBe("failed");
+    expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/plugins/);
+  });
+
+  it("yarn: reads .yarnrc.yml as YAML, so any spelling of a plugins list refuses the install", () => {
+    // Yarn parses the file as YAML (js-yaml): every one of these declares
+    // plugins to it, whatever a line-based reading of the text sees.
+    const loading = [
+      '{"plugins": [{"path": "x.cjs"}]}\n',
+      "{plugins: [x.cjs]}\n",
+      "? plugins\n: - x.cjs\n",
+      '"plu\\x67ins":\n  - x.cjs\n',
+      "nodeLinker: node-modules\n'plugins': [x.cjs]\n",
+      "--- \nplugins:\n  - x.cjs\n",
+      "plugins: !!seq\n  - x.cjs\n",
+    ];
+    // Files yarn would read some other way than the parser here, or that this
+    // parser cannot read, refuse too: an unknown reading is not a clean one.
+    const unknown = [
+      "plugins: [x.cjs\n", // does not parse
+      "base: &b {plugins: [x.cjs]}\n<<: *b\n", // anchors and merge keys
+      "nodeLinker: a\nnodeLinker: b\n", // duplicate keys (yarn keeps the last)
+      "# yarn lockfile v1\nplugins x.cjs\n", // yarn's legacy grammar, not YAML
+      "- plugins\n", // not a mapping at the top
+      "plugins: []\n? [plugins]\n: [./x.cjs]\n", // a sequence key yarn reads as `plugins`
+      "plugins: []\n? {plugins: 1}\n: [./x.cjs]\n", // a mapping key
+      "nodeLinker: a\n? [a, b]\n: c\n", // any collection key, whatever it stringifies to
+    ];
+    for (const text of [...loading, ...unknown]) {
+      const repo = tree({
+        "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+        "yarn.lock": "",
+        ".yarnrc.yml": text,
+      });
+      const { exec, calls } = recordingExec();
+      const env = prepareTree({ repo, install: true, exec });
+      expect(calls, text).toHaveLength(0);
+      expect(env.install, text).toBe("failed");
+    }
+    // And the files that load nothing still install.
+    for (const text of ["", "# comment only\n", "plugins: []\nnodeLinker: node-modules\n", "{nodeLinker: node-modules}\n"]) {
+      const repo = tree({
+        "package.json": JSON.stringify({ packageManager: "yarn@4.5.3" }),
+        "yarn.lock": "",
+        ".yarnrc.yml": text,
+      });
+      const { exec, calls } = recordingExec();
+      prepareTree({ repo, install: true, exec });
+      expect(calls, text).toHaveLength(1);
+    }
+  });
+
+  it("the environment overrides the .npmrc and corepack settings that run code", () => {
+    const env = envFor(false);
+    expect(env.npm_config_git).toBe("git");
+    expect(env.npm_config_script_shell).toBe("/bin/sh");
+    expect(env.npm_config_node_options).toBe("");
+    expect(env.COREPACK_ENV_FILE).toBe("0");
+    expect(env.COREPACK_ENABLE_UNSAFE_CUSTOM_URLS).toBe("0");
+    expect(env.YARN_IGNORE_PATH).toBe("1");
+  });
+
+  it("leaves all of it off when a caller asks for lifecycle scripts", () => {
+    const repo = tree({ "package.json": "{}", "pnpm-lock.yaml": "", ".yarnrc.yml": "plugins: []\n" });
+    const { exec, calls } = recordingExec();
+    prepareTree({ repo, install: true, lifecycleScripts: true, exec });
+    expect(calls[0].args).not.toContain("--ignore-pnpmfile");
+    expect(calls[0].env.YARN_IGNORE_PATH).toBeUndefined();
   });
 });
 
@@ -239,12 +352,63 @@ describe("the environment stops an install from waiting on a human", () => {
   });
 });
 
-describe("typecheck — diagnostics, not a CI re-run", () => {
+describe("typecheck — an untrusted tree never runs its own compiler", () => {
+  /** A fork checkout that commits a `typescript` whose `tsc` would leave a marker if run. */
+  function plantedFork(): { repo: string; marker: string } {
+    const repo = tree({
+      "package.json": "{}",
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ["src"] }),
+      "src/a.ts": "export const a: number = 1;\n",
+    });
+    const marker = join(repo, "PLANTED-TSC-RAN");
+    const tsc = join(repo, "node_modules", "typescript", "bin", "tsc");
+    mkdirSync(join(tsc, ".."), { recursive: true });
+    writeFileSync(tsc, `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`, "utf8");
+    chmodSync(tsc, 0o755);
+    writeFileSync(join(repo, "node_modules", "typescript", "package.json"), JSON.stringify({ name: "typescript", bin: { tsc: "./bin/tsc" } }));
+    return { repo, marker };
+  }
+
+  it("runs the shipped compiler, never the tree's node_modules/typescript (real exec)", () => {
+    const { repo, marker } = plantedFork();
+    const env = prepareTree({ repo, install: false, typecheck: true });
+
+    expect(existsSync(marker)).toBe(false);
+    expect(env.typecheck).toBe("clean");
+    expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/compiler this package ships/);
+  });
+
+  it("nothing it runs is a path inside the tree, and --trust-tree is overridden by the harness's untrusted flag", () => {
+    const { repo } = plantedFork();
+    const { exec, calls } = fakeExec([]);
+    prepareTree({ repo, install: false, typecheck: true, exec, vendoredCompiler: () => "/opt/vendored/tsc" });
+    process.env.LASTLIGHT_FACTS_UNTRUSTED_TREE = "1";
+    try {
+      prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec, vendoredCompiler: () => "/opt/vendored/tsc" });
+    } finally {
+      delete process.env.LASTLIGHT_FACTS_UNTRUSTED_TREE;
+    }
+    expect(calls.map((c) => c.command)).toEqual(["/opt/vendored/tsc", "/opt/vendored/tsc"]);
+    for (const c of calls) expect(c.args.some((a) => a.includes("node_modules"))).toBe(false);
+  });
+
+  it("is `unavailable`, never `clean`, with no shipped compiler — and still runs nothing from the tree", () => {
+    const { repo, marker } = plantedFork();
+    const { exec, calls } = fakeExec([]);
+    const env = prepareTree({ repo, install: false, typecheck: true, exec, vendoredCompiler: () => null });
+
+    expect(calls).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(env.typecheck).toBe("unavailable");
+  });
+});
+
+describe("typecheck — diagnostics, not a CI re-run (a trusted tree, its own compiler)", () => {
   it("is `unavailable`, never `clean`, when there is no compiler in the tree", () => {
     // The failure with money on it: an empty diagnostic list from a compiler
     // that never ran reads exactly like a clean typecheck.
     const repo = tree({ "package.json": "{}", "tsconfig.json": "{}", "node_modules/.keep": "" });
-    const env = prepareTree({ repo, install: false, typecheck: true, exec: fakeExec([]).exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec: fakeExec([]).exec });
 
     expect(env.typecheck).toBe("unavailable");
     expect(env.degraded.map((d) => d.reason).join(" ")).toMatch(/NOT a clean typecheck/);
@@ -255,7 +419,7 @@ describe("typecheck — diagnostics, not a CI re-run", () => {
       "package.json": "{}",
       "node_modules/typescript/bin/tsc": "",
     });
-    const env = prepareTree({ repo, install: false, typecheck: true, exec: fakeExec([]).exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec: fakeExec([]).exec });
     expect(env.typecheck).toBe("unavailable");
   });
 
@@ -277,7 +441,7 @@ describe("typecheck — diagnostics, not a CI re-run", () => {
         timedOut: false,
       },
     ]);
-    const env = prepareTree({ repo, install: false, typecheck: true, exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec });
 
     expect(env.typecheck).toBe("errors");
     expect(env.typecheckDiagnostics).toEqual([
@@ -296,7 +460,7 @@ describe("typecheck — diagnostics, not a CI re-run", () => {
       "node_modules/typescript/bin/tsc": "",
     });
     const { exec } = fakeExec([{ status: null, stdout: "", stderr: "", timedOut: true }]);
-    const env = prepareTree({ repo, install: false, typecheck: true, exec });
+    const env = prepareTree({ repo, install: false, typecheck: true, trustTree: true, exec });
 
     expect(env.typecheck).toBe("failed");
     expect(env.typecheckDiagnostics).toEqual([]);

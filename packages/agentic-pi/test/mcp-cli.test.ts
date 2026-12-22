@@ -243,6 +243,8 @@ describe("CLI: --stdin-secrets", () => {
     ["env not an object", '{"env":"leaked-value-3"}\ngo\n'],
     ["a non-string value", '{"env":{"A":"leaked-value-4","B":5}}\ngo\n'],
     ["no newline", '{"env":{"A":"leaked-value-5"}}'],
+    ["agentContext without content", '{"agentContext":{"path":"/w/AGENTS.md","text":"leaked-value-6"}}\ngo\n'],
+    ["agentContext with a relative path", '{"agentContext":{"path":"leaked-value-7","content":"x"}}\ngo\n'],
   ] as const) {
     test(`a bad frame (${label}) is fatal and never echoed`, async () => {
       const cli = startCli("cli-frame-bad", [{ text: "never" }], {}, {}, { args: ["--stdin-secrets"], stdin });

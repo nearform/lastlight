@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, describe, expect, it } from "vitest";
-import { LINE_HASH_CHARS, lineHash } from "lastlight-code-facts";
+import { LINE_HASH_CHARS, lineHash, lineHashesOf } from "lastlight-code-facts";
 import { reviewLedgerContext, coerceLedger, foldReviewLedger, resolveReviewGitHubClient, type ReviewLedger } from "lastlight-core/evals";
 
 import { startFakeGitHub } from "lastlight-shared/test-support";
@@ -84,7 +84,7 @@ function sampleLedger(head = "h1"): ReviewLedger {
     prior: null,
     head,
     units: [{ key: "src/a.ts::f", contentSha: "x" }],
-    lines: { "src/a.ts": lineHash("const value = compute(input);") },
+    lines: { "src/a.ts": lineHash("src/a.ts", ["const value = compute(input);"], 1) },
     dispositions: [
       { tier: "inline", reason: null, finding: { path: "src/a.ts", line: 2, existingCode: "const value = compute(input);", title: "Unchecked compute", importance: "must-fix" } },
     ],
@@ -412,10 +412,11 @@ describe("checkoutRound + re-injected repo context", () => {
 describe("late discovery — the convergence gate's own test, per posted comment", () => {
   const unit = (over: Partial<RoundUnit>): RoundUnit => ({ id: "u1", kind: "symbol", file: "src/a.ts", symbol: "f", lines: [1, 4], key: "src/a.ts::f", contentSha: "x", ...over });
   const oldLines = ["export function f(input: number) {", "  const value = compute(input);", "  return value;", "}"];
+  const hashOld = (line: number) => lineHash("src/a.ts", oldLines, line);
 
   it("projects a head's units into the prior review the next round is judged against", () => {
     const prior = priorReviewFromUnits(
-      [unit({ lineHashes: lineHash(oldLines[1]!) + lineHash(oldLines[2]!) }), unit({ id: "u1b", splitOf: "u1", lineHashes: lineHash(oldLines[2]!) })],
+      [unit({ lineHashes: hashOld(2) + hashOld(3) }), unit({ id: "u1b", splitOf: "u1", lineHashes: hashOld(3) })],
       "h1",
     );
     expect(prior.units).toEqual([{ key: "src/a.ts::f", contentSha: "x" }]);
@@ -423,12 +424,12 @@ describe("late discovery — the convergence gate's own test, per posted comment
   });
 
   it("is `unchanged` only when every anchored line was already there", () => {
-    const prior = priorReviewFromUnits([unit({ lineHashes: oldLines.map(lineHash).join("") })], "h1");
-    const head = [...oldLines.slice(0, 2), "  if (value < 0) throw new Error('negative');", ...oldLines.slice(2)].join("\n");
+    const prior = priorReviewFromUnits([unit({ lineHashes: lineHashesOf("src/a.ts", oldLines, [[1, 4]]) })], "h1");
+    const head = [...oldLines, "export function g() {", "  if (compute(-1) < 0) throw new Error('negative');", "}"].join("\n");
     const v = judgeComments({
-      comments: [{ path: "src/a.ts", line: 2 }, { path: "src/a.ts", line: 3 }, { path: "src/a.ts", start_line: 2, line: 3 }, { path: "src/a.ts" }],
+      comments: [{ path: "src/a.ts", line: 2 }, { path: "src/a.ts", line: 6 }, { path: "src/a.ts", start_line: 2, line: 6 }, { path: "src/a.ts" }],
       prior,
-      units: [unit({ lines: [1, 5], delta: "changed" })],
+      units: [unit({ lines: [1, 7], delta: "changed" })],
       fileText: () => head,
     });
     expect(v.map((x) => x.verdict)).toEqual(["unchanged", "new", "new", null]);

@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { nullsToUndefined, tablesOf, type StateClient, type StateTables } from "./client.js";
-import { isUniqueViolation } from "./dialect.js";
+import { changes, isUniqueViolation } from "./dialect.js";
 
 /**
  * Who acted on / triggered a workflow, coarsely. Persisted in the
@@ -26,8 +26,8 @@ export function isTriggerActorType(value: unknown): value is TriggerActorType {
 
 /**
  * A first-class user identity (issue #205). Captures a GitHub identity
- * (stable numeric id + login + name + email + avatar) and a lazily-linked
- * Slack user id, so the dashboard can show a real person and a future sender
+ * (stable numeric id + login + name + email + avatar), or a Slack identity
+ * on a row of its own (never linked to a GitHub row), so the dashboard can show a real person and a future sender
  * can email them. This is an ADDITIVE enrichment table — every actor column
  * elsewhere stays free-text `login`, and this row is resolved by LEFT-JOIN on
  * `login`. `email` is the future email hook; nothing sends yet.
@@ -42,7 +42,7 @@ export interface User {
   /** Captured for future outbound email; nothing sends yet. Indexed, NOT unique. */
   email?: string;
   avatarUrl?: string;
-  /** Slack `U…` id, linked lazily when a Slack user's email matches this row. */
+  /** Slack `U…` id — set on Slack-only rows; never linked onto a GitHub row. */
   slackUserId?: string;
   isBlocked: boolean;
   /** True when `email` is a synthetic placeholder a future sender should skip. */
@@ -103,6 +103,10 @@ export class UserStore {
   }): Promise<User> {
     const { users } = this.t;
     const now = new Date().toISOString();
+    // GitHub frees a renamed account's old login for anyone to register: a row
+    // of another account still holding this login is stale, and must stop
+    // answering to it (it would lend this person its name and avatar).
+    await this.detachLogin(input.login, input.githubId);
     const existing = await this.findByGithubId(input.githubId);
     if (existing) {
       await this.client
@@ -143,11 +147,15 @@ export class UserStore {
   }
 
   /**
-   * Upsert a Slack-authenticated user. Matches by email to an existing row
-   * (typically a GitHub login who signed in with the same corporate address)
-   * and links `slack_user_id` onto it; otherwise creates a Slack-only row
-   * (no `login`, no `github_id`). Returns the stored row so the caller can
-   * carry its `login` (if any) into the session token.
+   * Upsert a Slack-authenticated user as its own Slack-only row (no `login`, no
+   * `github_id`), keyed on `slack_user_id`. A Slack user is never linked to a
+   * GitHub row by email: a Slack profile email is not proof of owning the
+   * address (workspace admins can set it), so it cannot vouch for a GitHub
+   * identity.
+   *
+   * A GitHub row that still holds this Slack id (linked by email in older
+   * versions) is detached first, so the Slack user gets a row of its own and the
+   * GitHub row's name and email are left alone.
    *
    * As in {@link getOrCreateUserByGithub}, the final insert is guarded: a
    * concurrent Slack login trips the `slack_user_id` UNIQUE and we return the
@@ -160,42 +168,26 @@ export class UserStore {
   }): Promise<User> {
     const { users } = this.t;
     const now = new Date().toISOString();
-    // Fast path: already linked. Incoming values win when present, which is
-    // what the old `COALESCE(?, name)` spelled.
-    const linked = await this.findBySlackUserId(input.slackUserId);
-    if (linked) {
+    const existing = await this.findBySlackUserId(input.slackUserId);
+    if (existing && (existing.login || existing.githubId !== undefined)) {
+      await this.client
+        .update(users)
+        .set({ slackUserId: null, updatedAt: now })
+        .where(eq(users.id, existing.id));
+    } else if (existing) {
+      // Already recorded. Incoming values win when present, which is what the
+      // old `COALESCE(?, name)` spelled.
       await this.client
         .update(users)
         .set({
-          name: input.name ?? linked.name ?? null,
-          email: input.email ?? linked.email ?? null,
+          name: input.name ?? existing.name ?? null,
+          email: input.email ?? existing.email ?? null,
           updatedAt: now,
           lastLoginAt: now,
         })
-        .where(eq(users.slackUserId, input.slackUserId));
-      return (await this.findBySlackUserId(input.slackUserId))!;
+        .where(eq(users.id, existing.id));
+      return (await this.getById(existing.id))!;
     }
-    // Match an existing (GitHub) row by email and link Slack onto it.
-    const byEmail = input.email ? await this.findByEmail(input.email) : null;
-    if (byEmail) {
-      await this.linkSlackUser(byEmail.id, input.slackUserId);
-      await this.client
-        .update(users)
-        .set({
-          // NOTE the argument order: `COALESCE(name, ?)`, not `COALESCE(?, name)`.
-          // Unlike the fast path above, here the EXISTING name wins and the Slack
-          // display name only fills a hole — a GitHub identity must not be renamed
-          // by whatever the person happens to call themselves in Slack. Kept as an
-          // explicit `sql` expression because expressing it as a conditional
-          // `set` key is exactly how the meaning gets inverted.
-          name: sql`COALESCE(${users.name}, ${input.name ?? null})`,
-          updatedAt: now,
-          lastLoginAt: now,
-        })
-        .where(eq(users.id, byEmail.id));
-      return (await this.getById(byEmail.id))!;
-    }
-    // No match — create a Slack-only row.
     const id = randomUUID();
     try {
       await this.client.insert(users).values({
@@ -216,16 +208,6 @@ export class UserStore {
     return (await this.getById(id))!;
   }
 
-  /** Link a Slack user id onto an existing row (e.g. a GitHub login matched by email). */
-  async linkSlackUser(userId: string, slackUserId: string): Promise<void> {
-    const { users } = this.t;
-    const now = new Date().toISOString();
-    await this.client
-      .update(users)
-      .set({ slackUserId, updatedAt: now })
-      .where(eq(users.id, userId));
-  }
-
   async getById(id: string): Promise<User | null> {
     const { users } = this.t;
     const [row] = await this.client.select().from(users).where(eq(users.id, id)).limit(1);
@@ -242,6 +224,28 @@ export class UserStore {
     return row ? deserialize(row) : null;
   }
 
+  /**
+   * Clear `login` (case-insensitively) from every row of another GitHub id
+   * than `githubId`: GitHub has told us the login now belongs to that
+   * account (a sign-in, or a signed webhook's `sender`). The stale row keeps
+   * its id, name and history; it no longer resolves by the login. Returns
+   * whether a row was changed.
+   */
+  async detachLogin(login: string, githubId: number): Promise<boolean> {
+    if (!login || !Number.isSafeInteger(githubId)) return false;
+    const { users } = this.t;
+    const result = await this.client
+      .update(users)
+      .set({ login: null, updatedAt: new Date().toISOString() })
+      .where(
+        and(
+          sql`lower(${users.login}) = ${login.toLowerCase()}`,
+          or(isNull(users.githubId), ne(users.githubId, githubId)),
+        ),
+      );
+    return changes(result) > 0;
+  }
+
   /** Look up by the GitHub login — the soft join key used across the schema. */
   async findByLogin(login: string): Promise<User | null> {
     const { users } = this.t;
@@ -251,8 +255,8 @@ export class UserStore {
 
   /**
    * First row matching `email`. `email` is non-unique (shared mailboxes), so
-   * this returns the earliest-created match deterministically. Used to link a
-   * Slack login to an existing GitHub identity by email.
+   * this returns the earliest-created match deterministically. Never used to
+   * link identities: an email match proves nothing about who owns an account.
    */
   async findByEmail(email: string): Promise<User | null> {
     const { users } = this.t;

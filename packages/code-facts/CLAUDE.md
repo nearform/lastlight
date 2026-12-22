@@ -136,7 +136,14 @@ Three rules, not negotiable:
 1. **`src/tsgo.ts` is the only module that may import `typescript/unstable/*`.**
    It owns the compiler LIFECYCLE and no policy — no file budget, no project
    cap, no tier. `project.ts` decides *which* tsconfigs and *which* orphan files
-   are worth opening; the seam is told and obeys.
+   are worth opening; the seam is told and obeys. The one bound it does own is
+   lifetime: a watchdog process (`armChildDeadline`) kills the compiler child
+   after `LASTLIGHT_FACTS_TSGO_TIMEOUT_MS` (default 5 min), because the API is
+   synchronous and no timer in this process can fire mid-request. The input
+   bounds a PR head cannot lift — a tsconfig read only as a regular file of at
+   most 1 MiB, at most 2,000 changed files / 64 MiB and 32 projects per
+   snapshot, never a symlinked changed file — live in `discoverTsgoTargets`
+   (`overBudget`, named in `degraded[]`).
 2. **Never resolve `typescript` from the repo under review.** Unchanged from
    WP1, and now the *more* important half, because the engine **is**
    `typescript`: a resolve that walked into the target repo would run an
@@ -631,6 +638,16 @@ covered only the JS half.
 - **`--stage` stays npm-only.** Everything else reports `stagedAt: null` plus
   ONE `degraded[]` entry per ecosystem — a degraded list with sixty identical
   lines in it is a list nobody reads.
+- **A staged name must be an npm package name** (`isNpmPackageName`) and its
+  version an exact semver: both come from the PR's manifest or lockfile and
+  become a path under the stage dir and an `npm pack` argument (passed after
+  `--`). Anything else is one `degraded[]` entry and `stagedAt: null`. `npm
+  pack` runs with `--ignore-scripts` and from an empty scratch directory, so
+  the checkout's own `.npmrc` (registry, `git`, script settings) is never read.
+  The default stage dir lives inside the PR's checkout, so every component
+  from the checkout root down to `<stage>/<name>` must be a real directory (a
+  symlink anywhere is one `degraded[]` entry and nothing staged), and the
+  unpack target's realpath must be the stage dir's own.
 - Two traps worth keeping: go.mod's `// indirect` lines are **excluded** (they
   are the toolchain's pins, and including them buries the one line a human
   typed), and Maven `${property}` versions are resolved one level, because that
@@ -648,7 +665,11 @@ also deleted `suite`, the longest wall-clock item in the pipeline. **If coverage
 shows the `tests` family converts at all, mutation seeding becomes a
 well-motivated follow-on** — a deferral with a trigger, not a rejection.
 
-`coverage` here READS an artifact; producing one is WP4's `prepare`.
+`coverage` here READS an artifact; producing one is WP4's `prepare`. The artifact
+is read only as a regular file inside the checkout reached through no symlink
+(the PR head can commit one pointing anywhere), and a parse failure is reported
+by format and error name only, never the parser's message (V8's JSON errors
+quote the input, and the reason reaches the model).
 
 ### `--stage-diff` — the range, written down once (lever f1)
 
@@ -666,6 +687,11 @@ the range two-dot, which is WP1b's bug 3 — the corpus number is 6,125 changed
 files against 3 (`tests/merge-base.test.ts`). Writing it down converts a repeated
 judgement into a read.
 
+- **Never through a link.** The checkout is the PR head's tree, so
+  `.lastlight` or any directory under it may be a committed symlink. Before the
+  recursive delete (and before the failure-path index write) every component
+  from the repo root down to the stage dir is lstat-checked; a symlink fails
+  staging into `degraded[]`, and nothing is deleted or written.
 - **The range is not re-derived here either.** `stageDiff` is handed the
   `changed`/`hunks` the run already computed and calls `git.unifiedDiff`, which
   goes through the same private `diffRange` as `changedPaths` and `diffHunks`.
@@ -743,6 +769,32 @@ Four things about it that are decisions, not implementation detail:
   never installed anything, so this phase is the first thing that could. Neither
   reason to install needs the scripts: a package-extending `tsconfig` resolves
   off files. `--lifecycle-scripts` opts in, and `env.json` records which it was.
+  "Scripts off" means **no repository-supplied code runs in the install**, which
+  takes more than the scripts flag: pnpm gets `--ignore-pnpmfile` and
+  `--config.manage-package-manager-versions=false`; yarn gets
+  `--ignore-scripts` (yarn 1) or `--mode=skip-build` (berry, chosen only when
+  `packageManager` pins `yarn@2+`) — measured: neither `YARN_ENABLE_SCRIPTS`
+  nor `npm_config_ignore_scripts` stops the root package's own `postinstall`
+  on either major — plus `YARN_IGNORE_PATH=1` against a repo `yarnPath` /
+  `yarn-path`; a `.yarnrc.yml` that declares `plugins:` is refused outright
+  (`install: "failed"`, said in `degraded[]`), since nothing turns plugin
+  loading off. The file is PARSED as YAML (`yarnrcPluginsReason`), never
+  matched line by line, so a flow mapping or a quoted/escaped key cannot hide
+  the list; a file this parse might read differently from yarn (legacy
+  header, parse error, duplicate key, anchor/alias/merge key, a non-scalar
+  mapping key, non-mapping top level) refuses too. The environment also overrides the `.npmrc` keys that run code
+  (`git`, `script-shell`, `node-options`; npm and pnpm rank `npm_config_*`
+  above a project `.npmrc`) and sets `COREPACK_ENV_FILE=0` +
+  `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0`, because corepack otherwise reads
+  `COREPACK_*` keys from a repo's `.corepack.env`. `--typecheck` runs the
+  compiler this package ships (`compilerPaths()`, resolved from this module)
+  over the tree's `tsconfig.json`, never one out of the tree, and says so in
+  `degraded[]` (its diagnostics may differ from the repo's pinned
+  `typescript`). The tree's own `node_modules/typescript` runs only with
+  `--trust-tree` (`trustTree`: a head pushed by someone with write access to the
+  base repository — never a fork), and never while
+  `LASTLIGHT_FACTS_UNTRUSTED_TREE=1` is set. No compiler at all is
+  `typecheck: "unavailable"`, never `clean`.
 - **`--coverage` runs the repo's test suite**, which is the wall-clock item §D13
   deleted with `suite`. It is opt-in, it takes only a command the repo itself
   named (a `coverage` / `test:coverage` script, or `--coverage-cmd`), and it
@@ -1209,8 +1261,19 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   this repo's `cef8b22a`: 51 units / 457k chars → 24 / 307k (one test file had
   gone from 7 module units + 3 one-line helper units to 1). Lockfiles,
   binaries, minified bundles and files over `MAX_SCANNED_FILE_BYTES` are listed
-  in `skipped[]` (the last one also in `degraded[]`, since its lines are then
-  in no unit).
+  in `skipped[]`. Every changed file of ANY language (a shell script, a CI
+  workflow, a Dockerfile, Rust…) skipped as unreadable, binary, minified or
+  oversized — decided on content the PR author writes — also lands in
+  `uncovered[]` and `degraded[]`, as does any changed file with head lines that
+  ended up in no unit, any file with changed lines dropped over the unit
+  ceiling, every deleted file, every lockfile skipped by name, and every
+  change with no hunk (a pure rename, a mode change): `coverage: "full"` means
+  every changed file in git's changed list has a unit. `changedPaths` reads
+  `git diff --name-status -z`, so a non-ASCII path is the raw path, the same
+  key as the patch map. `sites --finalize` never
+  APPROVEs while `uncovered[]` is non-empty, `units.json` is missing or
+  unreadable, or it is empty without `nothing to survey`
+  (`unitsCoverageGap`).
 - **Obligations attach by anchor**: the unit whose extent holds the symbol's
   `declaredAt` (a contract delta resolves to its symbol first), else its
   `introducedAt` line, else the first unit overlapping the symbol's changed
@@ -1222,6 +1285,13 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   <path>`. The reply's `line` must be a tag; `requestLineTags` reads them back
   OUT of the request, so the ingest judges a reply against exactly what the
   model saw, and a row's quote text is the shown line — it always resolves.
+  Every rendered line passes through `oneLine` (line breaks escaped, a CRLF
+  `\r` dropped), so no PR-derived value — a constant's text, a path, a
+  criterion — can start a `FILE` or `L0042` line, and a tag belongs only to
+  the block it sits in. `units.json` records each unit's `tagsSha256`
+  (`lineTagsDigest` of `modelLineTags`, built from the model, not the text);
+  ingest uses a request's tags only when they hash to it, and otherwise
+  locates nothing and says so.
 - **The shrink cascade** holds each request to `--max-chars` (100 000): trim
   callers/callees/imports/candidates, then drop them, then — a module unit —
   spread its regions in order over as few units as fit at full context, then
@@ -1229,7 +1299,12 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   obligation to the piece owning its anchor).
   Every step marks the unit `truncated` and names itself in `degraded[]`.
   `--max-units` (150) is a spend bound: past it the lowest-priority units are
-  dropped by name and their obligations move to the `pr` unit.
+  dropped by name and their obligations move to the `pr` unit. It is applied
+  twice: to the drafts before the cascade, and again to what is actually
+  surveyed — after the passes and the family split below, keeping one slot
+  for the `pr` unit — because one oversized symbol can split into many calls.
+  Core's `survey-units` also reads at most `MAX_SURVEY_UNITS` (150) units,
+  whatever the document lists.
 - **A large unit is surveyed once per family** (units-v6). A symbol or module
   unit owning more than `FAMILY_SPLIT_CHANGED_LINES` (40) touched lines
   (`--family-split-lines`) becomes one unit per asked family — same source,
@@ -1237,7 +1312,8 @@ lastlight-facts units-ingest --dir .lastlight/pr-review          # → hypothese
   obligations (spec obligations ride with the `spec` sibling) and taking only
   its defects. Ids `<parent id>-<family>` (inside core's `SAFE_UNIT_ID`), with
   `family` + `splitOf` on the unit; every obligation still lands exactly once;
-  the `pr` unit never splits; `--max-units` counts units before the split.
+  the `pr` unit never splits; `--max-units` bounds the units after the split
+  too (see above).
   Measured reason: the v5 replay audit (Haiku 4.5, 8 cases × 2 arms, 3/50 gold)
   had defects/unit flat at 0.31–0.41 whatever the size and 81% of 100+-line
   units answering `[]`.
@@ -1505,7 +1581,8 @@ signal: where many independent units pointed is where an investigator looks.
   `existingCode` = that line's text, severity must-fix → Important,
   worth-mentioning → Minor, a `nit` or an `alreadyRaised` item (select saw the
   point in the PR's prior discussion) filed at tier `internal`, category
-  `defect`; every hypothesis row id in `internal[]`, so `reconcile`'s
+  `defect` — an `alreadyRaised` must-fix still holds the APPROVE (raised is
+  not answered); every hypothesis row id in `internal[]`, so `reconcile`'s
   conservation holds. A missing or invalid `selected.json` falls back to one
   item per pooled finding at the investigator's own importance, so a failed
   `select` still posts.
@@ -1534,8 +1611,15 @@ signal: where many independent units pointed is where an investigator looks.
   Measured on lastlight#424's real heads, a unit gate would have posted 12 of
   16 late Minors (new files are one module unit; fix-induced findings come
   through cross-file data flow); the line gate withholds all 16, and the lines
-  it calls new per push track git's added lines. It also writes
-  `review-coverage.json` (`src/review-coverage.ts`).
+  it calls new per push track git's added lines. A line's hash is 132 bits of
+  sha256 over its path, its trimmed text and its nearest non-trivial
+  neighbours (never its number), because the line's text is the PR author's to
+  choose: a crafted or copied line must not read as reviewed. `prior-review.json`
+  carries `lineHashFormat: 2`; `files` without it (a ledger from before) are not
+  read, so they can never match and every finding on them reads as new. It also
+  writes `review-coverage.json` (`src/review-coverage.ts`). Risk globs (repo-
+  settable) are matched by `globMatch` — a regex-free, segment-wise port of
+  core's `generated-paths.ts`; a glob over 256 characters never matches.
 
 Exit codes: the two gates are loop conditions — 0 satisfied, 3 iterate again,
 never flattened by `--never-fail`. The three steps are 0, or 2 on a thrown
@@ -1543,9 +1627,9 @@ error (`--never-fail` flattens that to 0).
 
 ## `toolchain.json` — the single source of truth
 
-Design review §D3. Three consumers: `sandbox-base.Dockerfile` reads it as build
-ARGs (WP2 — which also fixes the floating `pipx install semgrep` and
-`astral.sh/uv/install.sh`), this package probes and **stamps** what resolved into
+Design review §D3. Three consumers: the image builds read versions and
+digests from it (`sandbox-base.Dockerfile` and the agent `Dockerfile`, through
+`apps/server/deploy/fetch-pinned.sh`), this package probes and **stamps** what resolved into
 every envelope, and the eval preflight refuses on a mismatch.
 
 The npm-resolved engines are deliberately **not** in it: `package.json` +
@@ -1585,6 +1669,15 @@ manifest is at **schema version 2** because of the `source` → `sources` change
 
 `sandbox-base.Dockerfile` selects gitleaks on `TARGETARCH`, which is also what
 unbreaks an arm64 image build.
+
+**Every image download is pinned by digest here.** `sha256.<platform>` beside
+`sources` (linux rows only — no image fetches darwin) for gitleaks, opengrep and
+uv, and an `image` section for what the images download that this package never
+probes (fnm, Docker's apt key, the Docker CLI package version).
+`apps/server/deploy/fetch-pinned.sh` reads both and fails the build on a
+mismatch; the Dockerfiles read versions from this file instead of repeating them
+as ARGs. Bumping a version means replacing its digests in the same edit (the
+`$comment` says how).
 
 ## Rules
 

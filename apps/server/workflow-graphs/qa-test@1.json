@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 56,
+              "line": 58,
               "column": 74,
-              "endLine": 56,
+              "endLine": 58,
               "endColumn": 115
             },
             "subgraph": "s3"
@@ -133,9 +133,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 57,
+              "line": 59,
               "column": 7,
-              "endLine": 57,
+              "endLine": 59,
               "endColumn": 20
             },
             "subgraph": "s2"
@@ -256,9 +256,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 67,
+              "line": 69,
               "column": 5,
-              "endLine": 67,
+              "endLine": 69,
               "endColumn": 79
             },
             "subgraph": "s11"
@@ -379,9 +379,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 72,
+              "line": 74,
               "column": 77,
-              "endLine": 72,
+              "endLine": 74,
               "endColumn": 144
             },
             "subgraph": "s16"
@@ -449,9 +449,9 @@
             "label": "if",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 73,
+              "line": 75,
               "column": 7,
-              "endLine": 73,
+              "endLine": 75,
               "endColumn": 21
             },
             "subgraph": "s2"
@@ -691,7 +691,7 @@
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
               "line": 47,
               "column": 1,
-              "endLine": 77,
+              "endLine": 79,
               "endColumn": 2
             }
           },
@@ -702,9 +702,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 56,
+              "line": 58,
               "column": 22,
-              "endLine": 56,
+              "endLine": 58,
               "endColumn": 116
             },
             "definition": {
@@ -782,9 +782,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 59,
+              "line": 61,
               "column": 11,
-              "endLine": 59,
+              "endLine": 61,
               "endColumn": 54
             },
             "definition": {
@@ -802,9 +802,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 60,
+              "line": 62,
               "column": 11,
-              "endLine": 60,
+              "endLine": 62,
               "endColumn": 52
             },
             "definition": {
@@ -822,9 +822,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 66,
+              "line": 68,
               "column": 25,
-              "endLine": 68,
+              "endLine": 70,
               "endColumn": 4
             },
             "definition": {
@@ -962,9 +962,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 72,
+              "line": 74,
               "column": 23,
-              "endLine": 72,
+              "endLine": 74,
               "endColumn": 145
             },
             "definition": {
@@ -1042,9 +1042,9 @@
             "parent": "s2",
             "span": {
               "file": "src/workflows/durable/lib/text-browser-synth.ts",
-              "line": 75,
+              "line": 77,
               "column": 9,
-              "endLine": 75,
+              "endLine": 77,
               "endColumn": 53
             },
             "definition": {

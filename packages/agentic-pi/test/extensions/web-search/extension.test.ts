@@ -60,3 +60,36 @@ describe("loadWebSearchExtension", () => {
     assert.equal(isMisconfigurationSkip(r), true);
   });
 });
+
+describe("loadWebSearchExtension — base URL override", () => {
+  async function searchUrl(env: Record<string, string>): Promise<string> {
+    const urls: string[] = [];
+    const r = loadWebSearchExtension({
+      env,
+      fetchImpl: (async (url: string) => {
+        urls.push(url);
+        return new Response(JSON.stringify({ results: [], web: { results: [] } }), {
+          headers: { "content-type": "application/json" },
+        });
+      }) as never,
+    });
+    assert.equal(r.status, "configured");
+    const search = r.customTools.find((t) => t.name === "web_search")!;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (search.execute as any)("id", { query: "q" }, undefined, undefined, {});
+    return urls[0];
+  }
+
+  test("each provider's <KEY>_BASE_URL env var moves its endpoint", async () => {
+    assert.equal(await searchUrl({ TAVILY_API_KEY: "k", TAVILY_API_BASE_URL: "http://gw/t/" }), "http://gw/t/search");
+    assert.equal(await searchUrl({ EXA_API_KEY: "k", EXA_API_BASE_URL: "http://gw/e" }), "http://gw/e/search");
+    assert.ok((await searchUrl({ BRAVE_SEARCH_API_KEY: "k", BRAVE_SEARCH_API_BASE_URL: "http://gw/b/res/v1" })).startsWith("http://gw/b/res/v1/web/search?"));
+  });
+
+  test("a base URL that is not http(s) is a misconfiguration skip", () => {
+    const r = loadWebSearchExtension({ env: { TAVILY_API_KEY: "k", TAVILY_API_BASE_URL: "file:///etc" } });
+    assert.equal(r.status, "skipped");
+    assert.equal(r.reason, "invalid-config");
+    assert.equal(isMisconfigurationSkip(r), true);
+  });
+});

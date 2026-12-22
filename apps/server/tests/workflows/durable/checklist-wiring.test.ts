@@ -23,12 +23,14 @@ import type { SlackConnector } from "#src/connectors/index.js";
 import type { GitHubClient } from "#src/engine/github/github.js";
 import type { ProgressModel } from "#src/notify/index.js";
 import { registerRunEngine, type StateDb } from "#src/state/db.js";
+import type { WorkflowRun } from "#src/state/workflow-run-store.js";
 import { MemoryBlobStore } from "#src/storage/memory-blob-store.js";
 import { createAdmissionController } from "#src/workflows/admission.js";
 import { bootDurable, type DurableBoot } from "#src/workflows/durable/boot.js";
 import { DURABLE_ENGINE } from "#src/workflows/durable/bridge.js";
 import { phaseNote, postFinal, type PhaseMessages } from "#src/workflows/durable/lib/phase-notes.js";
 import { sandboxAvailable } from "#src/workflows/durable/lib/sandbox.js";
+import { artifactSig, artifactUrlKey } from "#src/admin/artifact-url.js";
 import { LEGS } from "./support/legs.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -116,6 +118,8 @@ function start(opts: {
   slack?: SlackConnector | null;
   qaChecks?: { n: number };
   qa?: boolean;
+  artifactUrlKey?: Buffer;
+  ticketSync?: { onRunStart(run: WorkflowRun): Promise<void> };
 }) {
   const boot = bootDurable({
     db,
@@ -133,6 +137,8 @@ function start(opts: {
       },
     },
     publicUrl: "https://ll.example",
+    ...(opts.artifactUrlKey ? { artifactUrlKey: opts.artifactUrlKey } : {}),
+    ...(opts.ticketSync ? { ticketSync: opts.ticketSync } : {}),
     engine: { leaseDurationMs: 2_000, cancelPollMs: 50 },
   });
   boots.push(boot);
@@ -170,6 +176,61 @@ const issueRun = (id: string, workflow: string) => ({
 });
 
 describe("durable checklist on GitHub", () => {
+  it("doesn't hold a run's start for the ticket sync: a Jira that never answers can't delay the first turn (#501, phase 3)", async () => {
+    const gh = fakeGitHub();
+    const def = define("checklist-hung", true);
+    let told = false;
+    const { boot, admission } = start({
+      defs: [def],
+      agent: agent(RESULT),
+      github: gh.github,
+      ticketSync: {
+        onRunStart: () => {
+          told = true;
+          return new Promise<void>(() => {}); // never settles
+        },
+      },
+    });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-h1", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => !!(await pending("wr-h1")) && (await status("wr-h1")) === "paused", "the run to reach its gate");
+    expect(told).toBe(true);
+  });
+
+  it("tells the ticket sync a run started even when starting its checklist throws (#501, phase 3)", async () => {
+    // A failed post is swallowed by the notifier (best effort); what throws is
+    // the checklist's own state write, here failing once.
+    const gh = fakeGitHub();
+    const mergeScratch = db.runs.mergeScratch.bind(db.runs);
+    let failed = false;
+    const spy = vi.spyOn(db.runs, "mergeScratch").mockImplementation(async (id, patch) => {
+      if (!failed && patch && "checklist" in patch) {
+        failed = true;
+        throw new Error("database is locked");
+      }
+      return mergeScratch(id, patch);
+    });
+    const started: string[] = [];
+    const def = define("checklist-sync", true);
+    const { boot, admission } = start({
+      defs: [def],
+      agent: agent(RESULT),
+      github: gh.github,
+      ticketSync: { onRunStart: async (run) => void started.push(run.id) },
+    });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-s1", def.name));
+    await admission.admitNext();
+    try {
+      await waitFor(boot, async () => started.length > 0, "the ticket sync's run start");
+      expect(failed).toBe(true);
+      expect(started).toEqual(["wr-s1"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("seeds one comment, edits it in place across a park and a second boot, sets the footer, and checks the host once", async () => {
     const gh = fakeGitHub();
     const def = define("checklist-demo", true);
@@ -256,6 +317,31 @@ describe("durable checklist on GitHub", () => {
     expect(gh.posts.map((p) => p.body)).toEqual(["Planning #12...", "Planned.", "Recording...", "Recorded.", RESULT]);
     expect(gh.edits).toEqual([]);
     expect(await stored("wr-p1")).toBeUndefined();
+  }, 30_000);
+});
+
+describe("public artifact URLs in a run's messages", () => {
+  it("are posted signed when under the run's own artifactBaseUrl, and left unsigned otherwise", async () => {
+    const gh = fakeGitHub();
+    const key = artifactUrlKey("test-admin-secret");
+    const base = "https://ll.example/admin/api/public/artifacts/acme/widget/issue-12";
+    const other = "https://ll.example/admin/api/public/artifacts/acme/private/issue-1/home.png";
+    const report = `![Home](${base}/home.png)\n<video src="${base}/demo.mp4" controls></video>\n![x](${other})`;
+    const def = define("sign-demo", false, async (ctx) => {
+      await postFinal(ctx, "final", report);
+      return { success: true, summary: "ok" };
+    });
+    const { boot, admission } = start({ defs: [def], agent: agent(""), github: gh.github, artifactUrlKey: key });
+    await boot.start();
+    const run = issueRun("wr-s1", def.name);
+    await boot.enqueue({ ...run, vars: { ...run.vars, artifactBaseUrl: base } });
+    await admission.admitNext();
+    await waitFor(boot, async () => (await status("wr-s1")) === "succeeded", "the run to finish");
+
+    const sig = (doc: string) => artifactSig(key, { owner: "acme", repo: "widget", key: "issue-12", doc });
+    expect(gh.posts.map((p) => p.body)).toEqual([
+      `![Home](${base}/home.png?sig=${sig("home.png")})\n<video src="${base}/demo.mp4?sig=${sig("demo.mp4")}" controls></video>\n![x](${other})`,
+    ]);
   }, 30_000);
 });
 

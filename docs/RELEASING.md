@@ -168,6 +168,62 @@ npm view lastlight-core@X.Y.Z version --prefer-online
 # …etc for each package you bumped.
 ```
 
+## Release environments and who can publish
+
+The jobs that hold publish or deploy credentials run in GitHub deployment
+environments, so the repository settings decide which refs may run them:
+
+| Environment | Jobs | What it guards |
+|---|---|---|
+| `npm-release` | `publish.yml` → `npm`, `agentic-pi-npm.yml` → `npm` | the npm OIDC token. Each package's trusted-publisher entry on npmjs.com names the workflow **and** this environment, so a token minted from any other job cannot publish. |
+| `cloudflare-deploy` | `deploy-www.yml` → `deploy`, `deploy-evals.yml` → `deploy` | `CLOUDFLARE_API_TOKEN`, stored as this environment's secret (not a repository secret). |
+
+The jobs that hold those credentials run no workspace or dependency code. The
+build and pack happen in a job before them (`publish.yml` → `npm-pack`,
+`agentic-pi-npm.yml` → `pack`, and each site workflow's `build`) with
+`contents: read` only, no environment, no persisted checkout token, and
+`pnpm install --frozen-lockfile --ignore-scripts` (no package's install scripts
+run; nothing in the build needs one). That job uploads the tarballs or the built
+site as an artifact. The npm `npm` job downloads the tarballs and runs
+`npm publish <tarball> --access public --provenance` (same order, same
+skip-if-already-published check); each site's `deploy` job checks out only its
+`wrangler.jsonc` and `.github/deploy-tools/`, installs wrangler from that
+directory's committed `package-lock.json` (`npm ci --ignore-scripts`), downloads
+the site and runs that wrangler's `deploy`. When the workspace lockfile's
+wrangler moves, bump `.github/deploy-tools/package.json` to the same exact
+version and regenerate its lockfile with
+`npm install --package-lock-only --ignore-scripts` in that directory.
+
+Both environments allow only `main` and the release tag patterns (`v*`,
+`agentic-pi-v*`), and a repository ruleset limits who may create those tags. So
+a `workflow_dispatch` from another branch is refused before the job starts. The
+`images` job and `agentic-pi-image.yml` hold only the run's own `GITHUB_TOKEN`
+and need no environment. If a new package joins the npm list, its
+trusted-publisher entry must name the `npm-release` environment too.
+
+Every release workflow checks out the release tag by its full name
+(`refs/tags/<tag>`) or a commit SHA, never the short name: `actions/checkout`
+given `v1.2.3` takes a branch named `v1.2.3` over the tag. `publish.yml`'s
+`resolve` job decides the ref once (a release tag held to
+`v<major>.<minor>.<patch>[-pre]`; a dispatch `tag` input of that shape or a full
+40-character SHA; no input builds the dispatched commit) and every other job,
+the reused `ci.yml` gate included, checks out its output. The agentic-pi
+workflows hold their tag to `agentic-pi-v*` / `image-v*` the same way.
+
+Every file an image build downloads (gitleaks, opengrep, uv, fnm, Docker's apt
+key) is pinned to a version and a SHA-256 in `packages/code-facts/toolchain.json`
+and fetched through `apps/server/deploy/fetch-pinned.sh`, which fails the build
+on a digest mismatch; the Docker CLI comes from Docker's signed apt repository
+at the version pinned there. To bump one, change its `version`, replace each
+linux `sha256` with the new release asset's digest (from the project's checksum
+file, cross-checked with `sha256sum` of the download), and rebuild.
+
+Every third-party action is pinned to a full commit SHA, with its release in a
+trailing comment (`uses: actions/checkout@<sha> # v7.0.1`). To upgrade one,
+resolve the new tag's commit (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`,
+following an annotated tag through `git/tags/<sha>`) and update both the SHA and
+the comment.
+
 ## Images before npm (enforced by job-chaining)
 
 `publish.yml` chains the `npm` job **after** `images` (`npm` needs `images`), so
@@ -189,7 +245,7 @@ but stays a public npm package. Three things are unique to it:
 - **Publishes from its OWN workflow, `agentic-pi-npm.yml` (not `publish.yml`).**
   OIDC trusted publishing is scoped to a repo **+ workflow filename**.
   `agentic-pi`'s trusted-publisher entry on npmjs.com is `nearform/lastlight` +
-  `agentic-pi-npm.yml`, so **only** that workflow can publish it — `publish.yml`
+  `agentic-pi-npm.yml` + environment `npm-release`, so **only** that workflow can publish it — `publish.yml`
   is deliberately *not* in the loop (it would 403/404). To ship an agentic-pi
   bump to npm, push an **`agentic-pi-vA.B.C` tag** (matching
   `packages/agentic-pi/package.json`); that fires `agentic-pi-npm.yml`. Because
@@ -260,7 +316,8 @@ Run on a clean `main`, up to date with origin.
    ```
 
    `publish.yml` runs `checks` (reuses `ci.yml`) → `images` (`docker buildx bake
-   --push core`, then `sandbox-qa` non-fatal) → `npm` (publishes the six
+   --push core`, then `sandbox-qa` non-fatal) → `npm-pack` (builds and packs,
+   no credential) → `npm` (publishes the six
    non-agentic-pi packages in dependency order via OIDC trusted publishing;
    agentic-pi ships separately from `agentic-pi-npm.yml`, step 3's second tag).
    `:latest` moves only for a real, non-prerelease Release.
@@ -281,7 +338,7 @@ Run on a clean `main`, up to date with origin.
    sample — re-run the manual `npm run deploy` afterward to restore real
    results.
 
-5. **Watch the release run** (`checks → images → npm`) to green:
+5. **Watch the release run** (`checks → images → npm-pack → npm`) to green:
 
    ```bash
    gh run watch <run-id> --exit-status

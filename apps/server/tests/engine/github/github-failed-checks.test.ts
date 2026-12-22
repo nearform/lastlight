@@ -4,6 +4,7 @@ import {
   actionsJobIdFromDetailsUrl,
   actionsRunIdFromDetailsUrl,
   extractErrorExcerpt,
+  readJobLogTail,
   renderCiFailureReport,
 } from "#src/engine/github/github.js";
 
@@ -976,5 +977,65 @@ describe("GitHubClient.getCiFailureReport — excludeApp", () => {
       excludeApp: "last-light",
     });
     expect(out).toBe("No failed checks found.");
+  });
+});
+
+describe("readJobLogTail", () => {
+  /** A byte stream of `chunks`, counting how many were pulled and whether it was cancelled. */
+  function counted(chunks: Iterable<Uint8Array>) {
+    const it = chunks[Symbol.iterator]();
+    const state = { pulled: 0, cancelled: false };
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = it.next();
+        if (next.done) controller.close();
+        else {
+          state.pulled += 1;
+          controller.enqueue(next.value);
+        }
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    });
+    return { stream, state };
+  }
+
+  it("keeps only the tail of a streamed log, ending with its last line", async () => {
+    const line = new TextEncoder().encode(`${"noise ".repeat(20)}\n`);
+    const body = (function* () {
+      for (let i = 0; i < 2000; i++) yield line;
+      yield new TextEncoder().encode("Error: the real failure\n");
+    })();
+    const { stream } = counted(body);
+    const text = await readJobLogTail(stream, { scanBytes: 4096 });
+    expect(text).not.toBeNull();
+    expect(Buffer.byteLength(text!, "utf8")).toBeLessThanOrEqual(4096);
+    expect(text!.endsWith("Error: the real failure\n")).toBe(true);
+  });
+
+  it("stops reading and cancels the body past the download cap", async () => {
+    const chunk = new Uint8Array(1024).fill(0x61);
+    const endless = (function* () {
+      for (;;) yield chunk;
+    })();
+    const { stream, state } = counted(endless);
+    const text = await readJobLogTail(stream, { scanBytes: 2048, downloadBytes: 16 * 1024 });
+    expect(state.cancelled).toBe(true);
+    expect(state.pulled).toBeLessThanOrEqual(17);
+    expect(text!.length).toBeLessThanOrEqual(2048);
+  });
+
+  it("asks octokit for the unparsed body and reads it as a stream", async () => {
+    const m = makeOctokit({
+      checkRuns: [
+        { id: 1, name: "test", conclusion: "failure", details_url: "https://github.com/o/r/actions/runs/1/job/2" },
+      ],
+      logData: new Blob(["ok\nError: streamed failure\n"]).stream(),
+    });
+    const report = await clientWith(m.octokit).getCiFailureReport("o", "r", "sha");
+    const args = (m.downloadFn.mock.calls[0] as unknown as [{ request: { parseSuccessResponseBody?: boolean } }])[0];
+    expect(args.request.parseSuccessResponseBody).toBe(false);
+    expect(report.jobs[0]!.logExcerpt).toContain("Error: streamed failure");
   });
 });

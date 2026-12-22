@@ -29,12 +29,28 @@
  * `handlers/post-review.ts` (`reviewPoster`).
  */
 import type { PostReviewPolicy, ReviewPlan, ReviewPostPlan, ReviewPublishResult } from "../../handlers/post-review.js";
+import type { ReviewGuardBaseline, ReviewGuardResult } from "../../handlers/review-guard.js";
 
 export const REVIEW_PLAN_EFFECT = "pr-review:plan";
 export const REVIEW_PUBLISH_EFFECT = "pr-review:publish";
 export const REVIEW_LEDGER_EFFECT = "pr-review:ledger";
 export const REVIEW_SURVEY_EFFECT = "pr-review:survey-units";
 export const REVIEW_FANOUT_PLAN_EFFECT = "pr-review:fanout-plan";
+/** The bot's reviews on the PR when the run starts ({@link ReviewGuardBaseline}). */
+export const REVIEW_GUARD_BASELINE_EFFECT = "pr-review:guard-baseline";
+/**
+ * Dismiss any review the bot submitted since the baseline that the harness did
+ * not post, before `post-review` plans (or after a failed review phase).
+ * Returns a {@link ReviewGuardResult}; throws when the reviews cannot be read.
+ */
+export const REVIEW_GUARD_EFFECT = "pr-review:guard";
+
+/** {@link REVIEW_GUARD_EFFECT}'s args. */
+export interface ReviewGuardArgs {
+  baseline: ReviewGuardBaseline;
+  /** The phase the check follows, for the log. */
+  after: string;
+}
 
 /** {@link REVIEW_SURVEY_EFFECT}'s args, resolved by the port from its frozen options. */
 export interface ReviewSurveyArgs {
@@ -71,4 +87,4 @@ export interface ReviewLedgerArgs {
   hostRepoDir: string | null;
 }
 
-export type { PostReviewPolicy, ReviewPlan, ReviewPostPlan, ReviewPublishResult };
+export type { PostReviewPolicy, ReviewGuardBaseline, ReviewGuardResult, ReviewPlan, ReviewPostPlan, ReviewPublishResult };

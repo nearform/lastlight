@@ -12,6 +12,9 @@
  */
 import type { KnownBlock } from "@slack/web-api";
 import { markdownToSlackMrkdwn } from "../connectors/slack/mrkdwn.js";
+import { slackSafe } from "./slack-safe.js";
+
+export { slackSafe } from "./slack-safe.js";
 import { STATUS_EMOJI } from "./render.js";
 import type { ProgressModel, ProgressStep } from "./types.js";
 
@@ -41,7 +44,30 @@ function context(elements: string[]): KnownBlock {
   };
 }
 
-/** One checklist line, e.g. "✅ *Architect* — done", matching render.ts content. */
+/**
+ * The model with every text field made {@link slackSafe}: the title, the
+ * meta lines (a branch name is the PR author's choice), the step labels and
+ * details, the footer, and the subtitle (an issue title) with links broken
+ * too. Both Slack surfaces render from this one copy, the blocks and the
+ * fallback `text` the transport sends beside them, so neither carries
+ * a mention or a title link the other drops.
+ */
+export function slackSafeModel(model: ProgressModel): ProgressModel {
+  return {
+    ...model,
+    title: slackSafe(model.title),
+    subtitle: model.subtitle === undefined ? undefined : slackSafe(model.subtitle, { noLinks: true }),
+    meta: model.meta?.map((m) => slackSafe(m)),
+    steps: model.steps.map((s) => ({
+      ...s,
+      label: slackSafe(s.label),
+      detail: s.detail === undefined ? undefined : slackSafe(s.detail),
+    })),
+    footer: model.footer === undefined ? undefined : slackSafe(model.footer),
+  };
+}
+
+/** One checklist line, e.g. "✅ *Architect* — done", matching render.ts content. Fields already safe. */
 function stepLine(step: ProgressStep): string {
   const emoji = STATUS_EMOJI[step.status] ?? STATUS_EMOJI.pending;
   const detail = step.detail ? ` — ${step.detail}` : "";
@@ -66,8 +92,10 @@ function batchSteps(lines: string[]): string[] {
 }
 
 /** Render a {@link ProgressModel} to Block Kit blocks (≤ {@link MAX_BLOCKS}). */
-export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
-  const blocks: KnownBlock[] = [headerBlock(`🤖 ${model.title}`)];
+export function renderProgressBlocks(raw: ProgressModel): KnownBlock[] {
+  // The header is plain_text, which Slack never parses: it takes the raw title.
+  const blocks: KnownBlock[] = [headerBlock(`🤖 ${raw.title}`)];
+  const model = slackSafeModel(raw);
 
   if (model.subtitle?.trim()) {
     blocks.push(section(markdownToSlackMrkdwn(`**${model.subtitle}**`)));
@@ -111,7 +139,7 @@ export function renderProgressBlocks(model: ProgressModel): KnownBlock[] {
  * a markdown-only surface would post (kept under Slack's section limit).
  */
 export function renderApprovalBlocks(prompt: string, workflowRunId: string): KnownBlock[] {
-  const text = markdownToSlackMrkdwn(prompt);
+  const text = markdownToSlackMrkdwn(slackSafe(prompt));
   const clamped =
     text.length > MAX_SECTION_CHARS ? text.slice(0, MAX_SECTION_CHARS - 1) + "…" : text;
   return [

@@ -90,8 +90,8 @@ handle; use it in every command you suggest, never a hardcoded name.
 
 ## Do not
 
-- Post a formal review (`github_create_pull_request_review`) — that's
-  `pr-review`'s job and would collide with its blocking check.
+- Post a formal review — that's `pr-review`'s job, and only the harness
+  posts one.
 - Modify code, push, add labels, or post the reply yourself — your final message
   is the reply, and nothing else.
 - Answer a tangent you noticed — note it in at most one trailing sentence.

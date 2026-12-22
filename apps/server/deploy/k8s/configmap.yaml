@@ -22,3 +22,8 @@ data:
         # Empty uses the cluster's default StorageClass.
         storageClassName: ""
         workspaceSize: 5Gi
+        # Per-container requests/limits (defaults shown). Limits bound what
+        # one run can take from a shared node; add limits.cpu for a CPU cap.
+        resources:
+          requests: { cpu: 250m, memory: 512Mi, ephemeralStorage: 1Gi }
+          limits: { memory: 8Gi, ephemeralStorage: 10Gi }

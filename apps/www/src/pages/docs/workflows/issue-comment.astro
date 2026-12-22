@@ -14,8 +14,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>issues-write</code> — can read
-			repo contents and post issue comments.
+			<strong>Permission profile:</strong> <code>read</code> — the thread is
+			anyone's text, so the turn only reads. The harness posts the reply and
+			applies the labels, close or reopen the reply asks for in an
+			<code>issue-actions</code> block, to that issue alone. It never sets or
+			clears a label the harness acts on (a stage's entry, running or outcome
+			label, the hold label, the review-request label, the
+			<code>security-scan</code> / <code>security</code> labels).
 		</div>
 	</div>
 

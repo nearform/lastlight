@@ -26,7 +26,7 @@
  */
 
 import { fileVerdictReader } from "../handlers/verdict-reader.js";
-import type { AgentPort, AgentRunOpts, AssetLoader, ExecutionResult, ExecutorConfig, LoggerPort } from "lastlight-workflow-engine";
+import { noopLogger, type AgentPort, type AgentRunOpts, type AssetLoader, type ExecutionResult, type ExecutorConfig, type LoggerPort } from "lastlight-workflow-engine";
 import type { Json, SandboxSessionPort, WorkflowDefinition, WorkflowServices } from "lastlight-workflow-engine/durable";
 import { executeAgent, executeCommand } from "../../engine/agent-executor.js";
 import type { SandboxFactory } from "../../sandbox/sandbox.js";
@@ -45,19 +45,34 @@ import { isNotesDir } from "../../engine/claude-code/publish-notes.js";
 import { claudeCodePromptContext } from "../../engine/claude-code/model-ref.js";
 import { harvestFixMarkers } from "../../engine/fix-harvest.js";
 import { PR_HARVEST_HOOK } from "./lib/fix-loop.js";
-import { reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
+import { resolveReviewGitHubClient, reviewPoster, type PostReviewRunScope, type ReviewPostPlan } from "../handlers/post-review.js";
+import { dismissUnpostedReviews, reviewGuardBaseline, type ReviewGuardTarget } from "../handlers/review-guard.js";
+import { readReviewRecord, reviewRecorder, type ReviewRecordStore } from "../handlers/review-record.js";
+import type { StateDb } from "../../state/db.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { agentLabelPolicy, issueActionEffects, type IssueActionsDeps } from "./lib/issue-actions.js";
+import { harnessControlLabels } from "./lib/control-labels.js";
+import { securityScanAnchorEffects } from "./lib/security-scan-anchor.js";
+import { dependencyPrEffects } from "./lib/dependency-merge.js";
+import { issueLabelEffects } from "./lib/issue-label.js";
+import { isManagedRepo } from "../../managed-repos.js";
+import type { GitHubClient } from "../../engine/github/github.js";
 import {
   REVIEW_FANOUT_PLAN_EFFECT,
   REVIEW_LEDGER_EFFECT,
+  REVIEW_GUARD_BASELINE_EFFECT,
+  REVIEW_GUARD_EFFECT,
   REVIEW_PLAN_EFFECT,
   REVIEW_PUBLISH_EFFECT,
   REVIEW_SURVEY_EFFECT,
   type FanoutPlanArgs,
   type ReviewLedgerArgs,
+  type ReviewGuardArgs,
   type ReviewPlanArgs,
   type ReviewSurveyArgs,
 } from "./lib/review-effects.js";
-import { renderTemplate, type TemplateContext, type WorkflowStateStore } from "lastlight-workflow-engine";
+import { type WorkflowStateStore } from "lastlight-workflow-engine";
+import { renderPrompt, renderPromptValue } from "../../engine/screen/prompt-vars.js";
 import { assertDeclaredAsset, type AppEffect } from "lastlight-workflow-engine/durable";
 import { surveyUnitsBody, type UnitModelCall } from "../handlers/survey-units.js";
 
@@ -137,8 +152,10 @@ export interface WorkflowServicesDeps {
   /**
    * The state store: the `executions` projection (one row per turn or command
    * a step ran, `projection.ts`) and a session's usage row. Absent ⇒ neither.
+   * With `activity`, the record of the reviews the harness posts
+   * (`handlers/review-record.ts`) that the review guard reads.
    */
-  store?: ProjectionStore;
+  store?: ProjectionStore & Partial<Pick<StateDb, "activity">>;
   /** Test seam: replaces the executor (both agent turns and commands). */
   agent?: AgentPort;
   /** Test seam: a FakeSandbox factory for the executor and the sessions. */
@@ -185,6 +202,53 @@ export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand"
   };
 }
 
+/** {@link issueActionEffects}, {@link issueLabelEffects} and {@link securityScanAnchorEffects} on the run config's GitHub client. */
+function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionStore; log?: LoggerPort }, workflowName: string): Record<string, AppEffect> {
+  const log = deps.log ?? noopLogger;
+  // Built on first use: a run that never writes to GitHub never builds one.
+  let client: GitHubClient | undefined;
+  const gh = () => (client ??= resolveReviewGitHubClient(deps.config));
+  const lazy: IssueActionsDeps["github"] & Pick<GitHubClient, "addLabels"> = {
+    addLabels: (...a) => gh().addLabels(...a),
+    removeLabel: (...a) => gh().removeLabel(...a),
+    ensureLabel: (...a) => gh().ensureLabel(...a),
+    setIssueState: (...a) => gh().setIssueState(...a),
+    postComment: (...a) => gh().postComment(...a),
+    listIssueComments: (...a) => gh().listIssueComments(...a),
+    createIssue: (...a) => gh().createIssue(...a),
+    listIssuesCreatedSince: (...a) => gh().listIssuesCreatedSince(...a),
+  };
+  const botLogin = getRuntimeConfig()?.botLogin ?? "last-light[bot]";
+  const runStartedAt = async (id: string) => (deps.store ? ((await deps.store.runs.getRun(id))?.startedAt ?? undefined) : undefined);
+  // A mocked GitHub (an eval) has no managed list to consult and no real repo to protect.
+  const managed = deps.config.githubApiBaseUrl ? () => true : isManagedRepo;
+  return {
+    ...dependencyPrEffects({
+      github: {
+        ...lazy,
+        getPullRequest: (...a) => gh().getPullRequest(...a),
+        enablePullRequestAutoMerge: (...a) => gh().enablePullRequestAutoMerge(...a),
+        mergePullRequest: (...a) => gh().mergePullRequest(...a),
+      },
+      log,
+      botLogin,
+      runStartedAt,
+      isManagedRepo: managed,
+    }),
+    ...issueLabelEffects({ github: lazy, log }),
+    ...securityScanAnchorEffects({ github: { listIssuesByLabel: (...a) => gh().listIssuesByLabel(...a) }, botLogin, log }),
+    ...issueActionEffects({
+      github: lazy,
+      log,
+      botLogin: getRuntimeConfig()?.botLogin ?? "last-light[bot]",
+      runStartedAt: async (id) => (deps.store ? ((await deps.store.runs.getRun(id))?.startedAt ?? undefined) : undefined),
+      // A mocked GitHub (an eval) has no managed list to consult and no real repo to protect.
+      isManagedRepo: deps.config.githubApiBaseUrl ? () => true : isManagedRepo,
+      labelPolicy: agentLabelPolicy(workflowName, harnessControlLabels()),
+    }),
+  };
+}
+
 /**
  * pr-review's post-review as app effects (`lib/review-effects.ts`): the
  * YAML engine's own `post-review` code (`reviewPoster`), scoped to the run
@@ -195,7 +259,7 @@ export function observedPort<P extends Pick<AgentPort, "runAgent" | "runCommand"
 export function reviewEffects(
   deps: {
     config: ExecutorConfig;
-    store?: ProjectionStore;
+    store?: ProjectionStore & Partial<Pick<StateDb, "activity">>;
     def?: Pick<WorkflowDefinition, "name" | "assets">;
     assets?: AssetLoader;
     prompts?: PromptSnapshots;
@@ -212,11 +276,46 @@ export function reviewEffects(
     ...(deps.store ? { store: deps.store as unknown as WorkflowStateStore, workflowId: run.runId } : {}),
     ...(args ? { reviewPolicy: args.policy, modelFor: () => args.summaryModel || undefined } : {}),
   });
+  const guardTarget = (): ReviewGuardTarget | null => {
+    const pr = typeof run.vars.prNumber === "number" ? run.vars.prNumber : typeof run.vars.issueNumber === "number" ? run.vars.issueNumber : 0;
+    if (!(pr > 0)) return null;
+    return {
+      owner: String(run.vars.owner ?? ""),
+      repo: String(run.vars.repo ?? ""),
+      prNumber: pr,
+      botLogin: getRuntimeConfig()?.botLogin ?? "last-light[bot]",
+    };
+  };
+  // The state DB's record of the reviews the harness posts, shared by every
+  // run (`handlers/review-record.ts`). Absent without a store.
+  const recordStore: ReviewRecordStore | undefined =
+    deps.store?.activity ? { activity: deps.store.activity, runs: deps.store.runs } : undefined;
   return {
-    [REVIEW_PLAN_EFFECT]: async ({ args }) =>
-      (await reviewPoster(scope(args as unknown as ReviewPlanArgs)).plan()) as unknown as Json,
-    [REVIEW_PUBLISH_EFFECT]: async ({ args }) =>
-      (await reviewPoster(scope()).publish(args as unknown as ReviewPostPlan)) as unknown as Json,
+    // The review guard (`handlers/review-guard.ts`): only post-review posts.
+    [REVIEW_GUARD_BASELINE_EFFECT]: async () => {
+      const target = guardTarget();
+      if (!target) return { ids: [], since: new Date().toISOString() } as unknown as Json;
+      return (await reviewGuardBaseline(resolveReviewGitHubClient(deps.config), target)) as unknown as Json;
+    },
+    [REVIEW_GUARD_EFFECT]: async ({ args }) => {
+      const target = guardTarget();
+      if (!target) return { rogue: [], dismissed: [] } as unknown as Json;
+      const a = args as unknown as ReviewGuardArgs;
+      const readRecord = recordStore ? () => readReviewRecord(recordStore, target, run.runId) : undefined;
+      return (await dismissUnpostedReviews(resolveReviewGitHubClient(deps.config), target, a.baseline, a.after, readRecord)) as unknown as Json;
+    },
+    [REVIEW_PLAN_EFFECT]: async ({ args }) => {
+      const target = guardTarget();
+      const readRecord = recordStore && target ? () => readReviewRecord(recordStore, target, run.runId) : undefined;
+      return (await reviewPoster({ ...scope(args as unknown as ReviewPlanArgs), ...(readRecord ? { readRecord } : {}) }).plan()) as unknown as Json;
+    },
+    [REVIEW_PUBLISH_EFFECT]: async ({ args }) => {
+      const plan = args as unknown as ReviewPostPlan;
+      const record = recordStore
+        ? reviewRecorder(recordStore, { owner: plan.owner, repo: plan.repo, prNumber: plan.prNumber }, run.runId)
+        : undefined;
+      return (await reviewPoster(scope()).publish(plan, record)) as unknown as Json;
+    },
     [REVIEW_LEDGER_EFFECT]: async ({ args }) => {
       const { ledger, hostRepoDir } = args as unknown as ReviewLedgerArgs;
       await reviewPoster(scope()).ledger(ledger, hostRepoDir ?? undefined);
@@ -239,7 +338,7 @@ export function reviewEffects(
         const template = deps.prompts
           ? await deps.prompts.load(run.runId, a.prompt)
           : (deps.assets?.loadPromptTemplate(a.prompt) ?? "");
-        system = renderTemplate(template, run.vars as unknown as TemplateContext);
+        system = renderPrompt(template, run.vars);
       } catch (err) {
         promptError = err;
       }
@@ -335,8 +434,30 @@ export function createWorkflowServices(
   const exec = observedPort(projection ? projection.port(base) : base, deps.observe);
   // Checkpoints need a BlobStore; without one a lost workspace is simply re-cloned.
   const workspace = deps.blobs ? runWorkspace({ store: deps.blobs, runId: run.runId, log }) : undefined;
-  const withWorkspace = (opts: AgentRunOpts): AgentRunOpts =>
-    workspace ? { ...opts, afterProvision: workspace.afterProvision } : opts;
+  /**
+   * `opts` with the workspace's post-provision hook, which also HOLDS the
+   * checkout for as long as the sandbox it provisioned is live: no checkpoint
+   * or restore of that checkout runs until `release` (see `RunWorkspace.acquire`).
+   */
+  const withWorkspace = (opts: AgentRunOpts): { opts: AgentRunOpts; release: () => void } => {
+    if (!workspace) return { opts, release: () => {} };
+    const releases: Array<() => void> = [];
+    return {
+      opts: { ...opts, afterProvision: async (w) => void releases.push(await workspace.acquire(w)) },
+      release: () => {
+        for (const r of releases.splice(0)) r();
+      },
+    };
+  };
+  /** Run one turn or command, holding its checkout until its sandbox is disposed (the call settles after that). */
+  const heldCall = async <T>(opts: AgentRunOpts, call: (opts: AgentRunOpts) => Promise<T>): Promise<T> => {
+    const w = withWorkspace(opts);
+    try {
+      return await call(w.opts);
+    } finally {
+      w.release();
+    }
+  };
 
   const prompts = deps.blobs ? promptSnapshots(deps.blobs, (path) => deps.assets.loadPromptTemplate(path)) : undefined;
   const scripts = deps.blobs
@@ -348,15 +469,30 @@ export function createWorkflowServices(
   const sessionPort = sandboxSessionPort({ workflowName: def.name, store: deps.store, sandboxFactory: deps.sandboxFactory });
   const sessions: SandboxSessionPort = {
     open: async (req) => {
-      const opened = await sessionPort.open({ ...req, opts: withWorkspace(withAccess(req.opts)) });
+      const w = withWorkspace(withAccess(req.opts));
+      let opened: Awaited<ReturnType<typeof sessionPort.open>>;
+      try {
+        opened = await sessionPort.open({ ...req, opts: w.opts });
+      } catch (err) {
+        w.release();
+        throw err;
+      }
       const handle = observedPort(projection ? projection.session(opened) : opened, deps.observe);
       if (!workspace) return handle;
-      // The end of a session is a checkpoint (decision 17).
+      // The end of a session is a checkpoint (decision 17), taken once the
+      // session's sandbox is gone: closing disposes it (`docker rm -f` stops
+      // every process in the container, a background one an agent left
+      // included; the host checkout stays), so no sandbox process can write
+      // the checkout while host git snapshots it.
       return {
         ...handle,
         close: async () => {
+          try {
+            await handle.close();
+          } finally {
+            w.release();
+          }
           await workspace.checkpoint(opened.hostAgentCwd);
-          await handle.close();
         },
       };
     },
@@ -364,8 +500,8 @@ export function createWorkflowServices(
 
   return {
     agent: {
-      runAgent: (prompt, config, opts) => exec.runAgent(prompt, config, withWorkspace(withAccess(opts))),
-      runCommand: (spec, config, opts) => exec.runCommand(spec, config, withWorkspace(withAccess(opts))),
+      runAgent: (prompt, config, opts) => heldCall(withAccess(opts), (o) => exec.runAgent(prompt, config, o)),
+      runCommand: (spec, config, opts) => heldCall(withAccess(opts), (o) => exec.runCommand(spec, config, o)),
     },
     assets: deps.assets,
     // The reviewer's `reviewer-verdict.md` fallback (`verdictFallback` turns).
@@ -386,7 +522,13 @@ export function createWorkflowServices(
           },
         }
       : {}),
-    effects: reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => observedPort(projection ? projection.port(port) : port, deps.observe)),
+    effects: {
+      ...reviewEffects({ ...deps, ...(prompts ? { prompts } : {}) }, run, (port) => observedPort(projection ? projection.port(port) : port, deps.observe)),
+      // The harness's writes for read-only turns (labels, close, a comment, a
+      // spec). Boot lays its own over these with the transport's client; this
+      // copy is what an eval run (a mocked GitHub) gets.
+      ...harnessIssueEffects(deps, def.name),
+    },
     ...(prompts ? { prompts } : {}),
     ...(scripts ? { scripts } : {}),
     sessions,
@@ -404,6 +546,9 @@ export function createWorkflowServices(
     // publish its notes (repo mode: the orchestrator publishes them after the
     // turn). The retired YAML runner's `promptContextFor`, on the run's frozen
     // `externalizeArtifacts`.
+    // Every var an agent prompt renders is wrapped in untrusted-content markers
+    // unless it is on the trusted list (`engine/screen/prompt-vars.ts`).
+    promptValue: renderPromptValue,
     promptContext: (model) => claudeCodePromptContext(model, run.vars.externalizeArtifacts === true ? "server" : "repo"),
     baseConfig: () => ({
       ...deps.config,

@@ -65,9 +65,11 @@ import {
   grammarAvailable,
   interestingKinds,
   literalKindOf,
+  MAX_CALLEE_CHARS,
+  nodeLength,
   supportedKinds,
 } from "./langs/descriptor.js";
-import type { DeclarationRule, LanguageDescriptor, SyntaxNode } from "./langs/descriptor.js";
+import type { ConstantRule, DeclarationRule, LanguageDescriptor, SyntaxNode } from "./langs/descriptor.js";
 import { descriptorById, descriptorForPath, TSJS_FAMILY } from "./langs/register.js";
 import type { DegradedEntry, FactsPayload, SymbolFact } from "./schema.js";
 import { indexHunks, type ChangedFileIndex } from "./facts.js";
@@ -195,6 +197,8 @@ export function scanSource(
 ): boolean {
   const declarationRules = new Map(descriptor.declarations.map((rule) => [rule.kind, rule]));
   const constantRules = new Map(descriptor.constantDeclarations.map((rule) => [rule.kind, rule]));
+  /** isImmutableBinding's answer per enclosing node, keyed on its range: one declaration, many declarators. */
+  const immutableByParent = new Map<string, boolean>();
   const referenceKinds = new Set(descriptor.referenceKinds);
   const isTest = descriptor.isTestPath(path);
   const language = descriptor.id;
@@ -302,7 +306,7 @@ export function scanSource(
       const constantRule = constantRules.get(kind);
       let literal: { value: string; kind: ValueKind } | null = null;
       let valueText: string | null = null;
-      if (constantRule && isImmutableBinding(node, constantRule)) {
+      if (constantRule && isImmutableBinding(node, constantRule, immutableByParent)) {
         const valueNode = node.field(constantRule.valueField);
         if (valueNode) {
           const text = valueNode.text();
@@ -333,12 +337,17 @@ export function scanSource(
     }
 
     if (sink.callees && kind === descriptor.callKind) {
+      // A callee over MAX_CALLEE_CHARS is skipped by its range, before its
+      // text is read: a chained call's callee is the whole chain before it.
+      const fn = descriptor.calleeOf ? null : node.field("function");
       const callee = descriptor.calleeOf
         ? descriptor.calleeOf(node)
-        : node.field("function")?.text();
+        : fn && nodeLength(fn) <= MAX_CALLEE_CHARS
+          ? fn.text()
+          : null;
       // `a.b.c(...)` → `a.b.c`; anything with a newline or a paren is a computed
       // callee and naming it would be noise. Identical to tier 1's filter.
-      if (callee && callee.length <= 80 && !/[\n()]/.test(callee)) {
+      if (callee && callee.length <= MAX_CALLEE_CHARS && !/[\n()]/.test(callee)) {
         for (const open of stack) {
           if (open.keep && !open.site.callees.includes(callee)) open.site.callees.push(callee);
         }
@@ -407,12 +416,38 @@ const MAX_VALUE_TEXT = 256;
  */
 function isImmutableBinding(
   node: SyntaxNode,
-  rule: { enclosingKind: string | null; enclosingTextRe: RegExp | null },
+  rule: Pick<ConstantRule, "enclosingKind" | "enclosingTextRe" | "enclosingModifiers">,
+  memo: Map<string, boolean>,
 ): boolean {
   if (rule.enclosingKind === null) return true;
   const parent = node.parent();
   if (parent === null || parent.kind() !== rule.enclosingKind) return false;
-  return rule.enclosingTextRe === null || rule.enclosingTextRe.test(parent.text());
+  if (rule.enclosingTextRe === null && !rule.enclosingModifiers) return true;
+  const range = parent.range();
+  const key = `${range.start.index}:${range.end.index}`;
+  const known = memo.get(key);
+  if (known !== undefined) return known;
+  immutabilityChecks++;
+  let answer = true;
+  if (rule.enclosingModifiers) {
+    const { childKind, required } = rule.enclosingModifiers;
+    // The grammars that use this put the modifiers child first (Java).
+    const first = parent.child(0);
+    const holder = first !== null && first.kind() === childKind ? first : null;
+    const kinds = new Set(holder ? holder.children().map((child) => child.kind()) : []);
+    answer = required.every((k) => kinds.has(k));
+  }
+  if (answer && rule.enclosingTextRe !== null) answer = rule.enclosingTextRe.test(parent.text());
+  memo.set(key, answer);
+  return answer;
+}
+
+let immutabilityChecks = 0;
+/** Test seam: enclosing nodes {@link isImmutableBinding} has evaluated (not answered from its memo) since the last reset. */
+export function immutabilityChecksForTests(reset = false): number {
+  const n = immutabilityChecks;
+  if (reset) immutabilityChecks = 0;
+  return n;
 }
 
 /** `"hello"` / `'hello'` / `` `hello` `` → `hello`. Numbers pass through. */

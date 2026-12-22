@@ -15,9 +15,13 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>issues-write</code> — the agent
-			can read your codebase, create issues, and post comments. It cannot push
-			code or open PRs.
+			<strong>Permission profile:</strong> <code>read</code> — every turn only
+			reads: the issue, its thread and every reply are text anyone can write, and
+			the research turns have open egress. The harness posts the questions and
+			the spec: a comment on the issue, a new issue in
+			<code>explore.defaultRepo</code> (else the run's repo, which must be
+			managed) for a Slack run, or a comment on the ticket for a Jira run. Only
+			the issue's author or a maintainer can answer a question on GitHub.
 		</div>
 	</div>
 

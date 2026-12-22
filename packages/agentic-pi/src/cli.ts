@@ -9,7 +9,7 @@
 
 import { constants as osConstants } from "node:os";
 
-import { readStdin, splitSecretsFrame } from "./stdin.js";
+import { applySecretsFrame, readStdin } from "./stdin.js";
 import { parseArgs, printHelp, type RunConfig } from "./args.js";
 import { runOnce } from "./runner.js";
 import { StdoutSink } from "./emitter.js";
@@ -41,9 +41,7 @@ async function main(): Promise<number> {
   let prompt = await readStdin();
   if (config.stdinSecrets) {
     try {
-      const frame = splitSecretsFrame(prompt);
-      config.piEnv = frame.env;
-      prompt = frame.prompt;
+      prompt = applySecretsFrame(config, prompt);
     } catch (err) {
       const { name, message } = err as Error;
       sink.write({ type: "fatal_error", error: { name, message } });

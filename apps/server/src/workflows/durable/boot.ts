@@ -45,9 +45,16 @@ import { DurableRuntime } from "./runtime.js";
 import { runAssetsFor } from "./repo-assets.js";
 import { createWorkflowServices } from "./services.js";
 import { jiraEffects } from "./lib/jira.js";
+import { issueLabelEffects } from "./lib/issue-label.js";
+import { agentLabelPolicy, issueActionEffects } from "./lib/issue-actions.js";
+import { harnessControlLabels } from "./lib/control-labels.js";
+import { securityScanAnchorEffects } from "./lib/security-scan-anchor.js";
+import { dependencyPrEffects } from "./lib/dependency-merge.js";
+import { isManagedRepo } from "../../managed-repos.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
 import { closedTargetGuard, guardTarget } from "./target-guard.js";
+import { signArtifactUrls } from "../../admin/artifact-url.js";
 
 /** What the GitHub / Slack / dashboard approval responders call for a durable run. */
 export interface DurableResponder {
@@ -86,12 +93,19 @@ export interface DurableBoot {
 
 export interface DurableBootDeps {
   db: StateDb;
+  /**
+   * A Jira ticket's sync (#501 plan §8), told when a run first starts, after
+   * its checklist (so the run's thread exists). Best effort: it never throws.
+   */
+  ticketSync?: { onRunStart(run: WorkflowRun): Promise<void> };
   config: DurableConfig;
   executorConfig: ExecutorConfig;
   blobs: BlobStore;
   definitions: readonly WorkflowDefinition[];
   transport: TransportDeps;
   publicUrl?: string;
+  /** Signs the public artifact URLs a run's messages embed (`artifactUrlKey(ADMIN_SECRET)`); unset posts them as written. */
+  artifactUrlKey?: Buffer;
   /** Test seams, as for `createWorkflowServices`. */
   agent?: AgentPort;
   sandboxFactory?: SandboxFactory;
@@ -104,6 +118,13 @@ export interface DurableBootDeps {
   /** Engine timings (tests shorten them). */
   engine?: { leaseDurationMs?: number; cancelPollMs?: number };
   log?: LoggerPort;
+}
+
+/** The run's frozen `artifactBaseUrl` var, as dispatch stored it on the row. */
+function runArtifactBaseUrl(run: WorkflowRun): string | undefined {
+  const vars = (run.context as { durable?: { vars?: Record<string, unknown> } } | undefined)?.durable?.vars;
+  const base = vars?.artifactBaseUrl;
+  return typeof base === "string" && base ? base : undefined;
 }
 
 export function bootDurable(deps: DurableBootDeps): DurableBoot {
@@ -120,10 +141,16 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   // (see notify.ts): a plain post, or an update of the run's checklist when
   // its definition declares one (checklist.ts).
   const checklist = durableChecklist({ db, transport: deps.transport, publicUrl: deps.publicUrl, log });
-  const notify = async (runId: string, message: string, meta?: NotifyMeta): Promise<void> => {
+  const notify = async (runId: string, rendered: string, meta?: NotifyMeta): Promise<void> => {
     const run = await db.runs.getRun(runId);
     const def = run && runtime.definition(run.workflowName);
     if (!run || !def) return;
+    // The public media URLs a message embeds (an agent's report built on
+    // `{{artifactBaseUrl}}`) are served only signed: sign those under this
+    // run's own base as the message is posted (admin/artifact-url.ts).
+    const message = deps.artifactUrlKey
+      ? signArtifactUrls(rendered, runArtifactBaseUrl(run), deps.artifactUrlKey)
+      : rendered;
     await checklist.notify(run, def, message, meta);
     // A skipped step never ran: the ledger row the YAML scheduler writes beside
     // its `skipped` report (`recordSkippedPhase`), so the dashboard and stats
@@ -188,7 +215,31 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
       // added before the guard wraps the effects, so they are guarded too.
       const withJira = {
         ...services,
-        effects: { ...services.effects, ...jiraEffects({ client: deps.transport.jiraClient, db }) },
+        effects: {
+          ...services.effects,
+          ...jiraEffects({ client: deps.transport.jiraClient, db }),
+          ...issueLabelEffects({ github: deps.transport.github, log }),
+          ...issueActionEffects({
+            github: deps.transport.github,
+            log,
+            botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,
+            runStartedAt: async (id) => (await db.runs.getRun(id))?.startedAt ?? undefined,
+            isManagedRepo,
+            labelPolicy: agentLabelPolicy(def.name, harnessControlLabels()),
+          }),
+          ...securityScanAnchorEffects({
+            github: deps.transport.github,
+            botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,
+            log,
+          }),
+          ...dependencyPrEffects({
+            github: deps.transport.github,
+            log,
+            botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,
+            runStartedAt: async (id) => (await db.runs.getRun(id))?.startedAt ?? undefined,
+            isManagedRepo,
+          }),
+        },
       };
       return {
         ...guardTarget(withJira, guard, run),
@@ -224,8 +275,17 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     // Before the run's first turn, never again (a park and resume does not
     // re-admit from scratch): a branch an earlier run of this issue left on
     // GitHub, which this run's fresh-from-base checkout could not publish over.
-    if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
-    await checklist.start(run, def);
+    try {
+      if (def.policy?.workspace === "per-target-recreate") await clearLeftoverBranch(run);
+      await checklist.start(run, def);
+    } finally {
+      // The ticket's start (status, run link) doesn't depend on the checklist
+      // posting: the bridge starts the run either way, and nothing retries this.
+      // Not awaited: the bridge waits for onStart before the run starts, and a
+      // slow Jira (several calls, each with its timeout and retries) must not
+      // hold up the first turn for something best effort.
+      void deps.ticketSync?.onRunStart(run).catch((err: unknown) => log.warn("Jira ticket sync failed at run start", { runId: run.id, err }));
+    }
   };
   const clearLeftoverBranch = async (run: WorkflowRun): Promise<void> => {
     const github = deps.transport.github;

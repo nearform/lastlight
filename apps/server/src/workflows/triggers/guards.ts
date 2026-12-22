@@ -8,12 +8,14 @@
  * Never import `workflows/catalog.ts` or the classifier here (see `./guard.ts`).
  */
 
-import { getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
+import { getAnswerLimits, getTriageLimits, getBotLogin, getBotName, getDependencyBotLogins, isAutonomousRepo, stageWorkflow } from "../../config/config.js";
+import { logger } from "../../logging/logger.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { isDependencyPr } from "../../cron/dependabot-discovery.js";
 import type { EventEnvelope } from "../../connectors/types.js";
 import { jiraThreadRootOf } from "../../notify/run-subject.js";
 import { defineGuard, type Guard, type GuardInput } from "./guard.js";
+import { runRateLimiter, type RunLimits } from "./run-limits.js";
 import {
   MAINTAINER_ROLES,
   botMatchers,
@@ -23,22 +25,112 @@ import {
   unmanagedRepoReply,
 } from "./policy.js";
 
+const log = logger("trigger-guards");
+
 // ── issue.opened: question or work (one memoised classifier call) ─────────
 
-/** `issue.opened` that the classifier reads as a pure question (→ `answer`). */
-export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", async ({ facts }) =>
-  (await facts.issueIsQuestion()) ? { run: true } : { run: false, reason: "the issue is work, not a question" },
+/**
+ * `issue.opened` that the classifier reads as a pure question (→ `answer`),
+ * within `answerLimits`: anyone who can open an issue can start one, so runs
+ * of this workflow are capped per issue author and per repo over the last
+ * hour. The check reserves the slot in the same step (`run-limits.ts`), so a
+ * burst of issues cannot all pass one stale count. An engaged limit is
+ * logged, never commented: telling the author would only say when to try
+ * again.
+ */
+export const issueIsQuestion: Guard = defineGuard("issueIsQuestion", ({ facts, event, workflow, deps }) =>
+  withinLimits(workflow.name, event, deps.db, getAnswerLimits(), "answerLimits", async () =>
+    (await facts.issueIsQuestion()) ? undefined : "the issue is work, not a question",
+  ),
 );
+
+/**
+ * Reserve a run of `workflowName` for this event's author and repo, or the
+ * skip naming the limit it would exceed. A failed count admits (the limit
+ * bounds spend; a read error must not silently drop the event), but the
+ * process's own reservations still cap a burst.
+ */
+async function withinLimits(
+  workflowName: string,
+  event: EventEnvelope,
+  db: GuardInput["deps"]["db"],
+  limits: RunLimits,
+  label: string,
+  /**
+   * What else must hold for the run (a model call: is this a question?),
+   * answering a skip reason or undefined. Asked only when no limit is
+   * already engaged, so an author past the limit costs no model call; the
+   * reservation follows it.
+   */
+  precondition?: () => Promise<string | undefined>,
+): Promise<{ run: true } | { run: false; reason: string }> {
+  if (!event.repo) return precondition ? skipUnless(await precondition()) : { run: true };
+  const ticket = await runRateLimiter().read(db, workflowName, event.repo, event.sender || undefined, limits, label, (err) =>
+    log.warn("Could not count runs; limiting on this process's own count", { workflow: workflowName, repo: event.repo, err }),
+  );
+  let limited = ticket.check();
+  if (!limited && precondition) {
+    // The model call costs whether or not it admits the run, so it spends a
+    // budget of its own first: a refused classification reserves no run.
+    limited = await classifierBudget(workflowName, event.repo, event.sender || undefined, limits, label);
+    if (!limited) {
+      const refused = await precondition();
+      if (refused) return { run: false, reason: refused };
+    }
+  }
+  limited ??= ticket.reserve();
+  if (limited) {
+    log.warn("Run rate-limited", { workflow: workflowName, repo: event.repo, author: event.sender, limit: limited });
+    return { run: false, reason: `rate limited: ${limited}` };
+  }
+  return { run: true };
+}
+
+/**
+ * Classifier calls a guard's precondition may make per admitted run the limits
+ * allow: a run limit of 5 per author per hour allows 10 classifications of
+ * that author's issues or comments, whatever the model answers.
+ */
+export const CLASSIFIER_CALLS_PER_RUN = 2;
+
+/**
+ * Reserve one classifier call for this author and repo against
+ * {@link CLASSIFIER_CALLS_PER_RUN} × `limits`, or the limit it would exceed.
+ * Counted in this process only (a classification leaves no row), so a restart
+ * clears it; the run limits still bound what is admitted.
+ */
+async function classifierBudget(workflowName: string, repo: string, author: string | undefined, limits: RunLimits, label: string): Promise<string | undefined> {
+  const budget: RunLimits = {
+    perAuthorPerHour: limits.perAuthorPerHour * CLASSIFIER_CALLS_PER_RUN,
+    perRepoPerHour: limits.perRepoPerHour * CLASSIFIER_CALLS_PER_RUN,
+  };
+  // No db: reservations only. `reserve` checks and reserves in one tick.
+  return runRateLimiter().reserve(undefined, `${workflowName}:classifier`, repo, author, budget, `${label} classifier calls (×${CLASSIFIER_CALLS_PER_RUN})`);
+}
+
+function skipUnless(refused: string | undefined): { run: true } | { run: false; reason: string } {
+  return refused ? { run: false, reason: refused } : { run: true };
+}
 
 /**
  * `issue.opened` that is work (→ `issue-triage`): not a question — or, when no
  * enabled workflow takes questions (`issueIsQuestion`), every issue, with no
- * classifier call.
+ * classifier call. Within `triageLimits`, as `issueIsQuestion` is within
+ * `answerLimits`: anyone can open an issue.
  */
-export const issueIsWork: Guard = defineGuard("issueIsWork", async ({ facts, catalog }) => {
-  if (!catalog.hasMatcher("issueIsQuestion")) return { run: true };
-  return (await facts.issueIsQuestion()) ? { run: false, reason: "the issue is a question" } : { run: true };
-});
+export const issueIsWork: Guard = defineGuard("issueIsWork", ({ facts, catalog, event, workflow, deps }) =>
+  withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits", async () =>
+    catalog.hasMatcher("issueIsQuestion") && (await facts.issueIsQuestion()) ? "the issue is a question" : undefined,
+  ),
+);
+
+/**
+ * Any other event anyone can cause on an issue (a reopen → `issue-triage`),
+ * within `triageLimits`.
+ */
+export const issueRunLimited: Guard = defineGuard("issueRunLimited", ({ event, workflow, deps }) =>
+  withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits"),
+);
 
 // ── issue.labeled: the autonomy pipeline ──────────────────────────────────
 
@@ -144,7 +236,7 @@ export const retryNonDependency: Guard = defineGuard("retryNonDependency", (inpu
  * author or a maintainer) or when the author adds substantive information (one
  * memoised classifier call). Runs with `{ mode: "retriage", commentBody }`.
  */
-export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ event, deps, facts }) => {
+export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ event, deps, facts, workflow }) => {
   const skip = { run: false as const, reason: "not a reporter update before a build" };
   if (!deps.db || !event.issueNumber || event.prNumber) return skip;
   if (botMatchers(getBotName()).mention.test(event.body)) return skip;
@@ -153,19 +245,26 @@ export const reporterRetriage: Guard = defineGuard("reporterRetriage", async ({ 
   const isAuthor = !!event.issueAuthor && event.sender === event.issueAuthor;
   const isMaintainer = MAINTAINER_ROLES.has(event.authorAssociation || "");
   const hasNeedsInfo = (event.labels || []).includes("needs-info");
-  let retriage = false;
-  if (hasNeedsInfo && (isAuthor || isMaintainer)) retriage = true;
-  else if (isAuthor) retriage = await facts.addsInfo();
-  return retriage ? { run: true, context: { mode: "retriage", commentBody: event.body } } : skip;
+  if (!(hasNeedsInfo && (isAuthor || isMaintainer)) && !isAuthor) return skip;
+  const ok = { run: true as const, context: { mode: "retriage", commentBody: event.body } };
+  // A maintainer's answer is not capped (and asks no model); the reporter's
+  // is, as an issue is, and the limit is checked before the adds-info call.
+  if (hasNeedsInfo && isMaintainer) return ok;
+  const addsInfo = async () => (hasNeedsInfo || (await facts.addsInfo()) ? undefined : skip.reason);
+  if (isMaintainer) return (await addsInfo()) ? skip : ok;
+  const limited = await withinLimits(workflow.name, event, deps.db, getTriageLimits(), "triageLimits", addsInfo);
+  return limited.run ? ok : limited;
 });
 
 /**
  * A comment on the per-run security-scan SUMMARY issue (`security-scan`
- * label): every intent there is feedback on the scan. Broken-out sub-issues
- * carry `security` + a severity, not `security-scan`, and route normally.
+ * label, opened by the bot): every intent there is feedback on the scan. A
+ * label is no proof of authorship, so an issue anyone else opened is never a
+ * summary, whatever it is labelled. Broken-out sub-issues carry `security` +
+ * a severity, not `security-scan`, and route normally.
  */
 export const securityScanSummary: Guard = defineGuard("securityScanSummary", ({ event }) =>
-  (event.labels || []).includes("security-scan")
+  (event.labels || []).includes("security-scan") && event.issueAuthor?.toLowerCase() === getBotLogin().toLowerCase()
     ? { run: true }
     : { run: false, reason: "not a security-scan summary issue" },
 );
@@ -200,6 +299,17 @@ export function slackRepoTarget(options: SlackRepoTargetOptions): Guard {
   });
 }
 
+/**
+ * A Slack build request: a managed repo, as {@link slackRepoTarget} with
+ * `noRepo: "skip"`, and not an issue that already has a build in progress
+ * ({@link oneBuildPerIssue}).
+ */
+export const slackBuildTarget: Guard = defineGuard("slackBuildTarget", async (input) => {
+  const target = await SLACK_BUILD_REPO.evaluate(input);
+  return "run" in target && target.run ? oneBuildPerIssue.evaluate(input) : target;
+});
+const SLACK_BUILD_REPO = slackRepoTarget({ noRepo: "skip" });
+
 /** A Slack request whose repo is optional — but a named one must be managed (an overlay intent, #164). */
 export const slackRepoOptional: Guard = defineGuard("slackRepoOptional", ({ classified }) => {
   const repo = classified?.repo;
@@ -207,19 +317,65 @@ export const slackRepoOptional: Guard = defineGuard("slackRepoOptional", ({ clas
 });
 
 /**
- * One exploration per Jira ticket at a time (#501, 2b): asked for another while
- * one is in progress, the requester is pointed at the running one's thread.
- * The reply gate's lookup takes a ticket's newest waiting gate, so a second
- * exploration would take the first one's answers.
+ * One active run of a workflow per Jira ticket (#501): asked for another while
+ * one is in progress, the requester is told so (`busy`) and, once the running
+ * one has a thread, pointed at it (`ask` … "in [its thread](…)"). Each
+ * workflow gets its own named guard from this, so the trigger table and the
+ * manifest say which one guards what.
  */
-export const oneExplorationPerTicket: Guard = defineGuard("oneExplorationPerTicket", async ({ event, workflow, deps }) => {
-  const jira = event.jira;
-  if (!jira || !deps.db) return { run: true };
-  const active = await deps.db.runs.activeForTrigger([workflow.name], `jira:${jira.site}:${jira.key}`);
+function onePerTicket(name: string, busy: string, ask: string): Guard {
+  return defineGuard(name, async ({ event, workflow, deps }) => {
+    const jira = event.jira;
+    if (!jira || !deps.db) return { run: true };
+    const active = await deps.db.runs.activeForTrigger([workflow.name], `jira:${jira.site}:${jira.key}`);
+    if (!active) return { run: true };
+    const root = jiraThreadRootOf(active);
+    const pointer = root ? `: ${ask} in [its thread](${jira.url}?focusedCommentId=${root})` : "";
+    return { reply: `${busy}${pointer}. I can start another once it's done.` };
+  });
+}
+
+/**
+ * One exploration per Jira ticket at a time (#501, 2b). The reply gate's lookup
+ * takes a ticket's newest waiting gate, so a second exploration would take the
+ * first one's answers.
+ */
+export const oneExplorationPerTicket: Guard = onePerTicket(
+  "oneExplorationPerTicket",
+  "An exploration is already in progress on this ticket",
+  "answer its latest question",
+);
+
+/**
+ * One build per Jira ticket at a time (#501, phase 3). Nothing else keeps a
+ * second build off a ticket: the PR run lock covers only PR-scoped workflows,
+ * the build gate only autonomy stages, and the dispatcher's generic "already
+ * running" check never matches a durable run. And a second build would delete
+ * the first one's checkout (`build`'s workspace is `per-target-recreate`, keyed
+ * on the ticket) and push to the same branch.
+ */
+export const oneBuildPerTicket: Guard = onePerTicket(
+  "oneBuildPerTicket",
+  "A build is already in progress on this ticket",
+  "follow it",
+);
+
+/**
+ * One build per GitHub issue at a time (#633), the issue half of
+ * {@link oneBuildPerTicket}: a second build would delete the first one's
+ * checkout (`build`'s workspace is `per-target-recreate`, keyed on the issue)
+ * while it waits at a gate, and push to the same branch. The issue is the
+ * event's on GitHub, or the one a Slack request names; both builds are keyed
+ * `owner/repo#N` (the dispatcher's `handleBuild` passes no Slack trigger id).
+ * A request naming no issue is not this guard's to stop.
+ */
+export const oneBuildPerIssue: Guard = defineGuard("oneBuildPerIssue", async ({ event, surface, classified, workflow, deps }) => {
+  const fromSlack = surface === "slack";
+  const repo = fromSlack ? classified?.repo : event.repo;
+  const issue = fromSlack ? classified?.issueNumber : event.issueNumber;
+  if (!repo || !issue || !deps.db) return { run: true };
+  const active = await deps.db.runs.activeForTrigger([workflow.name], `${repo}#${issue}`);
   if (!active) return { run: true };
-  const root = jiraThreadRootOf(active);
-  const where = root ? `in [its thread](${jira.url}?focusedCommentId=${root})` : "on this ticket";
-  return {
-    reply: `An exploration is already in progress on this ticket: answer its latest question ${where}. I can start another once it's done.`,
-  };
+  const where = fromSlack ? `on [${repo}#${issue}](https://github.com/${repo}/issues/${issue}): follow it there` : "on this issue: follow it above";
+  return { reply: `A build is already in progress ${where}. I can start another once it's done.` };
 });

@@ -137,6 +137,23 @@ describe("GitHubClient.getPrDiffFingerprint", () => {
     expect(a).not.toBe(b);
   });
 
+  it("hashes each file's status, previous path and result blob sha, not only its path and patch", async () => {
+    // A rename can carry the same path and the same patch as another change:
+    // a different base file moved to that path, or a modify read as an add.
+    // Each of those fields alone must move the fingerprint.
+    const base = { filename: "a.ts", patch: "p", status: "renamed", previous_filename: "old.ts", sha: "1".repeat(40) };
+    const variants = [
+      base,
+      { ...base, previous_filename: "other.ts" },
+      { ...base, status: "modified", previous_filename: undefined },
+      { ...base, sha: "2".repeat(40) },
+    ];
+    const prints = await Promise.all(
+      variants.map((f) => clientWith(compareOctokit([f]).octokit).getPrDiffFingerprint("o", "r", "main", "h")),
+    );
+    expect(new Set(prints).size).toBe(variants.length);
+  });
+
   it("returns null when GitHub truncated the file list at 300", async () => {
     const files = Array.from({ length: 300 }, (_, i) => file(`f${i}.ts`, "p"));
     expect(
@@ -167,5 +184,107 @@ describe("GitHubClient.getPrDiffFingerprint", () => {
     expect(
       await clientWith(compareOctokit([]).octokit).getPrDiffFingerprint("o", "r", "main", "h"),
     ).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+/**
+ * The delta since the last reviewed SHA counts only when that SHA is an
+ * ancestor of the new head. After a force-push to a diverged history, GitHub's
+ * three-dot compare starts from an older merge base and would leave out
+ * commits the reviewed tree had, so the answer must be `null` (full review).
+ */
+describe("GitHubClient.getChangedPathsBetween — ancestry", () => {
+  function compareOctokit(status: string, files: unknown) {
+    return {
+      rest: {
+        repos: {
+          compareCommitsWithBasehead: async () => ({ data: { status, files } }),
+        },
+      },
+    };
+  }
+  const files = [{ filename: "pnpm-lock.yaml" }];
+
+  it("returns the paths when the reviewed SHA is an ancestor (status ahead)", async () => {
+    const paths = await clientWith(compareOctokit("ahead", files)).getChangedPathsBetween("o", "r", "a", "b");
+    expect(paths).toEqual(["pnpm-lock.yaml"]);
+  });
+
+  it("lists a renamed or copied file under its old path as well as its new one", async () => {
+    const renamed = [
+      { filename: "src/__generated__/auth.json", previous_filename: "src/auth-policy.json", status: "renamed" },
+      { filename: "b.lock", previous_filename: "a.lock", status: "copied" },
+      { filename: "pnpm-lock.yaml", status: "modified" },
+    ];
+    const paths = await clientWith(compareOctokit("ahead", renamed)).getChangedPathsBetween("o", "r", "a", "b");
+    expect(paths).toEqual(["src/__generated__/auth.json", "src/auth-policy.json", "b.lock", "a.lock", "pnpm-lock.yaml"]);
+  });
+
+  it.each(["diverged", "behind", "identical"])("returns null after a history rewrite (status %s)", async (status) => {
+    const paths = await clientWith(compareOctokit(status, files)).getChangedPathsBetween("o", "r", "a", "b");
+    expect(paths).toBeNull();
+  });
+});
+
+describe("GitHubClient.getFileAtRef", () => {
+  function contentOctokit(data: unknown, blob?: { content: string; encoding: string }) {
+    const calls = { getContent: [] as unknown[], getBlob: 0 };
+    return {
+      calls,
+      octokit: {
+        rest: {
+          repos: {
+            getContent: async (args: unknown) => {
+              calls.getContent.push(args);
+              if (data instanceof Error) throw data;
+              return { data };
+            },
+          },
+          git: {
+            getBlob: async () => {
+              calls.getBlob++;
+              return { data: blob };
+            },
+          },
+        },
+      },
+    };
+  }
+
+  it("decodes an inlined file at the given ref", async () => {
+    const { octokit, calls } = contentOctokit({
+      type: "file",
+      size: 5,
+      encoding: "base64",
+      content: Buffer.from("hello").toString("base64"),
+      sha: "s",
+    });
+    const r = await clientWith(octokit).getFileAtRef("o", "r", "a/yarn.lock", "abc", 100);
+    expect(r).toEqual({ status: "ok", content: "hello" });
+    expect(calls.getContent[0]).toMatchObject({ path: "a/yarn.lock", ref: "abc" });
+  });
+
+  it("refuses a file over the cap without downloading its blob", async () => {
+    const { octokit, calls } = contentOctokit({ type: "file", size: 5000, encoding: "none", content: "", sha: "s" });
+    const r = await clientWith(octokit).getFileAtRef("o", "r", "pnpm-lock.yaml", "abc", 1000);
+    expect(r).toEqual({ status: "too-large" });
+    expect(calls.getBlob).toBe(0);
+  });
+
+  it("reads a file the contents API did not inline through the blob API", async () => {
+    const { octokit, calls } = contentOctokit(
+      { type: "file", size: 3, encoding: "none", content: "", sha: "s" },
+      { content: Buffer.from("abc").toString("base64"), encoding: "base64" },
+    );
+    const r = await clientWith(octokit).getFileAtRef("o", "r", "pnpm-lock.yaml", "abc", 1000);
+    expect(r).toEqual({ status: "ok", content: "abc" });
+    expect(calls.getBlob).toBe(1);
+  });
+
+  it("answers absent for a 404 and for a directory", async () => {
+    const notFound = contentOctokit(Object.assign(new Error("Not Found"), { status: 404 }));
+    expect(await clientWith(notFound.octokit).getFileAtRef("o", "r", "x", "abc", 10)).toEqual({ status: "absent" });
+    const dir = contentOctokit([{ type: "file" }]);
+    expect(await clientWith(dir.octokit).getFileAtRef("o", "r", "x", "abc", 10)).toEqual({ status: "absent" });
   });
 });

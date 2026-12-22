@@ -16,32 +16,56 @@ on:
         required: true
         type: string
 
+# Read-only by default. The build job runs third-party package code (the
+# gondolin CLI and its dependency tree), so only the release job, which runs
+# none, holds contents: write.
 permissions:
-  contents: write  # creating/updating a GitHub Release needs write
+  contents: read
 
-# Pin the gondolin CLI used for the build so a published image is
-# byte-stable against a known CLI version. Bump deliberately.
-env:
-  GONDOLIN_VERSION: '0.12.0'
+# The gondolin CLI is the one agentic-pi depends on, at the version the
+# workspace lockfile pins: installed with --frozen-lockfile (integrity-checked)
+# and --ignore-scripts, never fresh from the registry. Bump it in
+# packages/agentic-pi/package.json and the lockfile, deliberately.
 
 jobs:
   build:
     name: build (${{ matrix.arch }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         arch: [aarch64, x86_64]
 
     steps:
+      # Held to the `image-v*` release-tag shape and checked out as a tag
+      # (refs/tags/…): actions/checkout given a short name prefers a branch of
+      # that name. The value reaches the shell through env, never `${{ }}`.
+      - name: Resolve the release tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag_re='^image-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if ! [[ "$TAG" =~ $tag_re ]]; then
+            echo "Not an image release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           check-latest: true
@@ -55,15 +79,19 @@ jobs:
             qemu-system-x86 qemu-system-arm qemu-utils \
             lz4 cpio e2fsprogs
 
-      - name: Install gondolin CLI
-        run: npm install -g "@earendil-works/gondolin@${GONDOLIN_VERSION}"
+      # agentic-pi's own dependency tree, as the lockfile resolved it, with no
+      # lifecycle scripts (ssh2's optional native build is not needed).
+      - name: Install gondolin CLI (workspace lockfile)
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter agentic-pi
 
       - name: Build image
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          gondolin build \
-            --config packages/agentic-pi/images/agentic-pi-dev/build-config.json \
-            --arch "${{ matrix.arch }}" \
-            --output "./out-${{ matrix.arch }}"
+          pnpm --filter agentic-pi exec gondolin build \
+            --config "$GITHUB_WORKSPACE/packages/agentic-pi/images/agentic-pi-dev/build-config.json" \
+            --arch "$ARCH" \
+            --output "$GITHUB_WORKSPACE/out-$ARCH"
 
       # Tar the output dir so the per-arch artifact is a single file.
       # `-C` to avoid leading `./out-<arch>/` segments in the archive.
@@ -83,7 +111,7 @@ jobs:
             > "meta-${{ matrix.arch }}.json"
 
       - name: Upload archive
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.arch }}
           path: |
@@ -96,10 +124,28 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write  # creating/updating a GitHub Release needs write
 
     steps:
+      # Held to the `image-v*` release-tag shape and checked out as a tag
+      # (refs/tags/…): actions/checkout given a short name prefers a branch of
+      # that name. The value reaches the shell through env, never `${{ }}`.
+      - name: Resolve the release tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag_re='^image-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if ! [[ "$TAG" =~ $tag_re ]]; then
+            echo "Not an image release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./artifacts
 
@@ -108,9 +154,12 @@ jobs:
       # ref the run was triggered with.
       - name: Compose release manifest
         id: manifest
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          repo="${{ github.repository }}"
+          tag="$TAG"
+          repo="$REPO"
           mkdir -p release-assets
           mv ./artifacts/image-aarch64/agentic-pi-dev-aarch64.tar.gz release-assets/
           mv ./artifacts/image-x86_64/agentic-pi-dev-x86_64.tar.gz   release-assets/
@@ -149,7 +198,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Create / update GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ steps.manifest.outputs.tag }}
           name: ${{ steps.manifest.outputs.tag }}

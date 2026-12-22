@@ -94,7 +94,7 @@ dispatch helpers it calls (`src/engine/issue-dispatch.ts`,
 | `taskId` | `durableTaskId` (`src/workflows/durable/git-access.ts`) — see [Workflow Engine → taskId scoping](/spec/06-workflow-engine#taskid-scoping) |
 | `issueDir` | `.lastlight/issue-${issueNumber}` (`.lastlight/jira-kan-7` for a Jira ticket; or `../.lastlight/<key>` when server-mode build assets are relocated; `artifactIssueDir`) |
 | `bootstrapLabel` | From config; default `lastlight:bootstrap` |
-| `contextSnapshot` | Wrapped untrusted user content + branch + sender (`buildContextSnapshot`) |
+| `contextSnapshot` | Wrapped untrusted user content (title, comment, body) + branch + sender (`buildContextSnapshot`); a sender that is not a GitHub login or a branch that is not a strict ref is wrapped too |
 | `combinedContext` | The screened issue body + comment thread, for a workflow whose policy sets `enrichIssueThread` |
 | `fix`, `dependencies`, `gate`, `timeouts` | The **effective** policy blocks and budgets (repo layer already clamped in), so a prompt can render `{{fix.maxAttempts}}` and state the budget it is running under rather than a number frozen in prose |
 | `prePopulateBranch`, `baseBranch`, `externalizeArtifacts`, `publicUrl`, `artifactBaseUrl`, `botMention` | Run-scope facts resolved at dispatch |
@@ -128,12 +128,13 @@ a prompt string" (`packages/workflow-engine/src/durable/context.ts`):
    assets (the target repo's `.lastlight/` layer when there is one, then the
    overlay, then built-ins) and stored under `runs/<runId>/prompts/`; every
    later use, including after a release that edited it, reads the snapshot.
-3. The template is rendered over `{ ...input.vars, ...opts.vars }`. A
-   skill-only step (no `prompt`) instead gets a short generated prompt —
-   `Use the **<primary>** skill to handle this request.`, the other skills,
-   and a `Context:` block listing **only** the run vars named in
-   `opts.context`, so harness plumbing and unwrapped user text never reach
-   the model.
+3. The template is rendered over `{ ...input.vars, ...opts.vars }`, each
+   `{{key}}` value through `services.promptValue` (see "Untrusted values in
+   agent prompts" below). A skill-only step (no `prompt`) instead gets a
+   short generated prompt — `Use the **<primary>** skill to handle this
+   request.`, the other skills, and a `Context:` block listing **only** the
+   run vars named in `opts.context`, each value through the same hook, so
+   harness plumbing and unwrapped user text never reach the model.
 4. `appendPrompt(env)`, if set, runs inside the step and its text is
    appended last (pr-review's per-branch brief, a regate's gate output), so
    a shared prompt head stays cacheable.
@@ -143,12 +144,55 @@ a prompt string" (`packages/workflow-engine/src/durable/context.ts`):
 6. The executor stages the resolved skills into
    `<workspaceRoot>/.lastlight-skills/<step>/<name>/` (symlink in `none`,
    recursive copy in docker/gondolin — gondolin mounts only cwd, so there
-   the bundle sits under the repo and is excluded from git), delivers
-   `AGENTS.md` (the run's composed agent context), and runs the
+   the bundle sits under the repo and is excluded from git), hands the
+   run's composed agent context to the agent as text, and runs the
    [Sandbox](/spec/09-sandbox) with cwd = the pre-cloned repo (the workspace
    root if not pre-cloned).
 7. The result is recorded; `parse`, if set, reads the recorded output for
    the step's typed value or `parseError`.
+
+## Untrusted values in agent prompts
+
+An agent prompt wraps every var value in the untrusted-content markers
+(`<<<USER_CONTENT_UNTRUSTED source="var:<key>">>>` … `<<<END_USER_CONTENT_UNTRUSTED>>>`,
+the markers `agent-context/security.md` tells the agent to read as data)
+unless the key is on the one trusted list,
+`src/engine/screen/prompt-vars.ts`. Each entry there is one of:
+
+- **trusted, with a format** the value must match: integers (`prNumber`,
+  `issueNumber`, `fixCycle`, `iteration`, `maxIterations`, `attempt`,
+  `maxAttempts`, `flakyDeferrals`, `maxFlakyDeferrals`, `settledCheckCount`,
+  `gate.*`, `timeouts.*`, `fix.maxAttempts`, `dependencies.minSettledChecks`,
+  `review.cycles`), 40-hex shas (`headSha`, `priorReviewSha`), GitHub names
+  (`owner`, `repo`, `defaultRepo`, `newIssueRepo`, `sender`, `botMention` — or,
+  on a Jira run, the bot's `[~accountid:…]` mention token), a
+  strict git ref (`branch`, `baseBranch`: a fork's branch name is
+  author-chosen), harness paths (`issueDir`, `notesFile`, `verifyScript`,
+  `taskId`), enums (`checksState`, `baseChecksState`, `priorReviewState`,
+  `dependencies.autoMergeMaxImpact`, booleans), harness URLs
+  (`artifactBaseUrl`, `publicUrl`), the subject (`subjectRef`, `forSubject`),
+  harness decision reasons (`reason`, `mayMergeReason`) and `bootstrapLabel`.
+  A value that fails its format is wrapped (and logged at debug).
+- **harness-composed**: a block the harness builds whose builder wraps the
+  untrusted parts itself, so the renderer leaves it alone:
+  `contextSnapshot` (`buildContextSnapshot` wraps the title, comment, body,
+  and a sender or branch that is not a login / strict ref), `ciSection`
+  (the CI report inside it is wrapped), `priorNotes` (its own fence),
+  `subjectLink`, `riskRulesJson`, and the classifier / chat catalogue blocks
+  (`categories`, `examples`, `intentTokens`, `workflowTriggers`,
+  `triggerList`), which their own modules substitute.
+- **untrusted**: always wrapped — issue, PR and comment text (`issueTitle`,
+  `issueBody`, `commentBody`, `prTitle`, `prIntent`, `priorDiscussion`, …),
+  labels, changed paths, `priorAttempts`, and earlier steps' agent output
+  (`baseline`, `phaseOutputs.diagnosis`, `scratch.socratic.qa`, …).
+
+A key on no list is wrapped: unknown means untrusted. The test
+`tests/engine/prompt-vars.test.ts` walks every `{{key}}` in
+`workflows/prompts/**` and fails on one that is not classified, so a new
+var is a decision. A fork's prompt that uses a new var gets it wrapped until
+the list names it. Only agent prompts go through this: commands, gate and
+notify messages and `ctx.render` render values as they are, and so does the
+`${phase.output}` form.
 
 ## Prompt catalogue
 
@@ -162,7 +206,7 @@ Every file in `workflows/prompts/`.
 | *(no prompt)* `guardrails_gate` | Harness-run bash step (`workflows/scripts/build/guardrails-gate.sh`), no LLM: runs `.git/lastlight-gate.sh` once under `timeout {{gate.timeoutSeconds}}`. Exit 0 → READY; non-zero → BLOCKED with the log tail; timeout → BLOCKED "full test suite did not finish within gate.timeoutSeconds — raise it". READY requires the FULL suite to pass; a subset run is never evidence. Phase budget `gate.phaseTimeoutSeconds`. | `READY` / `BLOCKED` | — |
 | `architect.md` | Read codebase + guardrails report → produce implementation plan with `file:line` evidence. Approval gate: `post_architect`. | None — deterministic structure | `{{issueDir}}/architect-plan.md`, `{{issueDir}}/status.md` |
 | `executor.md` | Implement per plan, TDD; targeted tests + typecheck/lint/build, then the full suite **once** at `gate.timeoutSeconds`, judged by exit code (a timeout is reported, not retried). Phase budget `gate.phaseTimeoutSeconds`. Commit. | None | `{{issueDir}}/executor-summary.md`, `{{issueDir}}/status.md` |
-| `reviewer.md` | Independent review against plan + diff. Approval gate: `post_reviewer` (on `REQUEST_CHANGES`). | First line `VERDICT: APPROVED` or `VERDICT: REQUEST_CHANGES` (parsed by `^\s*VERDICT:\s*…`) | `{{issueDir}}/reviewer-verdict.md`, `{{issueDir}}/status.md` |
+| `reviewer.md` | Independent review against plan + diff. Approval gate: `post_reviewer` (on `REQUEST_CHANGES`). | First line `VERDICT: APPROVED` or `VERDICT: REQUEST_CHANGES` (the last such line outside fences and quotes) | `{{issueDir}}/reviewer-verdict.md`, `{{issueDir}}/status.md` |
 | `fix.md` | Fix cycle `{{fixCycle}}` — address reviewer's flagged issues, run guardrails, commit. | None | Appends `## Fix Cycle {{fixCycle}}` to `executor-summary.md` |
 | `re-reviewer.md` | Re-review after fix cycle. | Same `VERDICT:` marker | Appends `## Re-review after Fix Cycle {{fixCycle}}` to `reviewer-verdict.md` |
 | `pr.md` | Open the PR. Uses `{{branchUrl}}` for links to planning docs. | None | GitHub PR; comment back on issue |
@@ -318,7 +362,7 @@ has the step wiring).
 | `review-site.md` | One investigator per slot of the dynamic `site-review` fan-out (its manifest `sites/branches.json`, at most 16 branches; model `models.review-site`, else `models.review-survey`; the `-b` pair slots on `models.review-site-pair`); also the evals `micro-site-review` replay's prompt. **Slot-generic** — the prompt is shared with the replay, so the brief appended to its prompt (the branch's context file, read host-side) names the site id, output file and `none` bar. Under `{{#if prIntent}}` it reads the PR's title, body and closed issues (`renderPrIntent`, template comments stripped, bounded) framed as the author's **claim** to check — code that does not do what the description promises is a defect, and the description never closes a suspicion. Look at the one stretch of code, and write 1–3 **grounded** findings (real `path` + `line`, mechanism, consequence, `strength` reproduced / corroborated / read, and an `importance` of `must-fix` / `worth-mentioning` / `nit`), or a `none` whose checked suspicions were each answered by an EXECUTED probe (a copied function under `node`, a differential `git show`) — a `none` is earned, not asserted. Installs and the suite are blocked; never per-row verdicts. | `lastlight-facts sites --check <site-id>` per branch; a branch whose gate fails is re-run once (`_regate`) with the gate's gaps appended | `sites/<site-id>.findings.jsonl` |
 | *(no prompt — bash step)* `merge` | `lastlight-facts sites --merge` pools every slot's findings as `F1…Fn`, each with a code excerpt, and PROPOSES cross-site duplicate groups (same file, lines within ±10) — it cannot decide "same defect". Stdout is the select prompt's `{{phaseOutputs.siteMerge}}`; an empty pool prints `SITE_MERGE_EMPTY` as its first line, on which `select` skips (`startsWith` — an excerpt may quote the marker) | — | `sites/merged.json`, `sites/merged.md` |
 | `review-select.md` | The **selection pass** — one agent call (`models.review-select`, else `models.review`; `iterate`, 2 iterations, `freshContext`) over `{{phaseOutputs.siteMerge}}`. Merges only true duplicates (same faulty code, mechanism and fix — proximity groups are proposals), sets each item's importance (`must-fix` / `worth-mentioning` / `nit`; a `nit` is recorded, never posted; the investigator's importance is a starting point, often too high), and writes each comment's `title` / `body` / `fix` plus a review `summary`. Read-only commands only, to decide duplicates — no re-investigation. Under `{{#if priorDiscussion}}` it reads the PR's prior reviews, inline threads (with resolution) and comments (`renderPriorDiscussion`, one GraphQL read) and marks an item repeating an already-raised point `alreadyRaised` (who and where) — recorded, not posted; the discussion never drops or demotes a grounded finding. Under `{{#if priorLedger}}` (issue #429) it also reads the PR's review ledger: what our earlier reviews POSTED and is still open (a repeat gets `alreadyRaised`), and what they found but never posted (re-raising one is a choice, not a duplicate). `post-review` backs this with a deterministic check: a finding whose file + quoted code fingerprint matches an open ledger entry is withheld `already-raised`. **Every `F` id in exactly one item**: it may merge and demote, never drop. Skipped when `merge` pooled nothing — the only correct selection is empty and `--finalize` falls back to it. | `lastlight-facts sites --check-select` (conservation) | `sites/selected.json` |
-| *(no prompt — bash step)* `site-finalize` | `lastlight-facts sites --finalize` turns `selected.json` into the `findings.json` `post-review` reads: each item at its primary finding's path/line with that line's text as `existingCode` — or, when the investigator gave an optional `startLine` (≤ 12 lines ending at `line`), the whole range's text, which `post-review`'s anchor cascade posts as a multi-line comment, re-resolving as its single `anchorLine` (exactly as the range-less finding would) when the range does not fit inside one hunk — severity from importance (must-fix → Important, worth-mentioning → Minor, `nit` or `alreadyRaised` → tier `internal`), category `defect`, and every hypothesis row id in `internal[]` so `reconcile`'s conservation holds. **The re-review convergence gate** (issue #429) runs here, per LINE: a finding whose anchored lines were all already among the prior review's recorded lines for that file (`anchorDelta`) is a late discovery — filed `internal` with `withheld: "converged"` (reason `converged` in `disposition.json`, kept in the ledger) unless it is `must-fix` on a unit above `low` risk, which posts with a "Missed in an earlier review" label (`lateDiscovery: true`). It also writes `review-coverage.json` — per unit, surveyed (a survey call answered) and investigated (its rows sat in a site an investigator closed), with risk-weighted percentages and the in-scope units nobody investigated; `post-review` copies a compact form to the run's `scratch.reviewCoverage` for the dashboard's Review tab. A missing or invalid selection falls back to one item per pooled finding at the investigator's own importance, so a failed `select` still posts. **The event:** `APPROVE` when nothing posts, no **must-fix** was withheld `converged` (a withheld worth-mentioning finding is the gate's own choice not to post, so it does not block), and every primary site answered (`findings`, or a `none` whose checks closed) — a silent primary is an area nobody looked at; pair slots do not gate. Otherwise `COMMENT`. `post-review` adds the floor only GitHub can see. `reconcile` then depends on `site-finalize` | — | `findings.json` |
+| *(no prompt — bash step)* `site-finalize` | `lastlight-facts sites --finalize` turns `selected.json` into the `findings.json` `post-review` reads: each item at its primary finding's path/line with that line's text as `existingCode` — or, when the investigator gave an optional `startLine` (≤ 12 lines ending at `line`), the whole range's text, which `post-review`'s anchor cascade posts as a multi-line comment, re-resolving as its single `anchorLine` (exactly as the range-less finding would) when the range does not fit inside one hunk — severity from importance (must-fix → Important, worth-mentioning → Minor, `nit` or `alreadyRaised` → tier `internal`), category `defect`, and every hypothesis row id in `internal[]` so `reconcile`'s conservation holds. **The re-review convergence gate** (issue #429) runs here, per LINE: a finding whose anchored lines were all already among the prior review's recorded lines for that file (`anchorDelta`) is a late discovery — filed `internal` with `withheld: "converged"` (reason `converged` in `disposition.json`, kept in the ledger) unless it is `must-fix` on a unit above `low` risk, which posts with a "Missed in an earlier review" label (`lateDiscovery: true`). It also writes `review-coverage.json` — per unit, surveyed (a survey call answered) and investigated (its rows sat in a site an investigator closed), with risk-weighted percentages and the in-scope units nobody investigated; `post-review` copies a compact form to the run's `scratch.reviewCoverage` for the dashboard's Review tab. A missing or invalid selection falls back to one item per pooled finding at the investigator's own importance, so a failed `select` still posts. **The event:** `APPROVE` when nothing posts, no **must-fix** was withheld `converged` (a withheld worth-mentioning finding is the gate's own choice not to post, so it does not block) or filed `internal` as `alreadyRaised` (raised is not answered), and every primary site answered (`findings`, or a `none` whose checks closed) — a silent primary is an area nobody looked at; pair slots do not gate — and `units.json` shows every changed file in a unit (no `uncovered[]` entry — a deleted file, a lockfile skipped by name, and a rename or mode change with no content change are all `uncovered`; a document that exists and parses, and an empty one only when it says `nothing to survey`; `unitsCoverageGap`). Otherwise `COMMENT`. `post-review` adds the floor only GitHub can see, and `resolveEvent` turns any `APPROVE` over a `must-fix` finding (whatever its tier) into a `COMMENT`. `reconcile` then depends on `site-finalize` | — | `findings.json` |
 
 ## Handoff folder
 
@@ -362,9 +406,25 @@ for the gondolin (in-repo) path.
 PR-body links use `{{artifactUrl}}`, which resolves to the dashboard's
 Artifacts view rather than a GitHub blob URL. The browser-QA prompts instead use
 `{{artifactBaseUrl}}` — the unauthenticated, image-only public base
-(`<publicUrl>/admin/api/public/artifacts/<owner>/<repo>/<issueKey>`, empty when
+(`<publicUrl>/admin/api/public/artifacts/<owner>/<repo>/<issueKey>` — that route streams only the requested bytes of a media file of at most 64 MiB, at most 256 responses at once (else `503`), each for at most 60 s; empty when
 no `PUBLIC_URL`) — to embed each screenshot inline (`![cap]({{artifactBaseUrl}}/<name>.png)`)
-so it renders directly in the GitHub comment. The public route serves raster
+so it renders directly in the GitHub comment. The agent writes these URLs
+unsigned; the harness signs every one under the run's own base as it posts the
+message (`ctx.notify` → `bootDurable`'s `notify`, `signArtifactUrls` in
+`src/admin/artifact-url.ts`), appending `?sig=` — a base64url HMAC-SHA256 over
+the decoded `owner/repo/key/doc` with a key derived from `ADMIN_SECRET`
+(label `artifact-url:v1`). The public route answers `404` to a wrong signature,
+and to a missing one unless the repo is managed and public on GitHub and
+GitHub's numeric id for it equals the id recorded beside its artifacts: an
+unsigned URL (a comment posted before signing) still renders there, because
+the media isn't secret (`src/admin/artifact-visibility.ts`; the visibility
+read is cached per repo, and a private repo, a failed read, no recorded id or
+another id needs the signature). The id is recorded in
+`<owner>/<repo>/.repo-id` by the first server-mode phase on the repo
+(`recordArtifactRepo`) and never replaced, so a repository that later takes a
+released name does not read the earlier one's media; a repo whose artifacts
+predate the record serves unsigned URLs again after its next server-mode run. Signed URLs do not expire, so old comments keep rendering; rotating
+`ADMIN_SECRET` revokes them all. The public route serves raster
 images and videos only (`.svg` answers 404; the authenticated route serves it as
 `text/plain`), and every artifact response carries `X-Content-Type-Options:
 nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and an inline
@@ -451,10 +511,10 @@ filesystem + `read` tool path.
 - **`fixCycle` is 0-indexed.** The first reviewer pass sees
   `fixCycle: undefined`; fix cycle 1 sees `fixCycle: 0`. Prompts that
   display `{{fixCycle}}` should be aware.
-- **The verdict marker is matched on the *first* matching line.** A
-  reviewer prompt that says "the previous verdict was APPROVED" early
-  in its output and `VERDICT: REQUEST_CHANGES` later will be misread.
-  Reviewer prompts are written to produce the marker first.
+- **The verdict marker is matched on the *last* marker line.** Only a
+  line that is exactly `VERDICT: …` counts, outside code fences and `>`
+  quotes, so a reviewer that echoes PR text or revises its verdict is
+  read by its final marker.
 - **`{{#if}}` blocks do not nest.** The regex is lazy to the *first*
   `{{/if}}` (`templates.ts:8`), so an inner conditional's closing tag
   terminates the outer block and the outer block's tail leaks into the

@@ -12,21 +12,26 @@
  * bearing — a deployment that has configured no channel must not start posting
  * into whichever workspace the bot happens to be in.
  *
- * ## Why a repo is trusted to name its own channel
+ * ## A repo may only name a channel the operator allows
  *
  * Every other repo-settable key is clamped so a repo can only be MORE
- * conservative than the operator. A channel has no such ordering, so the repo's
- * value simply wins. Two things make that safe, and neither is a bound:
+ * conservative than the operator. A channel has no such ordering, and Slack's
+ * own check (the bot must be in the channel) is no bound when one instance
+ * serves several tenants and the bot sits in all their channels. So a repo's
+ * channel is taken only when the operator allows it for that repo:
  *
- * - The layer is **always read from the repo's default branch** (the standing
- *   trust rule of the repo-config layer), so a pull request cannot redirect the
- *   output of the agent reviewing it.
- * - Slack will not deliver to a channel the bot has not been invited to. The
- *   worst a hostile `.lastlight/` achieves is `channel_not_found`, which this
- *   module's caller logs and moves past.
+ * - it is the operator's own `slack.repoChannels` entry for the repo, or
+ * - it is listed in `slack.allowedRepoChannels` under the repo (`owner/repo`),
+ *   its owner (`owner`), or `*` (every repo).
  *
- * The operator's kill switch is the generic one: drop `notifications` from
- * `repoConfig.allowKeys` and step 1 disappears.
+ * Any other channel is ignored with a warning, and resolution goes on to the
+ * operator's answers as if the repo had said nothing. An explicit `null` (no
+ * digest) is always honoured: it only ever sends less.
+ *
+ * The layer is also always read from the repo's default branch (the standing
+ * trust rule of the repo-config layer), so a pull request cannot redirect the
+ * output of the agent reviewing it. The operator's kill switch is the generic
+ * one: drop `notifications` from `repoConfig.allowKeys` and step 1 disappears.
  *
  * ## Why provenance, not the value
  *
@@ -46,6 +51,20 @@ const log = logger("repo-channel");
 export interface ChannelRoutingConfig {
   repoChannels: Record<string, string>;
   deliveryChannel?: string;
+  /**
+   * The channels a repo's own `.lastlight` config may route to, keyed by
+   * `owner/repo`, `owner` or `*`. Absent or empty: only the operator's
+   * `repoChannels` entry for the repo.
+   */
+  allowedRepoChannels?: Record<string, string[]>;
+}
+
+/** Does the operator allow `repo` to route its notifications to `channel`? */
+function repoChannelAllowed(repo: string, channel: string, routing: ChannelRoutingConfig): boolean {
+  if (routing.repoChannels[repo] === channel) return true;
+  const allowed = routing.allowedRepoChannels ?? {};
+  const owner = repo.split("/")[0];
+  return [repo, owner, "*"].some((key) => Object.hasOwn(allowed, key) && allowed[key].includes(channel));
 }
 
 export interface RepoChannelResolution {
@@ -72,9 +91,15 @@ export function resolveRepoChannel(
   //    provenance rather than the merged value.
   if (repoConfig?.sources.notifications?.["slack.channel"] === "repo") {
     const channel = repoConfig.notifications.slack.channel;
-    if (channel) return { channel, source: "repo" };
-    log.debug("Repo opted out of notifications", { repo });
-    return { source: "none" };
+    if (!channel) {
+      log.debug("Repo opted out of notifications", { repo });
+      return { source: "none" };
+    }
+    if (repoChannelAllowed(repo, channel, routing)) return { channel, source: "repo" };
+    log.warn("Ignoring a repo's notification channel the operator has not allowed for it (slack.allowedRepoChannels)", {
+      repo,
+      channel,
+    });
   }
 
   // 2. The operator's per-repo map.

@@ -62,7 +62,7 @@ layer: one on-disk store (`$STATE_DIR/auth.json`, override `LASTLIGHT_AUTH_FILE`
 `packages/cli/src/oauth-cli.ts`) drives the browser flow. **Two seams, different reach:**
 the in-process **chat** path (`chat-runner.ts`) passes the token as a per-call
 `apiKey`, so all three work; on the **sandbox** path it depends on the backend.
-The **in-process backends** (`gondolin` — the default — and `none`) run the
+The **in-process backends** (`gondolin` and `none`, local development and evals only) run the
 model call host-side, so the orchestrator hands agentic-pi `authFile` and pi's
 AuthStorage resolves **every** OAuth provider from it, Codex included. The
 **container backends** (`docker` / `smol` / `kubernetes`) run it in-guest, where
@@ -70,8 +70,8 @@ that host path is unreadable, so `agent-executor.ts` hands the agent turn
 `ANTHROPIC_OAUTH_TOKEN` / `COPILOT_GITHUB_TOKEN` instead (per turn, like every
 model credential — see "Model credentials in the sandbox" below) — and Codex has no in-guest env route, so it
 cannot authenticate *there* (the executor warns and points at a host-side
-backend). Codex is **not** chat-only on a default install; it is unusable only
-on the container backends.
+backend). Codex is unusable on the container backends, which includes the
+default (docker).
 
 **Model credentials in the sandbox.** A container sandbox's own env holds
 **no** provider key: it is inherited by every process in the container (the
@@ -80,10 +80,14 @@ credential for its own model (`resolveModelCredentials`, via
 `SandboxRunContext.credentialsFor`) and the adapter attaches it to that one
 `agentic-pi` process as `RunAgentOpts.credentialEnv`, off the argv (docker bare
 `exec -e NAME`, smol `--secret-env`, the k8s pod creds Secret). Fan-out branches
-resolve per turn; commands get nothing. A `sandboxGateway` provider (built-in or
-custom, docker only) gets only a placeholder: the model-gateway sidecar holds the
-key and, for a built-in, routes each request family to the upstream pi's own
-catalogue gives it (`src/sandbox/model-gateway.ts`). And every known credential VALUE is
+resolve per turn; commands get nothing. On docker the model gateway is the
+DEFAULT for every provider whose key is set (`withDefaultSandboxGateway`;
+`sandbox.modelGateway: false` or a provider's `sandboxGateway: false` opts out,
+with a boot warning): the turn gets only its phase's gateway token
+(`grantGatewayAccess`, scoped to the providers its turns resolve, revoked when
+the phase ends), and the model-gateway sidecar holds the key and, for a
+built-in, routes each request family to the upstream pi's own catalogue gives
+it (`src/sandbox/model-gateway.ts`). And every known credential VALUE is
 registered in `src/security/secret-redaction.ts` and masked (`[REDACTED]`) in the
 log stream, the agent event stream (transcripts, OTel, run output), failed-turn
 errors and command output. Contract: `spec/09-sandbox.md` → "LLM provider
@@ -356,7 +360,13 @@ src/
                         credential choice), jira-cli.ts (the `lastlight-jira`
                         bin that `lastlight jira webhook sync|status` runs in
                         the agent container, as `server db` runs
-                        `lastlight-state`).
+                        `lastlight-state`), sync.ts (`JiraSync`: a build's
+                        ticket follows it — `jira.transitions` on run start /
+                        PR opened / merged, remote links to the run and PR, a
+                        comment when a PR closes unmerged; only the bot's
+                        own PRs, never a fork's or anyone else's; fed by the durable
+                        boot's `ticketSync` hook and the GitHub connector's
+                        `onPullRequestLifecycle`).
   workflows/            See src/workflows/CLAUDE.md. Dispatch-time policy
                         (catalog, target-policy, pr-scope, run-setup,
                         run-approval, fix-policy), admission + boot requeue,
@@ -416,11 +426,24 @@ src/
                         system + global config ignored, minimal env).
                         sanitizeAgentGitDir rebuilds a reused checkout's
                         .git/config from a template, empties .git/hooks and
-                        drops .git/info/attributes; a tampered layout (a .git
-                        file or symlink, symlinked config/objects/refs,
-                        commondir, alternates) is refused and re-cloned.
+                        drops .git/info/attributes, deletes FETCH_HEAD /
+                        ORIG_HEAD, linked reflogs, the index and any
+                        operation state (merge/rebase/cherry-pick files,
+                        sequencer/, locks) so host checkout/reset never read
+                        an agent-written index; a tampered layout (a
+                        .git file or symlink, a symlink anywhere under
+                        refs/ or objects/, commondir, alternates) is refused
+                        and re-cloned.
                         tests/sandbox/host-git-guard.test.ts fails on any
                         direct git exec outside it and git-auth.ts.
+    agent-fs.ts         THE way host code touches a path under an
+                        agent-writable root (workspace, checkout, .git/):
+                        no link followed, no FIFO opened, byte-capped reads,
+                        replace-by-rename writes. Refusals throw AgentFsError
+                        and log a warn. removeAgentTree removes an
+                        agent-written tree whatever directory modes it was
+                        left with (pinned no-follow fds, owner rwx, never via a link). tests/sandbox/agent-fs-guard.test.ts
+                        keeps adopted files off raw fs.
     sandbox.ts          The **Sandbox port** + `sandboxFor` factory + the four
                         adapters: `DockerSandbox`, `SmolSandbox`,
                         `InProcessSandbox` (`mode: gondolin | none`),
@@ -429,6 +452,16 @@ src/
                         (`provision` / `stageSkills` / `runAgent` / `runCommand`
                         / `dispose`). The orchestrator (engine/executors) drives
                         them. See CONTEXT.md → "Sandbox execution".
+    backend-preflight.ts
+                        The boot check of the configured backend: docker
+                        (the packaged default) refuses the boot (exit 78)
+                        without a reachable Docker daemon or the
+                        lastlight-sandbox image, naming LASTLIGHT_SANDBOX=
+                        gondolin for local dev; gondolin / none warn when
+                        the process runs in a container or with
+                        NODE_ENV=production (local dev and evals only — they
+                        run agent tooling on the host). Tests replace the
+                        probes with `startServer({ testing: { sandboxProbes } })`.
     abort.ts            Stopping a turn or command early (#435): the
                         `signal` each adapter wires into its own timeout's
                         kill path, `SandboxAbortedError`, exit 130. Only the
@@ -451,9 +484,13 @@ src/
                         the nginx ssl_preread + coredns sinkhole configs
                         from it at boot.
     egress-firewall-config.ts
-                        Generates nginx-strict.conf / nginx-open.conf /
-                        Corefile.strict / Corefile.open + otel-collector.yaml
-                        under $STATE_DIR/proxy/ at harness boot. The five
+                        Generates nginx-strict.conf / nginx-open.conf (+ its
+                        njs guard, egress-open-guard.js) /
+                        Corefile.strict / Corefile.open under
+                        $STATE_DIR/proxy/firewall/ and otel-collector.yaml
+                        under $STATE_DIR/proxy/otel/ at harness boot (the
+                        gateway's config is in proxy/gateway/; each sidecar
+                        mounts only its own directory). The five
                         services in docker-compose.yml (coredns-strict,
                         coredns-open, nginx-egress-strict,
                         nginx-egress-open, otel-collector) read those files.
@@ -686,12 +723,14 @@ skills/                 Skill directories — each contains SKILL.md
                         whose SKILL.md frontmatter sets `chat: true`
                         (src/engine/chat/chat-skills.ts), so an overlay
                         can add one or override a built-in.
-agent-context/          *.md files concatenated and prepended as AGENTS.md
-                        for every agent session — the bot's "personality"
-                        plus hard rules. Sandbox entrypoint cats these into
-                        $WORKSPACE/AGENTS.md; the chat-server supervisor
-                        writes the same content + a chat-persona suffix
-                        into its own AGENTS.md.
+agent-context/          *.md files concatenated into the agent context for
+                        every agent session — the bot's "personality" plus
+                        hard rules. Handed to agentic-pi as TEXT (run()
+                        option in process, the stdin frame on containers),
+                        never written into the workspace; agentic-pi places
+                        it where a workspace-root AGENTS.md would sit in pi's
+                        context files. Chat injects the same content + a
+                        chat-persona suffix into its system prompt.
 
 plugins/                Claude Code plugin (distinct from the internal
                         skills/ above). plugins/lastlight/ bundles
@@ -875,7 +914,11 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
   gitignored `secrets/` subdir (`.env`, `*.pem`). It's never baked into the
   image (no rebuild needed). Applying an edit: `config.yaml` and
   adding/changing an `.env` value take effect on `docker compose restart agent`
-  (the entrypoint re-sources `.env`). **Removing** an `.env` value needs a
+  (the entrypoint re-sources `.env`). Code that reads a `.env` itself (core's
+  `loadDotEnv`, the eval harness) parses it with `parseDotEnv`
+  (`src/config/dotenv.ts`), which reads the file as the shell and compose do —
+  an inline `#` comment needs whitespace before it (#636) — except that it
+  never expands `$VAR`; don't add another parser. **Removing** an `.env` value needs a
   recreate — `docker compose up -d agent` / `lastlight server start agent` —
   because compose injects `env_file` vars at container *creation* and a restart
   can't unset them. The dashboard `/config` endpoint surfaces Default / Overlay
@@ -958,11 +1001,12 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     run's repo-clamped blocks — on every route, webhook included — and enforces
     `fix.maxAttempts` / `fix.maxCostUsd` and
     `dependencies.requireSettledChecks` / `minSettledChecks`, and the green
-    dependency cron reads the latter pair too. What the gate does **not**
-    enforce is `dependencies.autoMergeMaxImpact`: that ceiling reaches the merge
-    run only as prompt text and the impact tier is the agent's self-report, so
-    it is policy the agent is asked to honour rather than a code-enforced
-    ceiling (`spec/02-configuration.md` → "Where `dependencies` is enforced").
+    dependency cron reads the latter pair too. `dependencies.autoMergeMaxImpact`
+    is enforced after the run's read-only assess turn: the harness alone
+    enables auto-merge or merges (`DEPENDENCY_PR_ACTIONS_EFFECT`), only when
+    the dispatch-time `mayMerge`, the TRIVIAL verdict and the reported impact
+    tier against the ceiling all allow it (`spec/02-configuration.md` → "Where
+    `dependencies` is enforced").
     A PR is a dependency PR only by its GitHub-assigned author, against
     `dependencies.botLogins` (default `dependabot[bot]`, `renovate[bot]`;
     case-insensitive; setting it replaces the list; `[]` disables dependency
@@ -992,8 +1036,7 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     module global. Assets go through a **per-run `AssetResolver`**
     (`createAssetResolver` in `packages/shared/src/workflow-loader.ts`); the
     composed agent context travels as `ExecutorConfig.agentContext` and is used
-    verbatim by both delivery paths (workspace write, or the k8s
-    `AgentContextSink`).
+    verbatim, handed to the agent as text on every backend.
   - **Every execution restores** the run's persisted `context.repoConfig`
     record (at its dispatch tree sha, `src/workflows/durable/repo-assets.ts`)
     instead of re-resolving, so an edit made while a run was parked can't
@@ -1131,12 +1174,16 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     agentic-pi's `run()`. The VM's HTTP interceptor 502s anything off-list.
   - **docker** (SNI-peeking firewall, inspired by Vercel Sandbox):
     The harness writes `nginx-strict.conf` / `nginx-open.conf` /
-    `Corefile.strict` / `Corefile.open` to `$STATE_DIR/proxy/` at boot.
-    Four services in docker-compose.yml — `coredns-strict` (172.30.0.10),
-    `coredns-open` (172.30.0.11), `nginx-egress-strict` (172.30.0.20),
-    `nginx-egress-open` (172.30.0.21) — implement the firewall. Sandbox
-    containers spawn with `--dns <coredns-ip>` and **no proxy env vars
-    at all**. The sandbox dials real hostnames; coredns sinkholes
+    `Corefile.strict` / `Corefile.open` to `$STATE_DIR/proxy/firewall/` at boot.
+    Four services in docker-compose.yml implement the firewall, split over
+    two `internal: true` networks: `sandbox-strict` (172.30.1.0/24:
+    `coredns-strict` .10, `nginx-egress-strict` .20) and `sandbox-open`
+    (172.30.2.0/24: `coredns-open` .11, `nginx-egress-open` .21). The
+    otel-collector (.30) and model-gateway (.40) hold an address on both.
+    A sandbox joins ONE network by its phase's egress mode
+    (`src/sandbox/sandbox-networks.ts`), so a strict sandbox cannot reach
+    the open firewall even by IP. Sandbox containers spawn with
+    `--dns <coredns-ip>` and **no proxy env vars at all**. The sandbox dials real hostnames; coredns sinkholes
     allowlisted ones to the nginx IP; nginx peeks the TLS SNI and
     tunnels to the real upstream via `proxy-egress`. This works for
     every SDK regardless of whether it honours `HTTP(S)_PROXY` (the
@@ -1146,26 +1193,36 @@ dashboard/              React+Vite admin SPA, served from /admin at runtime.
     the topology contract.
   - **Opting out**: an agent step (or `sandboxSession`) can pass
     `unrestrictedEgress: true` to bypass the allowlist for that step only. Gondolin then
-    receives `["*"]` (wildcard allow-all); docker routes through the
-    `coredns-open` + `nginx-egress-open` pair. Use sparingly — for
+    receives `["*"]` (wildcard allow-all); docker puts the sandbox on
+    `sandbox-open`, behind the `coredns-open` + `nginx-egress-open` pair. Use sparingly — for
     steps that need broad web access (e.g. explore's research steps
     searching third-party docs).
   - **SSRF floor**: `coredns-open` hard-NXDOMAINs the cloud-metadata
-    literals (`169.254.169.254`, `metadata.google.internal`) even in
-    unrestricted mode. Strict mode blocks all private destinations
-    inherently — anything not in the allowlist resolves to NXDOMAIN —
-    except a host the operator listed in `sandbox.egress.allowHosts`,
-    which is tunnelled to whatever it resolves to (that is the point of
-    listing an internal mirror).
-  - **Caveat (no TLS termination)**: we peek SNI without decrypting,
-    so a hostname like `evil.example.com` whose A record points at
-    `10.0.0.5` would not be caught by the strict filter — but it would
-    never resolve in the first place, since coredns-strict only knows
-    the allowlist hosts. In the open mode, the same hostname WOULD
-    resolve (to the nginx-open IP) and nginx would tunnel to the
-    attacker-controlled host. Closing that requires TLS termination
-    (e.g. Envoy + dynamic_forward_proxy with post-resolve IP checks),
-    which we haven't pulled in.
+    literals (`169.254.169.254`, `metadata.google.internal`), and
+    `nginx-egress-open` resolves every SNI itself — over DNS-over-HTTPS
+    (`sandbox.egress.openResolverUrl` / `LASTLIGHT_EGRESS_DOH_URL`, default
+    Cloudflare; validated at load and installed by `loadConfig`), in
+    an njs preread guard (`egress-open-guard.js`, rendered by
+    `renderEgressOpenGuardJs`) — and refuses any destination in a reserved
+    range (`src/sandbox/reserved-ranges.ts`: private, loopback, link-local,
+    CGNAT, …) or an IP-literal SNI in one, then connects to the IP it
+    checked. Strict mode blocks all private destinations inherently —
+    anything not in the allowlist resolves to NXDOMAIN — except a host the
+    operator listed in `sandbox.egress.allowHosts`, which is tunnelled to
+    whatever it resolves to (that is the point of listing an internal
+    mirror). The same reserved list is the k8s open policy's except-list.
+  - **Caveat (no TLS termination)**: the firewalls see the SNI, not the
+    HTTP `Host`, so an open-mode tunnel may carry any request — but only
+    ever to a public address on :443.
+  - **Accepted risk**: sandboxes on the same network can reach each other,
+    and a run's dependency service containers (off by default) are
+    reachable from other sandboxes on that network.
+  - **Hardening**: every sandbox runs with `--cap-drop ALL` plus the
+    entrypoint's `CHOWN DAC_OVERRIDE FOWNER SETGID SETUID`,
+    `--security-opt no-new-privileges` and `--pids-limit`
+    (`SANDBOX_PIDS_LIMIT`, default 4096); service containers and forwarders
+    get `no-new-privileges` and a pids cap (`docker.ts`,
+    `service-containers-docker.ts`).
 
 ## State directory
 
@@ -1216,20 +1273,20 @@ data/
                             tokens — never mounted into a sandbox (no part of
                             this directory is).
   logs/                     Structured harness logs.
-  proxy/                    Generated egress firewall configs (docker
-                            backend): nginx-strict.conf, nginx-open.conf,
-                            Corefile.strict, Corefile.open, plus
-                            otel-collector.yaml (in-network OTEL collector
-                            config; mode 0600 — may hold backend auth
-                            headers). Regenerated on every harness boot from
-                            src/sandbox/egress-firewall-config.ts.
-                            Bind-mounted read-only into the coredns + nginx
-                            + otel-collector containers.
+  proxy/                    Generated sidecar configs (docker backend), one
+                            directory per sidecar: firewall/ (nginx-strict.conf,
+                            nginx-open.conf, Corefile.strict, Corefile.open),
+                            gateway/ (model-gateway.conf, mode 0600 — provider
+                            keys; gateway-tokens/), otel/ (otel-collector.yaml,
+                            mode 0600 — may hold backend auth headers).
+                            Regenerated on every harness boot. Each sidecar
+                            mounts only its own directory, read-only
+                            (SIDECAR_CONFIG_SUBPATHS in sandbox-networks.ts).
 ```
 
 **A docker sandbox never mounts this directory** — only its own
-`sandboxes/<taskId>/` workspace (as a volume subpath) and the shared package
-cache. The sandbox `agent` user shares the harness's UID 10001, so file modes
+`sandboxes/<taskId>/` workspace (as a volume subpath) and the owner's package
+and repo's toolchain caches. The sandbox `agent` user shares the harness's UID 10001, so file modes
 could not keep `lastlight.db`, `auth.json`, `proxy/` or other runs' transcripts
 and workspaces out; leaving them unmounted is the only boundary. Nothing secret
 lives here by design: the App PEM is copied to `/app/app.pem` in the container
@@ -1284,7 +1341,9 @@ RUN_SANDBOX_IT=1 npx vitest run tests/sandbox/base-freshness.integration.test.ts
 # fork, skills install, oauth) lives in packages/cli — see packages/cli/CLAUDE.md
 # for the full command catalogue and the deploy flow.
 
-# Local dev with a real sandbox backend (gondolin by default; docker/none opt-in)
+# Local dev. The backend is the configured one — docker by default, which
+# needs Docker running and `pnpm sandbox:build` (boot refuses otherwise).
+# Without Docker: LASTLIGHT_SANDBOX=gondolin pnpm dev (or =none).
 ./scripts/dev-local.sh                 # sets up $STATE_DIR + secrets,
                                         # then starts the harness in watch mode
                                         # (sets LASTLIGHT_AUTH_DISABLED=true when
@@ -1327,7 +1386,8 @@ Required:
   `GitHubClient` and the chat GitHub tools all go through. One instance
   therefore serves every account the App is installed on. The env var carries no
   account, so it's used only when that lookup itself fails (network, revoked
-  PEM), keeping an old single-installation deployment on its previous behaviour.
+  PEM), and only for the owner GitHub confirms that installation belongs to;
+  any other owner fails closed (`InstallationLookupError`).
   `GET /admin/api/managed-repos` lists the installations and any
   `uninstalledOwners`.
 - **Bot identity** (optional; defaults to `last-light`) — `botName` is the
@@ -1454,8 +1514,17 @@ Runtime:
   API serves them read-only at `/admin/api/artifacts`. Every artifact response
   carries `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and
   an inline `Content-Disposition`; `.svg` is not served as an image (text/plain
-  on the authenticated route, 404 on the public media route). Equivalent config:
-  `buildAssets.location`.
+  on the authenticated route, 404 on the public media route). The public media
+  route needs a `?sig=` the harness adds when it posts a run's message
+  (`src/admin/artifact-url.ts`; HMAC from `ADMIN_SECRET`, no expiry); a URL
+  with no `sig` is served only for a managed repo GitHub reports public, whose
+  GitHub id equals the one recorded beside its artifacts (`.repo-id`)
+  (`src/admin/artifact-visibility.ts`, fail closed). The public route streams
+  only the requested byte range from a file opened through agent-fs, refuses
+  (404) a file over `PUBLIC_ARTIFACT_MAX_BYTES` (64 MiB) and serves at most
+  `PUBLIC_ARTIFACT_MAX_CONCURRENT` (256, a file-handle bound) responses at
+  once (503 past it), each destroyed after 60 s.
+  Equivalent config: `buildAssets.location`.
 - `BUILD_ASSETS_DIR` — server-mode build-asset store root
   (default `$STATE_DIR/build-assets`; layout
   `<owner>/<repo>/<issueKey>/*.md`, store in `src/state/build-assets.ts`)
@@ -1468,25 +1537,31 @@ Runtime:
 
 Sandbox egress (docker backend only):
 
-- `LASTLIGHT_SANDBOX_NETWORK` — docker network sandbox containers attach
-  to (default: `lastlight_sandbox-egress`). Set to `default` to keep
-  containers on the default bridge — only useful when running the harness
-  outside docker-compose where the sandbox-egress network doesn't exist.
+- `LASTLIGHT_SANDBOX_NETWORK_STRICT` / `LASTLIGHT_SANDBOX_NETWORK_OPEN` —
+  docker networks strict and `unrestrictedEgress` sandboxes attach to
+  (defaults: `lastlight_sandbox-strict` / `lastlight_sandbox-open`). Set to
+  `default` to keep containers on the default bridge — only useful when
+  running the harness outside docker-compose where the networks don't exist.
+  The old single `LASTLIGHT_SANDBOX_NETWORK` is deprecated: it sets the
+  strict network only (warns once; `default` applies to both).
 - `LASTLIGHT_DNS_STRICT` / `LASTLIGHT_DNS_OPEN` — override the IP of the
-  coredns sidecar passed to `docker run --dns ...` (defaults: `172.30.0.10`
-  and `172.30.0.11`, matching the static IPs in docker-compose.yml).
-- `LASTLIGHT_PKG_CACHE_VOLUME` — docker named volume mounted at `/cache` in
-  every sandbox as the shared package-manager download cache (issue #107).
-  Default `lastlight_pkg-cache` (declared in docker-compose.yml). The
-  sandbox env points `npm_config_cache` → `/cache/npm`,
-  `npm_config_store_dir` (pnpm) → `/cache/pnpm`, and `YARN_CACHE_FOLDER` →
-  `/cache/yarn`; the agent picks the package manager from the repo's
-  lockfile (see `skills/pr-review/SKILL.md`), so repeated installs reuse
-  already-fetched tarballs regardless of which one a repo uses. This is the
-  *download* cache only — per-workspace `node_modules` stays per-workspace
-  (a shared store can't hardlink across separate container mounts). Disk is
-  bounded instead by per-PR workspace reuse (`workspace: per-target-reuse`,
-  derived in `src/workflows/target-policy.ts`) plus #106's reaping.
+  coredns sidecar passed to `docker run --dns ...` (defaults: `172.30.1.10`
+  and `172.30.2.11`, matching the static IPs in docker-compose.yml).
+- `SANDBOX_PIDS_LIMIT` — per-sandbox `--pids-limit` (default 4096).
+- `LASTLIGHT_PKG_CACHE_VOLUME_PREFIX` — prefix of the PER-OWNER
+  package-manager download cache volumes mounted at `/cache` (issue #107;
+  default `lastlight_pkg-cache`; one `<prefix>-<owner-slug>-<hash>` volume per
+  GitHub owner, `pkgCacheVolume` in `src/sandbox/docker.ts`, auto-created).
+  The sandbox env points `npm_config_cache` → `/cache/npm`,
+  `npm_config_store_dir` (pnpm) → `/cache/pnpm`, `YARN_CACHE_FOLDER` →
+  `/cache/yarn` and `UV_CACHE_DIR` → `/cache/uv`. Per owner, not one per host:
+  the pnpm store and yarn classic cache are trusted on read, so a shared
+  volume would let one owner's repository plant package content another
+  owner's sandbox installs. Fork PRs and repo-less phases get no `/cache` and
+  no cache env (`pkgCacheFor` in `src/sandbox/index.ts`). This is the
+  *download* cache only — per-workspace `node_modules` stays per-workspace.
+  The old `LASTLIGHT_PKG_CACHE_VOLUME` (one shared volume) is ignored with a
+  warning; remove the old `lastlight_pkg-cache` volume by hand.
 - `LASTLIGHT_REPO_CACHE_VOLUME_PREFIX` — prefix of the PER-REPO toolchain
   cache volumes mounted at `/repo-cache` (default `lastlight_repo-cache`; one
   `<prefix>-<slug>-<hash>` volume per target repo, auto-created). `CARGO_HOME`,
@@ -1495,7 +1570,11 @@ Sandbox egress (docker backend only):
   npm/pnpm/yarn/uv tarballs, they hold content that executes (Gradle `init.d`,
   Cargo `config.toml`), so sharing would let one repo's agent run code in
   another repo's sandbox. Fork PRs and repo-less phases get no `/repo-cache`
-  (`repoCacheFor` in `src/sandbox/index.ts`). Not reaped yet.
+  (`repoCacheFor` in `src/sandbox/index.ts`).
+- Both cache kinds are pruned by the hourly sandbox sweep (docker backend):
+  a volume unused for 30 days is `docker volume rm`ed. The harness records
+  each use in `$STATE_DIR/cache-volume-use/<volume>` (docker keeps no
+  last-use time); see `src/sandbox/cache-volume-prune.ts`.
 
 Sandbox (smolvm `smol` backend — experimental, opt-in):
 
@@ -1503,7 +1582,7 @@ Sandbox (smolvm `smol` backend — experimental, opt-in):
   via Hypervisor.framework / KVM). Local-only: needs the `smolvm` CLI on PATH
   and a host hypervisor. Driven by `SmolSandbox` (`src/sandbox/smol.ts`) over
   the smolvm CLI — peer of the docker backend (runs `agentic-pi run --sandbox
-  none` inside the VM). Not the default; `config/default.yaml` stays `gondolin`.
+  none` inside the VM). Not the default; `config/default.yaml` ships `docker`.
 - `SMOLVM_BIN` — `smolvm` CLI path (default `smolvm`).
 - `SMOLVM_IMAGE` — OCI ref OR a local `docker save` archive / rootfs dir
   (default `lastlight-sandbox:latest`). The archive form loads offline (no
@@ -1524,7 +1603,7 @@ Sandbox (`kubernetes` backend — in development, opt-in):
   (`@kubernetes/client-node`), a structural peer of the docker/smol backends
   behind the same `Sandbox` port, driven by `KubernetesSandbox`
   (`src/sandbox/k8s/kubernetes-sandbox.ts`). Not the default;
-  `config/default.yaml` stays `gondolin`. See `deploy/k8s/README.md` for the
+  `config/default.yaml` ships `docker`. See `deploy/k8s/README.md` for the
   cluster prerequisites and a ready-to-apply `kubectl apply -k` manifest set,
   and `spec/09-sandbox.md` for the full contract (pod lifecycle, credentials,
   egress via `CiliumNetworkPolicy`, per-PR workspace PVCs, quota-based
@@ -1578,7 +1657,8 @@ pi agent config (`pi:`, operator-only):
   checkout; a symlink or file at a bundle path is unlinked and replaced, never
   followed). Delivered in-process as `run({ piConfig, piEnv })`, to containers
   as `AGENTIC_PI_PI_CONFIG` (no secrets) + `--extension` + the secret values as
-  the first stdin line (`--stdin-secrets`, `{"env":{…}}`; never env, which
+  the first stdin line (`--stdin-secrets`, `{"env":{…}}` — the same frame
+  carries the run's agent context, `"agentContext"`; never env, which
   `/proc/<pid>/environ` exposes to the model's shell; the model credential stays
   in `credentialEnv` and wins a name clash). On docker/smol/kubernetes MCP hosts join the egress allowlist
   at boot (`setPiMcpHosts`; https on 443, no loopback); on gondolin/none the MCP
@@ -1607,7 +1687,9 @@ pi agent config (`pi:`, operator-only):
   request's origin. A loopback server URL (`localhost` / `127.0.0.1` /
   `[::1]`) is accepted on gondolin/none only and joins no egress allowlist.
   A turn signs in with the url + `oauth` block frozen at dispatch, and drops a
-  server the live config no longer has at that url. The signed-in account is
+  server the live config no longer has at that url or whose `scope` /
+  `clientId` / `authServerMetadataUrl` changed since; grants made under an older
+  url or block are deleted when the config loads. The signed-in account is
   the identity every run using the server acts as: use a service account.
   Contract: `spec/03-integrations.md` → "MCP OAuth".
 
@@ -1665,18 +1747,25 @@ Sandbox workspace provisioning (issue #107):
   `.git/config` from a template (core format/filemode keys, the object format
   and partial-clone keys, an origin pinned to `https://github.com/<owner>/<repo>.git`
   with plain `refs/heads` refspecs and `--no-tags`, and clone-style branch
-  tracking), empties `.git/hooks` and drops `.git/info/attributes`. Any other
-  repo-local git config an agent set does not carry over to the next run. A
-  tampered layout (`.git` as a file or symlink, symlinked config/objects/refs,
-  `commondir`, object alternates) is refused: provisioning re-clones,
-  checkpointing fails, and `post-review` does not use the checkout.
+  tracking), empties `.git/hooks`, drops `.git/info/attributes`, deletes
+  `FETCH_HEAD` / `ORIG_HEAD`, keeps only regular files in `.git/logs/`, and
+  deletes the index and operation state (the refresh's `checkout -f` rebuilds
+  the index from FETCH_HEAD, the same-run path with `read-tree HEAD`). Any
+  other repo-local git config an agent set does not carry over to the next run.
+  A tampered layout (`.git` as a file or symlink, a symlink or special file
+  anywhere under `.git/refs` or `.git/objects`, a non-regular `HEAD` / `index` /
+  `packed-refs` / `shallow`, `commondir`, object alternates) is refused:
+  provisioning re-clones, checkpointing fails, and `post-review` does not use
+  the checkout.
 - **Per-PR workspace reuse** — `pr-review` / `pr-fix` workspaces are keyed
-  by (repo, PR) and reused across runs. A `<workDir>/.lastlight-run` marker
-  records the owning run: same run → preserve the checkout for the next
+  by (repo, PR) and reused across runs. A run marker the harness keeps
+  outside the workspace (`<sandboxes>-harness/<taskId>/run`,
+  `src/sandbox/workspace-state.ts`, never mounted into a sandbox) records
+  the owning run: same run → preserve the checkout for the next
   phase; a different run reusing the dir → `git fetch` + `reset --hard` +
   `git clean -fdx -e node_modules` (deps stay warm). The whole fix family
   (the `policy.prFixShaped` workflows) shares ONE workspace per PR —
-  `${repo}-${prNumber}-fix`, not `…-${workflowName}` — because the PR-scoped
+  `${repoKey}-${prNumber}-fix` (`workspaceRepoKey(owner, repo)`), not `…-${workflowName}` — because the PR-scoped
   run lock admits only one of them at a time and routing between `pr-fix` and
   `dependabot-ci-fix` genuinely varies by how the event arrived. See the
   workflows guide's "taskId scoping" section.
@@ -1727,7 +1816,7 @@ OpenTelemetry (optional):
 - **Span tree + OpenInference (issue #224).** A run exports a nested span tree — `lastlight.workflow.run` (CHAIN) → `lastlight.workflow.phase` (CHAIN) → `lastlight.agent.execute` (AGENT) → a span per model turn (LLM) → a span per tool call (TOOL) — carrying OpenInference attributes (`openinference.span.kind`, `llm.model_name`/`llm.system`, `llm.token_count.*`, `llm.cost.total`, `tool.name`, `tool.is_error`). So an OpenInference-aware backend (e.g. Arize Phoenix) renders a proper agent tree with per-turn tokens + cost instead of a flat two-span shape. The OpenInference keys are set via `setSpanAttributes` (a direct `span.setAttribute` path) to bypass the `safeSpanAttributes` content scrubber, which would otherwise strip `token`/`prompt`/`content` keys; content values (`input.value`/`output.value`/tool args+results) stay gated behind `LASTLIGHT_OTEL_INCLUDE_CONTENT`. Constants live in `src/telemetry/openinference.ts`; the turn/tool tree is built by `AgentSpanTree` (`src/telemetry/pi-events.ts`) from the same pi event stream that still emits the flat `pi.*` span events as a fallback.
 - `LASTLIGHT_OTEL_METRICS_ENABLED=false` (default true; overlay `otel.metrics: false`) disables the OTLP **metrics** signal while keeping traces — for a traces-only backend that rejects metrics (Arize Phoenix 404s the metrics endpoint). The metric reader is then never started (`initTelemetry`), so `meter()` hands back a no-op and `recordExecutionMetrics`/… silently do nothing.
 - **Feedback signals on the trace (issue #255).** A 👍/👎 somebody leaves on the bot's output exports one more span, `lastlight.feedback.signal` (OpenInference `EVALUATOR`), carrying `feedback.{source,emoji,score,sentiment,anchor.kind,anchor.url}` plus `langfuse.score.user_feedback`. It is **parented on the original run's span**, rebuilt from `workflow_runs.trace_id`/`span_id` as a remote context (`src/telemetry/feedback.ts`) — because the reaction arrives long after that span closed, and starting a fresh span would produce a second, disconnected trace nobody can relate to the work. No recorded trace (telemetry was off during the run) → it exports as its own root span. Caveat: Langfuse does not yet map `langfuse.score.*` on OTLP ingest, so today those attributes ride along on a correctly-placed span rather than becoming a Score; Phoenix reads the `EVALUATOR` kind now. Metrics: `lastlight.feedback.signals` + `lastlight.feedback.score`.
-- `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=true` (default) enables sandbox telemetry. On the **docker** backend, sandboxes export OTLP to an in-network `otel-collector` compose service (static IP `172.30.0.30` on `sandbox-egress`, dual-homed onto `proxy-egress`), which re-exports to the real backend; the sandbox is given only that internal endpoint (`http://172.30.0.30:4318`), never the backend endpoint or `OTEL_EXPORTER_OTLP_HEADERS`. The collector config is generated from the harness OTEL_* env by `writeOtelCollectorConfig` (`src/sandbox/egress-firewall-config.ts`). This is why custom-port/plaintext collectors no longer need firewall changes — the backend hop runs on the collector's trusted outbound leg, not through `ssl_preread`. On **gondolin**/**none** (agentic-pi runs in-process), `OTEL_*` env is forwarded directly and `LASTLIGHT_OTEL_COLLECTOR_HOSTS` (+ parsed endpoint hosts) feed gondolin's egress allowlist.
+- `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=true` (default) enables sandbox telemetry. On the **docker** backend, sandboxes export OTLP to an in-network `otel-collector` compose service (static IP `.30` on both sandbox networks — `172.30.1.30` strict, `172.30.2.30` open — plus `proxy-egress`), which re-exports to the real backend; the sandbox is given only that internal endpoint on its own network (`http://172.30.1.30:4318` for a strict phase), never the backend endpoint or `OTEL_EXPORTER_OTLP_HEADERS`. The collector config is generated from the harness OTEL_* env by `writeOtelCollectorConfig` (`src/sandbox/egress-firewall-config.ts`). This is why custom-port/plaintext collectors no longer need firewall changes — the backend hop runs on the collector's trusted outbound leg, not through `ssl_preread`. On **gondolin**/**none** (agentic-pi runs in-process), `OTEL_*` env is forwarded directly and `LASTLIGHT_OTEL_COLLECTOR_HOSTS` (+ parsed endpoint hosts) feed gondolin's egress allowlist.
 
 Web search (optional, opt-in per agent step):
 
@@ -1743,12 +1832,26 @@ Web search (optional, opt-in per agent step):
   `unrestrictedEgress: true` so provider API calls and any `web_fetch`
   to third-party docs sites flow through the open-mode firewall
   (coredns-open + nginx-egress-open). explore's `publish` step sets
-  neither — it stays on the strict allowlist for the only write
-  moment of the workflow.
+  neither. Every explore turn runs with a `read` token; the harness posts
+  the spec.
+- With the model gateway on (docker + a gateway provider, the default), the
+  sandbox never holds these keys: an OPEN-egress step gets its phase's gateway
+  token and `TAVILY_API_BASE_URL` / `BRAVE_SEARCH_API_BASE_URL` /
+  `EXA_API_BASE_URL` on the gateway's open listener (`webSearchGatewayEnv`,
+  `src/sandbox/model-gateway.ts`), which swaps in the real key. The search
+  routes (Tavily extract and Exa contents fetch any URL) exist only on the
+  open listener, so a strict step gets no search at all. With the gateway
+  opted out the keys go into the sandbox env and the executor warns once.
 
 Admin dashboard:
 
-- `ADMIN_PASSWORD` — enables password login. Auth is on when a password
+- `ADMIN_PASSWORD` — enables password login. Must be at least 16 characters
+  and not a placeholder (`CHANGE_ME`, `your-…`; the one list is
+  `isPlaceholderSecret` in `src/admin/admin-secret.ts`), else boot exits 78.
+  Failed password logins back off globally (`src/admin/password-backoff.ts`):
+  5 failures within 60 s → `429` + `Retry-After` for 60 s, doubling per further
+  failure up to 15 min; a success resets it. OAuth sign-in and token refresh
+  are unaffected. Auth is on when a password
   **or** a working OAuth provider (Slack / GitHub) is configured. Clearing the
   password while OAuth is configured keeps auth on (OAuth-only). With **no**
   login method the admin API and `/api/*` refuse every request (401; `/login`
@@ -1764,8 +1867,28 @@ Admin dashboard:
   generated once into `$STATE_DIR/admin-secret` (mode 0600) and reused. If set
   it must be ≥ 16 characters and not a known placeholder, else boot exits 78.
   Changing it (or deleting the generated file) signs every session out.
+- **Session tokens** (`src/admin/auth.ts`) are stateless HMAC tokens: 12 h
+  lifetime, renewed through `POST /token/refresh` up to a 30-day ceiling
+  (`sessionStart` carried across). Each carries its login `method` (refused
+  unless that method is configured now; a method-less token only in
+  `disabled` mode) and the session epoch in `$STATE_DIR/session-epoch`
+  (`POST /admin/api/auth/revoke-all` / `lastlight auth revoke-all` replaces it).
+  Password tokens are signed with a key bound to `ADMIN_PASSWORD`; a refresh
+  re-checks GitHub org membership (the App's `GET /orgs/{org}/members/{user}`)
+  or the Slack user (`users.info`, bot token), failing closed
+  (`src/admin/session-recheck.ts`). A token never rides a URL: SSE streams
+  open with a one-time `?ticket=` (`POST /stream-ticket`), and the OAuth return
+  and the CLI login handoff carry a one-time code redeemed at `POST
+  /auth/exchange` with the nonce it was bound to (`src/admin/one-time-codes.ts`).
+  The dashboard renews its token in the background once under 6 h remain
+  (`dashboard/src/lib/session-auth.ts`).
 - Body limits: artifact `PUT` 10 MiB; the rest of the admin API and `/api/*`
-  25 MiB.
+  25 MiB. Inbound webhooks: `/webhooks/github` 25 MiB, the Slack and
+  Jira routes 1 MiB (`WEBHOOK_MAX_BODY_BYTES` overrides all of them; refused
+  with 413 while the body is read, before the signature check). The GitHub
+  route also buffers at most `WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES` (default
+  64 MiB) of unsigned body bytes across all deliveries, charged as they arrive
+  (503 past it), and reads each body within 15 s (408).
 - **GitHub App org permission `Members: read`** (setup step, issue #169) —
   required for **per-repo dashboard visibility**: with it (plus the `team` /
   `membership` / `organization` webhook subscriptions and
@@ -1801,7 +1924,9 @@ Slack (optional):
 - `SLACK_APP_TOKEN` (xapp-…) — app-level token; required only for `socket` mode.
 - `SLACK_DELIVERY_CHANNEL` — **last-resort** channel for the weekly repo digest.
   Consulted only after the repo's own `notifications.slack.channel`
-  (`.lastlight/lastlight.yml`) and the operator's `slack.repoChannels` map
+  (`.lastlight/lastlight.yml`; used only when the overlay's
+  `slack.allowedRepoChannels` allows it for the repo, or it is the repo's
+  `slack.repoChannels` entry) and the operator's `slack.repoChannels` map
   (overlay `config.yaml`). If none of the three resolves, that repo gets no
   digest — which is what keeps a fresh install quiet. Resolution lives in
   `src/notify/repo-channel.ts`.
@@ -1809,18 +1934,19 @@ Slack (optional):
   **and** approval button clicks (a refused clicker gets an ephemeral notice and
   the buttons stay). Empty = everyone.
 - `SLACK_OAUTH_CLIENT_ID`, `SLACK_OAUTH_CLIENT_SECRET`,
-  `SLACK_OAUTH_REDIRECT_URI` — enables "Login with Slack" on the dashboard
-  (OIDC via arctic, uses `openid.connect.userInfo`; requests the `email` scope
-  so a Slack login matches a `users` row by email — issue #205)
-- `SLACK_ALLOWED_WORKSPACE` — restrict OAuth login to one team_id / domain
+  `SLACK_OAUTH_REDIRECT_URI` — with `SLACK_ALLOWED_WORKSPACE`, enable "Login
+  with Slack" on the dashboard (OIDC via arctic, uses
+  `openid.connect.userInfo`). A Slack login is a Slack-only `users` row and its
+  token carries no GitHub login: it is never matched to a GitHub user by email
+  (a Slack profile email is not proof of owning the address).
+- `SLACK_ALLOWED_WORKSPACE` — **required** for Slack login: the team_id or
+  domain the user must have signed in through, or `*` for any workspace. Unset,
+  Slack login is disabled (boot logs an error) and Slack tokens stop verifying,
+  like GitHub OAuth without `GITHUB_ALLOWED_ORG`.
 - **Slack bot scope `reactions:read`** (setup step, issue #255) — required for **feedback signals**: with it (plus the `reaction_added` / `reaction_removed` event subscriptions, both in `deploy/slack/slack-manifest.json`) a 👍/👎 on a message the bot posted is scored against the workflow run that produced it. Without it Slack never delivers the event and the feature is dormant — silently, and harmlessly. **Re-consent the Slack app after adding it.**
-- **Slack bot scope `users:read.email`** (setup step, issue #205) — required
-  for **Slack → user matching**: with it, `web.users.info` returns the user's
-  `profile.email` so a Slack-initiated run/approval attributes to the same
-  person as their GitHub login (matched by email, `slack_user_id` linked lazily).
-  Without it the address is omitted and matching silently degrades to the Slack
-  username fallback — never blocking the run. Re-consent the Slack app after
-  adding the scope.
+- A Slack-initiated run or approval is attributed to the **Slack username**.
+  The connector no longer matches Slack users to GitHub logins by email, so the
+  `users:read.email` bot scope is no longer used.
 - `CHAT_BATCH_DEBOUNCE_MS` — settle window (ms, default 700; 0 disables) the
   `MessageBatcher` waits to coalesce a bursty thread before routing, so a rapid
   multi-message burst is classified once and answered as one ordered turn
@@ -1839,17 +1965,26 @@ Slack (optional):
 
 Deploy defaults worth knowing:
 
-- **Docker socket access** — the entrypoint never changes the bind-mounted
+- **Docker socket access** — only the docker backend (the default) uses the
+  socket. When `LASTLIGHT_SANDBOX` names gondolin or none the entrypoint
+  grants no access to it, and boot warns when it is mounted but unused (drop
+  it with a compose override: `volumes: !reset` on the agent service, then
+  list the other mounts again). The entrypoint never changes the bind-mounted
   socket's mode or owner. It adds `lastlight` to the group that owns the socket
   (creating `dockersock` for a GID the image does not know, using `root` for
   GID 0) and logs a `WARNING` when the socket is not group read/write — fix that
   on the host.
 - **`DOMAIN`** — production needs the real public hostname; empty or unset
-  falls back to `localhost` with Caddy's internal CA (local use only).
+  falls back to `localhost` with Caddy's internal CA (local use only). Caddy
+  receives DOMAIN alone: the one-shot `caddy-env` service copies it out of
+  `instance/secrets/.env`, and the internet-facing Caddy container never gets
+  the rest of that file.
 - **Caddy** sends `Strict-Transport-Security` and
   `X-Content-Type-Options: nosniff` and strips `Server`. The harness adds
-  `nosniff`, `X-Frame-Options: DENY`, `frame-ancestors 'none'` and
-  `Referrer-Policy: same-origin` to every `/admin/*` response.
+  `nosniff`, `X-Frame-Options: DENY`, a CSP of `script-src 'self';
+  object-src 'none'; base-uri 'self'; frame-ancestors 'none'` and
+  `Referrer-Policy: same-origin` to every `/admin/*` response (so the dashboard
+  carries no inline script).
 
 Production runs on a single host (the production server — connection details
 are kept out of this file; see local agent memory) as a **Docker Compose**
@@ -1955,11 +2090,14 @@ sudo -u lastlight -i lastlight server update
 6. Force-**recreates** the egress sidecars (`coredns-strict`, `coredns-open`,
    `nginx-egress-strict`, `nginx-egress-open`, `otel-collector`) so they
    re-read any regenerated nginx/coredns/collector configs, then checks each is
-   on its static `sandbox-egress` IP and fails the command if one isn't.
+   on its static IP on every sandbox network it is pinned on and fails the
+   command if one isn't. It then removes the pre-split `sandbox-egress`
+   network if it is still there (and refuses up front while a sandbox is
+   still attached to it).
    Recreate, never `restart`: when compose recreates the network (an IPAM
    change, as v0.41.0's `ip_range` did) it reattaches the sidecars without
    their `ipv4_address`. A restart keeps the dynamic address, sandboxes' `--dns
-   172.30.0.10` then hangs, and every sandboxed model call times out while
+   172.30.1.10` then hangs, and every sandboxed model call times out while
    `/health` stays green (both prod hosts, two days).
 7. Health-checks `http://127.0.0.1:8644/health`, with live progress throughout.
 8. **Prunes superseded images.** Each pulled version leaves the previous

@@ -94,6 +94,11 @@ describe("resolveEvent", () => {
   it("honours an explicit event", () => {
     expect(resolveEvent({ event: "REQUEST_CHANGES", findings: [] })).toBe("REQUEST_CHANGES");
   });
+  it("never APPROVEs over a must-fix finding, even one filed internal", () => {
+    const raised = { path: "a", line: 1, tier: "internal" as const, importance: "must-fix", alreadyRaised: "@x on a:1" };
+    expect(resolveEvent({ event: "APPROVE", findings: [raised] })).toBe("COMMENT");
+    expect(resolveEvent({ event: "APPROVE", findings: [{ ...raised, importance: "nit" }] })).toBe("APPROVE");
+  });
 });
 
 /**

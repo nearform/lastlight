@@ -155,7 +155,7 @@ PR-scoped dispatch gate.
 | `prScoped` | `false` | Puts the workflow inside the PR-scoped dispatch gate: the run lock shared with every other PR-scoped workflow, the per-head-SHA dedup, escalation, and the resolved `PrState` snapshot. See [Router → the PR-scoped dispatch gate](/spec/05-router#the-pr-scoped-dispatch-gate). |
 | `prepopulateSynthBranch` | `false` | Pre-clone into the sandbox even though the workflow synthesizes a `lastlight/N-slug` branch that is not on the remote, so server-mode artifacts written to `.lastlight/<key>/` land where they are harvested. |
 | `prepopulatePrHeadRef` | `false` | Against a real PR, pin the pre-clone to the PR's **actual** head ref. A fork PR's head is fetched by `refs/pull/<N>/head` (`headFetchRef`) with no fallback to the base branch: a failed fetch leaves no checkout rather than the wrong code. |
-| `prFixShaped` | `false` | Membership of the fix family: the shared `${repo}-${N}-fix` workspace, the `models["pr-fix-retry"]` escalation, the fix-marker harvest, and the admin PR-retry lookup. |
+| `prFixShaped` | `false` | Membership of the fix family: the shared `${repoKey}-${N}-fix` workspace, the `models["pr-fix-retry"]` escalation, the fix-marker harvest, and the admin PR-retry lookup. |
 | `enrichIssueThread` | `false` | Dispatch fetches the issue's real body and comment thread, screens them once, and hands them to the run as `combinedContext` (`src/engine/issue-dispatch.ts`). |
 
 `workflowTargetPolicy()` (`src/workflows/target-policy.ts`) and
@@ -329,6 +329,17 @@ refuses a newline, so the kernel throws `ScriptEnvError` for a value with
 `\n`, `\r` or NUL (or a bad name) before the step runs, on every backend and
 in `workflowTest`, naming the key. Multi-line data goes in `files:`.
 
+A template string is rendered by `renderShellCommand` (`core/templates.ts`):
+every `{{key}}` value becomes one shell word (`shellQuote`: kept as is when
+it holds only `[A-Za-z0-9_@%+=:,./-]`, else single-quoted with `'` as
+`'\''`), so a run var carrying event text (an issue title, a comment, a
+branch name) is never shell syntax. A placeholder is written bare
+(`git log {{branch}}`), never inside the author's own quotes (`"{{x}}"`
+keeps the added quotes as literal characters); an absent or empty value
+renders as nothing; `${phase.output}` is not substituted. This applies to
+`ctx.bash`, `session.bash` and a string `untilBash`. Prompts, gate and notify
+messages and `ctx.render` are rendered unquoted, as before.
+
 Exit 0 is `success: true`. stdout is the result's `output`. The command runs
 in the same workspace as the run's agent turns, with the run's minted
 `GITHUB_TOKEN`, and is mirrored to a session jsonl so it appears in the
@@ -399,8 +410,11 @@ reviewer_fix_2              …
 approval:post_reviewer:1    the optional gate before each fix (approvalGate)
 ```
 
-The verdict is the first line matching `^\s*VERDICT:\s*(APPROVED|REQUEST_CHANGES)`
-(`parseReviewerVerdict`, `packages/workflow-engine/src/core/verdict.ts`).
+The verdict is the LAST line that is exactly `VERDICT: APPROVED` or
+`VERDICT: REQUEST_CHANGES` (surrounding whitespace and case aside), skipping
+fenced code blocks and `>` quotes (`parseReviewerVerdict`,
+`packages/workflow-engine/src/core/verdict.ts`), so an echoed or superseded
+marker is never the verdict.
 Every review sets `verdictFallback`, so a soft turn with no marker recovers
 its verdict from `reviewer-verdict.md`. With `step` the loop drives the
 checklist, inserting one row per fix and re-review.
@@ -761,14 +775,29 @@ working tree (tracked edits, staged or not, plus untracked non-ignored
 files), built on a temporary index so HEAD, the real index and the branch
 are never touched, kept on `refs/lastlight/checkpoint`, and shipped as a
 `git bundle` against the run's base commit with the checkout's `.lastlight/`
-beside it. One is taken at the end of each `sandboxSession` and before each
-park when a step used the workspace since the last; `checkpoints/LATEST` is
+beside it. One is taken at the end of each `sandboxSession` (after the
+session's sandbox is disposed) and before each park when a step used the
+workspace since the last. Never under a live sandbox: each provision of the
+run holds its checkout until that sandbox is disposed, a checkpoint of a held
+checkout is deferred (the run stays dirty) and a restore into one fails the
+step. The snapshot's `add -A` runs against a harness-owned git directory with
+the sanitizer's config, so no driver the checkout's `.git/config` defines can
+run; `checkpoints/LATEST` is
 written last, so a crash mid-save leaves the previous one current. Before a
 step uses the workspace, the orchestrator's `afterProvision` hook compares
-the checkout's `.git/lastlight-manifest.json` with the run's latest
-checkpoint and, when they differ, rebuilds: fresh clone, apply the
-checkpoint (the edits come back uncommitted, as they were), write the
-manifest. A failed restore fails the step loudly; a failed checkpoint is
+the checkout's manifest with the run's latest checkpoint and, when they
+differ, rebuilds: fresh clone, apply the checkpoint (the edits come back
+uncommitted, as they were), write the manifest. The manifest is harness
+state, not a file in the checkout: it lives in the workspace's harness-only
+dir (`<sandboxes>-harness/<taskId>/manifests/`, `ProvisionResult.hostStateDir`,
+mounted into no sandbox) and records the checkout's `.git` identity (inode +
+birth time), so a checkout re-cloned at the same path never inherits it. A
+pre-upgrade `.git/lastlight-manifest.json` is read once through `agent-fs`
+and deleted. The restore writes the stored `.lastlight/` artifacts through
+`agent-fs` too: a symlink or file the agent left at a parent is replaced by a
+real directory and a link at the leaf is replaced, never written through.
+A checkout path that is not a real directory (a link the agent swapped in)
+counts as no checkout. A failed restore fails the step loudly; a failed checkpoint is
 logged and the run goes on. Host-readable backends only — a no-op on
 `kubernetes`.
 
@@ -1072,6 +1101,21 @@ Two promotion paths:
    enqueue re-stamps — expired runs go to `cancelled` with a "dropped from
    queue after waiting too long" reason — then an admit pass.
 
+**Settings tightened since queuing cancel the run.** Before admitting a
+queued row (a fresh one, or a parked one a gate decision or usage park
+requeued, so every resume), admission asks `tightenedRunSettings`
+(`src/workflows/run-settings.ts`): the repo is no longer managed (only once an
+installation-scoped list has loaded); an autonomous run's repo has Builds off;
+or a setting in `SETTING_RULES` is stricter than the run's stored
+`context.runSettings` (a gate newly required, a lower fix budget or cost
+ceiling, a narrower `retryableClasses`, a lower `autoMergeMaxImpact`, settled
+checks newly required or more of them, a less automated `review.trigger`,
+drafts newly skipped, more generated paths). Such a run is cancelled with
+error `repo settings changed: <which>`, logged, with no GitHub comment (its
+queued ack, if any, is deleted). A setting that only loosened changes
+nothing: the run continues under its stored values. A check that throws
+admits the run.
+
 **The enqueue ack is transient.** A queued dispatch may post "…is queued —
 it'll start automatically when a slot frees" and store where it landed (a
 GitHub or Jira comment) in `scratch.queuedAck`. Whichever way the run leaves
@@ -1149,23 +1193,37 @@ The workspace key is derived from the definition's `policy` at dispatch
 vars:
 
 ```ts
-if (number !== undefined && policy.prFixShaped) return `${repo}-${number}-fix`;
-if (number !== undefined && policy.workspace !== "per-run") return `${repo}-${number}-${workflow}`;
-return `${repo || "slack"}-${number ?? "run"}-${workflow}-${runId.slice(0, 8)}`;
+// repoKey = workspaceRepoKey(owner, repo): `<owner>-<repo>` lowercased and
+// slugged, plus 10 hex chars of sha256("owner/repo") (the repoCacheVolume shape).
+if (number !== undefined && policy.prFixShaped) return `${repoKey}-${number}-fix`;
+if (number !== undefined && policy.workspace !== "per-run") return `${repoKey}-${number}-${workflow}`;
+return `${repoKey || "slack"}-${number ?? "run"}-${workflow}-${runId.slice(0, 8)}`;
 ```
+
+The owner is part of the key so same-named repositories under different owners
+never share a checkout. Workspaces created under the older owner-less
+`<repo>-…` key are not reused; the hourly sandbox sweep removes them by age.
 
 - **One workspace per run.** Every step, loop round and fan-out lane uses the
   same taskId, so files like `.lastlight/issue-42/architect-plan.md` survive
   between steps. Fan-out lanes share the one provisioned workspace; isolation
   between them is by disjoint output paths and a per-step skill bundle.
-- **The fix family shares one workspace per PR** (`${repo}-${N}-fix`): the
+- **The fix family shares one workspace per PR** (`${repoKey}-${N}-fix`): the
   PR-scoped run lock admits only one of them at a time, and routing between
   `pr-fix` and `dependabot-ci-fix` genuinely varies by how the event arrived.
 - **Per-target workspaces** drop the run suffix, so a re-run lands in the same
   directory: `per-target-reuse` refreshes it (`git fetch` + `reset --hard` +
   `git clean -fdx -e node_modules`), `per-target-recreate` deletes it and
-  re-clones from the default branch (issue #153). A `<workDir>/.lastlight-run`
-  marker tells a same-run re-provision (preserve) from a different run.
+  re-clones from the default branch (issue #153). A run marker tells a
+  same-run re-provision (preserve) from a different run. It is harness state
+  kept OUTSIDE the workspace, at `<sandboxes>-harness/<taskId>/run`
+  (`src/sandbox/workspace-state.ts`), beside the sandboxes root and mounted
+  into no sandbox; a pre-upgrade `<workDir>/.lastlight-run` is read once
+  (no link followed, no FIFO opened, size-capped) and deleted. The fresh-clone
+  path clears the workspace's checkpoint manifests, and the reaper removes the
+  whole dir with the workspace. A `<workDir>/<repo>` that is not a real
+  directory is removed (the link, never its target) and re-cloned before any
+  host git runs there.
 
 ## pr-review on the kernel
 
@@ -1188,7 +1246,12 @@ Post-review is three recorded steps, each an app effect over
   *unique* match elsewhere in the diff), demotes off-diff findings to the
   body, and ranks them. A checkout that is not the dispatched head and has no
   commits beyond `origin/<base>` fails the run instead of reviewing the base
-  branch (nearform/lastlight#451).
+  branch (nearform/lastlight#451). The output must be this run's: when the PR
+  head tracks anything under `.lastlight/pr-review/` (git `ls-tree` of the
+  dispatched head and HEAD, or the PR's own diff without a local checkout),
+  plan fails and nothing posts; when neither can answer, it fails too. The
+  `units` step also deletes any `findings.json` before the pipeline runs, so
+  a failed `site-finalize` leaves no document rather than an older one.
 - **Publish** posts one review through `GitHubClient`. It is idempotent: it
   must not re-post the review **this run** posted, which is not the same fact
   as "a review exists on the head SHA" — a maintainer's explicit
@@ -1309,7 +1372,12 @@ commandPolicy: { install: "block", "install-scratch": "block", test: "block", ho
 pr-review's `site-review` lanes and `select` block `install`, `test` and
 `host` (`site-review`'s `install-scratch` follows the run's probe mode,
 `block` when probes are off); `review` blocks `test` always and `install`
-when `review.analysis.enabled` (`reviewCommandPolicy`).
+when `review.analysis.enabled` (`reviewCommandPolicy`). For a PR whose head
+is not a branch of the base repository (`sameRepoHead`: the dispatch
+snapshot's `prState.isFork` is `false` and no `headFetchRef`; a fork or a
+missing snapshot is not), `review`'s `install` and the lanes'
+`install-scratch` are `block` whatever the config says: installing a fork's
+dependencies runs its lifecycle scripts.
 
 ## Graphs on the dashboard
 
@@ -1369,8 +1437,9 @@ loader's source hash, which the scorecard records per case.
   step's output off disk.
 - **Approval gates are positive enable**, and a run's map is composed once at
   dispatch.
-- **The verdict marker is exact.** `^\s*VERDICT:\s*(APPROVED|REQUEST_CHANGES)`
-  on the first matching line of reviewer output.
+- **The verdict marker is exact.** A line that is only
+  `VERDICT: APPROVED|REQUEST_CHANGES`; the last one outside code fences and
+  quotes wins.
 - **No credential is ever recorded.** Step outputs and errors pass redaction
   before the codec; options and vars name models, never keys.
 

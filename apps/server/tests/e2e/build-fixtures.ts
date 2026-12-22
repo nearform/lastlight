@@ -11,6 +11,7 @@
 import { registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { resolveRunBranch } from "#src/workflows/run-setup.js";
 import { buildAssetIssueKey } from "#src/state/build-assets.js";
+import { subjectVars } from "#src/workflows/subject-vars.js";
 
 
 
@@ -36,6 +37,36 @@ export const BRANCH = resolveRunBranch({
 }).branch;
 export const DIR = `.lastlight/${buildAssetIssueKey("build", { kind: "github", number: ISSUE.number }, "unused")}`;
 
+/**
+ * What a build's scripted turns name: its build-assets dir, its branch, how
+ * the commits refer to it, and the PR body's subject line. The issue by
+ * default; a Jira ticket's through the same helpers the server uses.
+ */
+export interface BuildSubject {
+  dir: string;
+  branch: string;
+  ref: string;
+  link: string;
+}
+
+export const ISSUE_SUBJECT: BuildSubject = {
+  dir: DIR,
+  branch: BRANCH,
+  ref: `#${ISSUE.number}`,
+  link: subjectVars({ issueNumber: ISSUE.number }).subjectLink,
+};
+
+/** A Jira ticket's subject (`site` as its trigger id carries it, the PR body links it). */
+export function ticketSubject(site: string, key: string, title: string): BuildSubject {
+  const target = { kind: "jira" as const, site, key };
+  return {
+    dir: `.lastlight/${buildAssetIssueKey("build", target, "unused")}`,
+    branch: resolveRunBranch({ target, issueTitle: title, workflowName: "build", workflowId: "unused-with-a-ticket" }).branch,
+    ref: key,
+    link: subjectVars({ ticket: { site, key } }).subjectLink,
+  };
+}
+
 export const LABELS = ["ready-for-agent", "agent-building", "ready-for-human", "agent-blocked"];
 
 export const usage = (input: number, output: number) => ({ input, output });
@@ -51,7 +82,10 @@ export const published = (ctx: { toolResults: unknown[] }) => {
   }
 };
 
-export function registerBuildScripts(h: { owner: string; repo: string }, { fixCycle = true }: { fixCycle?: boolean } = {}): ScriptHandle[] {
+export function registerBuildScripts(
+  h: { owner: string; repo: string },
+  { fixCycle = true, subject = ISSUE_SUBJECT }: { fixCycle?: boolean; subject?: BuildSubject } = {},
+): ScriptHandle[] {
   const repo = { owner: h.owner, repo: h.repo };
   /** Publish the working tree (or only `include`) to the checked-out branch. */
   const publish = (message: string, include?: string[]) => ({
@@ -67,10 +101,10 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
             name: "bash",
             args: {
               command: [
-                `mkdir -p ${DIR}`,
+                `mkdir -p ${subject.dir}`,
                 `printf '#!/usr/bin/env bash\\nset -euo pipefail\\nnode --test\\n' > .git/lastlight-gate.sh`,
-                `printf '# Guardrails report\\n\\n- install: none needed\\n- test: node --test\\n' > ${DIR}/guardrails-report.md`,
-                `printf 'current_phase: guardrails\\nguardrails_status: GATE_PENDING\\n' > ${DIR}/status.md`,
+                `printf '# Guardrails report\\n\\n- install: none needed\\n- test: node --test\\n' > ${subject.dir}/guardrails-report.md`,
+                `printf 'current_phase: guardrails\\nguardrails_status: GATE_PENDING\\n' > ${subject.dir}/status.md`,
                 "node --test > /tmp/e2e-gate.log 2>&1; echo EXIT=$?",
               ].join(" && "),
             },
@@ -79,7 +113,7 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
         usage: usage(2000, 120),
       },
       {
-        toolCalls: [publish(`docs: guardrails check for #${ISSUE.number}`, [".lastlight"])],
+        toolCalls: [publish(`docs: guardrails check for ${subject.ref}`, [".lastlight"])],
         usage: usage(2200, 40),
         expect: (ctx) => {
           if (!JSON.stringify(ctx.toolResults).includes("EXIT=0")) throw new Error("repo tests did not pass in guardrails");
@@ -93,7 +127,7 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
           {
             name: "write",
             args: {
-              path: `${DIR}/architect-plan.md`,
+              path: `${subject.dir}/architect-plan.md`,
               content: [
                 "# Architect plan",
                 "",
@@ -115,8 +149,8 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
         ],
         usage: usage(3000, 300),
       },
-      { toolCalls: [publish(`docs: architect plan for #${ISSUE.number}`, [".lastlight"])], usage: usage(3300, 40) },
-      { text: `Branch ${BRANCH}. Plan: add multiply() to src/math.js with a test.`, usage: usage(3400, 40), expect: published },
+      { toolCalls: [publish(`docs: architect plan for ${subject.ref}`, [".lastlight"])], usage: usage(3300, 40) },
+      { text: `Branch ${subject.branch}. Plan: add multiply() to src/math.js with a test.`, usage: usage(3400, 40), expect: published },
     ]),
     registerScript("executor", [
       {
@@ -147,14 +181,14 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
           {
             name: "bash",
             args: {
-              command: `node --test > /tmp/e2e-gate.log 2>&1; echo EXIT=$? && printf '# Executor summary\\n\\nAdded multiply() + test. node --test: pass\\n' > ${DIR}/executor-summary.md`,
+              command: `node --test > /tmp/e2e-gate.log 2>&1; echo EXIT=$? && printf '# Executor summary\\n\\nAdded multiply() + test. node --test: pass\\n' > ${subject.dir}/executor-summary.md`,
             },
           },
         ],
         usage: usage(4400, 80),
       },
       {
-        toolCalls: [publish(`feat: implement #${ISSUE.number}`)],
+        toolCalls: [publish(`feat: implement ${subject.ref}`)],
         usage: usage(4600, 40),
         expect: (ctx) => {
           if (!JSON.stringify(ctx.toolResults).includes("EXIT=0")) throw new Error("tests failed after the executor's edit");
@@ -173,10 +207,10 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
             {
               name: "write",
               args: {
-                path: `${DIR}/reviewer-verdict.md`,
+                path: `${subject.dir}/reviewer-verdict.md`,
                 content: fixCycle
-                ? `# Reviewer Verdict — Issue #${ISSUE.number}\n\nVERDICT: REQUEST_CHANGES\n\n## Summary\nmultiply() lacks a JSDoc comment matching add().\n\n## Issues\n### Important\n- Document multiply().\n`
-                : `# Reviewer Verdict — Issue #${ISSUE.number}\n\nVERDICT: APPROVED\n\n## Summary\nmultiply() matches add().\n`,
+                ? `# Reviewer Verdict — Issue ${subject.ref}\n\nVERDICT: REQUEST_CHANGES\n\n## Summary\nmultiply() lacks a JSDoc comment matching add().\n\n## Issues\n### Important\n- Document multiply().\n`
+                : `# Reviewer Verdict — Issue ${subject.ref}\n\nVERDICT: APPROVED\n\n## Summary\nmultiply() matches add().\n`,
               },
             },
           ],
@@ -185,7 +219,7 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
             if (!JSON.stringify(ctx.toolResults).includes("src/math.js")) throw new Error("reviewer diff did not show src/math.js");
           },
         },
-        { toolCalls: [publish(`review: verdict for #${ISSUE.number}`, [".lastlight"])], usage: usage(5300, 40) },
+        { toolCalls: [publish(`review: verdict for ${subject.ref}`, [".lastlight"])], usage: usage(5300, 40) },
         {
           text: fixCycle ? "VERDICT: REQUEST_CHANGES\n\nmultiply() needs a doc comment." : "VERDICT: APPROVED\n\nmultiply() matches add().",
           usage: usage(5400, 40),
@@ -206,10 +240,10 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
               {
                 name: "bash",
                 args: {
-                  command: `printf '\\n## Re-review after Fix Cycle 1\\n\\nVERDICT: APPROVED\\n' >> ${DIR}/reviewer-verdict.md`,
+                  command: `printf '\\n## Re-review after Fix Cycle 1\\n\\nVERDICT: APPROVED\\n' >> ${subject.dir}/reviewer-verdict.md`,
                 },
               },
-              publish(`review: re-review after fix cycle 1 for #${ISSUE.number}`, [".lastlight"]),
+              publish(`review: re-review after fix cycle 1 for ${subject.ref}`, [".lastlight"]),
             ],
             usage: usage(5700, 80),
             expect: (ctx) => {
@@ -241,13 +275,13 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
             {
               name: "bash",
               args: {
-                command: `node --test > /tmp/e2e-gate.log 2>&1; echo EXIT=$? && printf '\\n## Fix Cycle 1\\n\\nDocumented multiply().\\n' >> ${DIR}/executor-summary.md`,
+                command: `node --test > /tmp/e2e-gate.log 2>&1; echo EXIT=$? && printf '\\n## Fix Cycle 1\\n\\nDocumented multiply().\\n' >> ${subject.dir}/executor-summary.md`,
               },
             },
           ],
           usage: usage(6200, 60),
         },
-        { toolCalls: [publish(`fix: address review feedback for #${ISSUE.number} (cycle 1)`)], usage: usage(6300, 40) },
+        { toolCalls: [publish(`fix: address review feedback for ${subject.ref} (cycle 1)`)], usage: usage(6300, 40) },
         { text: "Added the doc comment; node --test passes.", usage: usage(6400, 30), expect: published },
       ]),
         ]
@@ -259,10 +293,10 @@ export function registerBuildScripts(h: { owner: string; repo: string }, { fixCy
             name: "github_create_pull_request",
             args: {
               ...repo,
-              head: BRANCH,
+              head: subject.branch,
               base: "main",
-              title: `Add multiply helper (#${ISSUE.number})`,
-              body: `Closes #${ISSUE.number}\n\n## Summary\n- add multiply()\n\n## Test results\nnode --test: pass\n`,
+              title: `Add multiply helper (${subject.ref})`,
+              body: `${subject.link}\n\n## Summary\n- add multiply()\n\n## Test results\nnode --test: pass\n`,
             },
           },
         ],

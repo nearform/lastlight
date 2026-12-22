@@ -20,6 +20,7 @@ import type {
 export interface ExaOptions {
   apiKey: string;
   fetchImpl?: FetchImpl;
+  /** API base URL override, e.g. a credential gateway. */
   baseUrl?: string;
 }
 
@@ -43,7 +44,7 @@ interface ExaContentsResponse {
 
 export function createExaProvider(options: ExaOptions): Provider {
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchImpl);
-  const baseUrl = options.baseUrl ?? "https://api.exa.ai";
+  const baseUrl = (options.baseUrl ?? "https://api.exa.ai").replace(/\/+$/, "");
 
   return {
     name: "exa",

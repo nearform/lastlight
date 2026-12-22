@@ -57,7 +57,7 @@ A **guard** (`defineGuard`, `src/workflows/triggers/`) narrows a matcher with
 policy the event alone cannot express — `issueIsQuestion` / `issueIsWork`,
 `autonomyStage`, `reviewRequestLabel`, `requestedFromBot`, `dependencyPr` /
 `notDependencyPr`, the retry pair, `reporterRetriage`, `securityScanSummary`,
-the Slack repo-target guards, `oneExplorationPerTicket` (Jira) — and returns run (with extra context), skip with
+the Slack repo-target guards, `oneExplorationPerTicket` and `oneBuildPerTicket` (Jira: one active run of the workflow per ticket), `oneBuildPerIssue` and `slackBuildTarget` (one build per GitHub issue, #633) — and returns run (with extra context), skip with
 a reason, or a reply. Guards share one memoised `EventFacts` per event, so a
 classifier call is made at most once whatever number of guards ask. A guard
 that **throws** skips its own candidate only (logged at warn with the
@@ -153,14 +153,17 @@ instead. Only the configured handle matches — there is no legacy fallback (see
 | `comment.created` matching `@last-light verify <claim>` | `skill: verify` | Text after the keyword becomes `commentBody`; works on issues + PRs |
 | `comment.created` matching `@last-light qa-test <target>` | `skill: qa-test` | Text after the keyword becomes `commentBody`; works on issues + PRs |
 | `comment.created` matching `@last-light demo <notes>` | `skill: demo` | Text after the keyword becomes `commentBody`; works on issues + PRs |
-| `comment.created` on issue with `security-scan` label | `skill: security-feedback` | Overrides classifier — every comment on a scan summary issue is feedback |
+| `comment.created` on an issue, classified BUILD | `skill: build` (`github.issue_build`), or a reply | `build`'s `intent build in=issue`, guarded by `oneBuildPerIssue`: with a build already queued, running or paused at a gate under `owner/repo#N`, a reply pointing at it instead (#633). A second build would delete the first one's checkout (`per-target-recreate`) and push to its branch |
+| `comment.created` on issue with `security-scan` label, opened by the bot | `skill: security-feedback` | Overrides classifier — every comment on a scan summary issue is feedback. An issue anyone else opened is not a summary, whatever its labels (`securityScanSummary`) |
 | `@last-light`-mention on a Dependabot / Renovate PR | classifier → `dependabot-ci-fix` (red) / `dependabot-pr-merge` (green) | For a dependency-authored PR the router fetches the PR + `getChecksConclusion` and passes `prAuthor` + `checksState` to the classifier, so an ambiguous "@bot can you look at this?" routes like the webhooks would. Gated on the cheap author predicate (`isDependencyPr`: the PR's author is in `dependencies.botLogins`; the title is not consulted) and best-effort — a fetch failure or an explicit "review this" falls back to normal classification. Needs `github` in `RouterDeps` |
 | `message` with pending reply gate on this Slack thread | `skill: explore-reply` | Same short-circuit as GitHub |
 | `message` classified APPROVE / REJECT | `skill: approval-response` | A typed `approve` / `reject [reason]` (with or without the @mention) names no run, repo or issue: the context carries the thread (`channelId`, `threadId`, the `slack:` `triggerId`), and the dispatcher resolves the gate of the run reporting to that thread — one keyed on it, or one keyed on an issue that stored it (`approvals.getPendingForSlackThread`). Both engines. Until the thread was passed, every one answered "No pending approval found." |
-| `message` classified BUILD with a managed repo | `skill: build` (`slack.build`) | The thread is the **requester**, the issue the **subject** (`docs/plans/jira-connector.md` §10): the context carries `channelId` / `threadId` but no `slack:` trigger, so the run keys on `owner/repo#N` (dedup, `@bot approve` on the issue), its plain messages go to the issue, and its checklist and approval note — with Approve/Reject buttons — reach the thread as well (`notify/transport-for.ts`). The dispatcher acks the start; a build parked at a gate posts no "Build cycle complete."; a durable run's closing line goes to the thread |
+| `message` classified BUILD with a managed repo | `skill: build` (`slack.build`) | The thread is the **requester**, the issue the **subject** (`docs/plans/jira-connector.md` §10): the context carries `channelId` / `threadId` but no `slack:` trigger, so the run keys on `owner/repo#N` (dedup, `@bot approve` on the issue), its plain messages go to the issue, and its checklist and approval note — with Approve/Reject buttons — reach the thread as well (`notify/transport-for.ts`). The dispatcher acks the start; a build parked at a gate posts no "Build cycle complete."; a durable run's closing line goes to the thread. Guarded by `slackBuildTarget`: the repo check, then `oneBuildPerIssue` for the issue the message names |
 | `pr_review.submitted` / `pr_review_comment.created` | `ignore` | "not yet handled" — placeholder |
 | `ticket.comment` with pending reply gate, in the waiting run's thread | `skill: explore-reply` | Same short-circuit as GitHub, with no mention needed; a comment elsewhere on the ticket is routed as any comment is |
 | `ticket.comment` without a bot mention | `ignore` | reason: "comment doesn't mention the bot". The connector passes such a comment on only while the ticket has a pending reply gate |
+| `ticket.comment` matching `@last-light approve\|reject [reason]` | `skill: approval-response` | A typed command, as on GitHub: the mention directly followed by the verb (the connector writes Jira's account mention as `@<handle>`), anywhere on the ticket, ahead of screening and classification. The gate is found by the ticket's `jira:` trigger id (`getPendingByTrigger`, which returns only `approve` gates, never an exploration's question), and the activity log records the decision as made from Jira. Nothing else is a decision: "looks good, go ahead" is classified like any mention |
+| `ticket.comment` classified BUILD | `skill: build`, or a reply | `build`'s `intent build in=jira`, guarded by `oneBuildPerTicket`: with a build live on the ticket, a reply linking its thread instead. No issue number, so the dispatcher's generic path, not `handleBuild`. The ticket follows the build (`engine/jira/sync.ts`, plan §8) |
 | `ticket.comment` classified EXPLORE | `skill: explore`, or a reply | `explore`'s `intent explore in=jira`, guarded by `oneExplorationPerTicket`: with one in progress on the ticket, a reply linking its thread instead (the reply gate's lookup takes a ticket's newest gate) |
 | `ticket.comment` classified CHAT / QUESTION / STATUS | `skill: issue-comment` | The shared reply process (`docs/plans/jira-connector.md` §10a), with read-only GitHub access on a Jira run |
 | `ticket.comment`, any other intent | `reply` | "`<intent>` isn't available from Jira yet" |
@@ -181,8 +184,10 @@ deps.db.getPendingReplyGateByTrigger(triggerId)
 `"slack:${teamId}:${channelId}:${threadId}"` for Slack messages and
 `"jira:${site}:${key}"` for a Jira ticket comment. If a paused workflow is
 waiting on this conversation, the comment becomes the next loop
-iteration's input — no `@last-light` mention required, no maintainer
-check, no classifier call. On Jira only a comment in the waiting run's
+iteration's input — no `@last-light` mention required, no classifier call.
+On GitHub only the issue's author or a maintainer (`MAINTAINER_ROLES`) answers
+it, as only a maintainer could start the run; anyone else's comment skips the
+short-circuit, routes as any comment does, and leaves the gate waiting. On Jira only a comment in the waiting run's
 thread counts (a ticket can hold other threads); one elsewhere is routed as
 any comment is. This is the mechanism that lets the explore workflow have a
 natural back-and-forth with a human.
@@ -697,7 +702,13 @@ it would make it read as having served the ask it was written to defer.
   resolved our thread (matched 1-to-1 by our leading `<!-- lastlight:fp ... -->`
   comment marker preferring the newest thread, else for unmarked threads by
   file plus non-ambiguous `diffHunk` excerpt, line/span for `inline` entries,
-  or title — never a reply). Closed entries survive exactly the round that
+  or title — never a reply). A maintainer here is the thread's GraphQL `resolvedBy`
+  with write access (`GET …/collaborators/{user}/permission`: admin or
+  write) who is not the PR's author; GitHub lets an author resolve any
+  thread on their own PR, so an author-resolved (or unknown-resolver)
+  thread leaves the finding open and the APPROVE floor in place
+  (`trustedThreadResolvers` in `post-review.ts`). The same rule decides
+  whether a re-review summary may call the PR good to merge. Closed entries survive exactly the round that
   closed them;
   open and withheld ones are never aged out (a hard cap drops withheld first
   and sets `truncated`). It is not marked stale by a push: a moved head means
@@ -707,8 +718,12 @@ it would make it read as having served the ask it was written to defer.
   at run time from the persisted snapshot (`reviewLedgerContext`) and never
   stored in `context` a second time; and the "Addressed / Still open" lines
   `post-review` opens the summary with. Bounded: 80 findings, 151 units, and
-  30 000 characters of line hashes (6 base64url characters per line; over
-  the cap the largest files drop out and fall back to the unit-level check).
+  110 000 characters of line hashes (5 000 lines at 22 base64url characters
+  per line — 132 bits of sha256 over the line's path, text and nearest
+  non-trivial neighbours; over the cap the largest files drop out and fall
+  back to the unit-level check). The ledger stamps the hash format
+  (`linesFormat`); line hashes from a ledger without the current format are
+  never handed to the next review, so they cannot match a current hash.
 
 - **`closes` and `changedFiles`** are the two fields that are *not* resolved
   with the rest of the snapshot, and the exception is deliberate. They feed
@@ -1100,6 +1115,36 @@ Two consequences worth stating outright:
   on every degraded or truncated read, which dispatches. It is `skip` and not
   `defer` because no future event turns *this* delta into a review. The check
   run is the one place this skip is not silent — see `carried-over` below.
+  Three further limits keep the skip honest. **Ancestry:** the delta counts
+  only when the reviewed SHA is an ancestor of the new head (compare `status`
+  `ahead`, `GitHubClient.getChangedPathsBetween`, which lists a renamed or
+  copied file under its old path as well as its new one); a force-push to a
+  diverged history yields `null` and a full review. **Never generated:** patterns match
+  full repo-relative paths only (a linear segment-wise matcher,
+  `src/engine/generated-paths.ts`), and `isNeverGeneratedPath` excludes
+  `.github/`, scripts (`*.sh`, `*.ps1`, `*.bat`, …), `Dockerfile*`,
+  `*.Dockerfile`, Makefiles and Makefile templates, build scripts and files
+  (`configure`, `gradlew`, `mvnw`, CMake, Bazel, Meson), `.gitmodules`, other
+  CI/install config (including Drone, Cirrus, Woodpecker, CodeBuild), the install
+  manifests (`package.json`, `go.mod`, `Cargo.toml`, `pyproject.toml`,
+  `requirements*.txt`, `Gemfile`, `*.gemspec`, `composer.json`, `pom.xml`,
+  `build.gradle*`, `*.csproj`, toolchain pins such as `.tool-versions`, …)
+  and any source, markup or compiled file by extension (`.ts`, `.js`, `.py`,
+  `.go`, `.html`, `.wasm`, …) whatever the config says or the file name
+  claims. **Lockfiles under an APPROVE:** a lockfile is recognised broadly
+  (`isLockfilePath`: `*.lock`, `*.lockb`, `*.lockfile`, `*.resolved` such as
+  SwiftPM's `Package.resolved`, `*-lock.json|yaml|yml`, `go.sum`,
+  `go.work.sum`, `Manifest.toml`, `conda-lock.yml`, …) so an unsupported one
+  still blocks the carry-over; when the prior review is an APPROVE
+  and the delta holds a lockfile, `resolvePrState` runs the deterministic
+  check in `src/engine/lockfile-delta.ts` (npm v2/v3, pnpm v6+, yarn classic
+  and berry; base and head blobs read through `GitHubClient.getFileAtRef`,
+  8 MiB cap) into `PrState.lockfileDeltaCheck`: every changed resolved URL
+  must use an origin the base lockfile already used, and every changed package
+  must also have changed in a `package.json` in the same delta (and since a
+  `package.json` is never generated, such a delta gets a full review anyway).
+  Anything else (`null`, a failure, an unsupported lockfile) dispatches. CHANGES_REQUESTED
+  and COMMENT verdicts carry over without the check.
 - **A merge from the base is not a new change** (issue #378). The gate above
   asks whether the delta since our last review is all derived output, and a
   merge push defeats it structurally: the last reviewed SHA is an ancestor of
@@ -1111,7 +1156,8 @@ Two consequences worth stating outright:
   line the author wrote. So the resolver asks the other question directly:
   **is the PR's own three-dot diff `base...head` byte-identical to the one we
   reviewed?** `GitHubClient.getPrDiffFingerprint` hashes the ordered
-  filename + patch list from the same compare endpoint, at both head SHAs, and
+  list of each file's path, status, previous path, result blob sha and patch
+  from the same compare endpoint, at both head SHAs, and
   `PrState.prDiffUnchangedSinceLastReview` is `true` only when the two agree.
   That covers a clean merge from the base, a rebase that preserves the tree and
   an empty force-push, and it correctly *fails* when the base touched a file the
@@ -1178,7 +1224,13 @@ The fix is durability, not routing (`src/engine/review-check.ts`):
    and a ninth terminal path cannot be added without one.
 
 The conclusion is read from the review we actually **posted** at that head
-SHA, not from the run's exit code: a `succeeded` run that legitimately
+SHA, not from the run's exit code: the review id this run recorded posting
+(`review.post` in the review record, `ownRecordedReviewIds` in
+`src/workflows/handlers/review-record.ts`), fetched by id
+(`GitHubClient.getPullRequestReview`) and counted only when its `commit_id`
+is the check's head. The bot's newest review on the head is never read, so a
+review another run posted, or one the harness never recorded, cannot set the
+check; with no recorded review the check is `neutral`. A `succeeded` run that legitimately
 skipped must not claim an approval it never gave. `neutral` is the honest
 answer whenever there is no verdict, and branch protection treats it as
 passing, so a review that failed to run never blocks a merge on its own.
@@ -1438,8 +1490,8 @@ unchanged.
   `routeEvent`. Keeping it out is what lets the route playground run the
   real router with no DB and no GitHub client.
 - **Reply gate beats mention parsing.** If the DB says a workflow is
-  waiting on this thread, the comment goes there — regardless of
-  whether it mentions the bot, contains a slash command, or anything
+  waiting on this thread, the comment of the issue's author or a
+  maintainer goes there — regardless of whether it mentions the bot, contains a slash command, or anything
   else. The natural-language continuation is the point.
 - **Maintainer gate is a *router* decision.** Workflows assume their
   caller has been authorized. A re-implementation that lets non-

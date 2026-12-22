@@ -1,42 +1,25 @@
 import { PassThrough } from "node:stream";
 import type { Log } from "@kubernetes/client-node";
+import { createLineSplitter } from "../line-splitter.js";
 
 /** Stream a pod's stdout (follow) and forward complete lines. Resolves when the
- *  log stream closes (pod terminated). Mirrors the docker adapter's line buffer. */
+ *  log stream closes (pod terminated). Lines are capped (`line-splitter.ts`):
+ *  the pod's output is sandbox-controlled. */
 export function streamPodLog(
   log: Log,
   namespace: string,
   pod: string,
   container: string,
   onLine: (line: string) => void,
+  opts?: { maxLineChars?: number },
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const stream = new PassThrough();
-    let buf = "";
+    const splitter = createLineSplitter(onLine, opts);
     stream.setEncoding("utf-8");
-    stream.on("data", (chunk: string) => {
-      buf += chunk;
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        if (line.length > 0) {
-          try {
-            onLine(line);
-          } catch {
-            /* swallow listener errors */
-          }
-        }
-      }
-    });
+    stream.on("data", (chunk: string) => splitter.push(chunk));
     stream.on("end", () => {
-      if (buf.length > 0) {
-        try {
-          onLine(buf);
-        } catch {
-          /* swallow listener errors */
-        }
-      }
+      splitter.flush();
       resolve();
     });
     stream.on("error", reject);

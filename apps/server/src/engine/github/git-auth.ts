@@ -132,6 +132,32 @@ export async function refreshGitAuth(config: {
   return token;
 }
 
+/**
+ * Revoke an installation token (`DELETE /installation/token`, authenticated
+ * by the token itself), so a copy taken during a phase stops working when
+ * the phase ends rather than when GitHub expires it (about an hour). Best
+ * effort: answers whether GitHub accepted it, never throws. Skipped (false)
+ * under `LASTLIGHT_WRITE_GLOBAL_GIT=1`, where the token was also written into
+ * the global git config the harness user relies on.
+ */
+export async function revokeInstallationToken(token: string, opts: { baseUrl?: string; fetchImpl?: typeof fetch } = {}): Promise<boolean> {
+  if (!token || shouldWriteGlobalGitConfig()) return false;
+  const doFetch = opts.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch(`${(opts.baseUrl ?? "https://api.github.com").replace(/\/+$/, "")}/installation/token`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+    });
+    // 401: already expired or revoked — the end state holds.
+    if (res.ok || res.status === 401) return true;
+    log.warn("Could not revoke a phase token", { status: res.status });
+    return false;
+  } catch (err) {
+    log.warn("Could not revoke a phase token", { err });
+    return false;
+  }
+}
+
 // ── Internal ────────────────────────────────────────────────────────
 
 async function getInstallationToken(config: {

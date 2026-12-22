@@ -1,11 +1,6 @@
-import {
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { lstatSync } from "node:fs";
+import { basename, join, posix } from "node:path";
+import { isSafeRelPath, listAgentDir, readAgentText, writeAgentFile } from "../../sandbox/agent-fs.js";
 import { GitHubClient } from "../../engine/github/github.js";
 import {
   anchorFindings,
@@ -19,6 +14,7 @@ import {
   unknownImpact,
   internalJargon,
   worstAxis,
+  normalizeReviewEvent,
   type AttentionBoundary,
   type DiffFile,
   type InlineComment,
@@ -35,6 +31,7 @@ import {
   resolveReviewPost,
   type HeadReview,
 } from "../../engine/pr-decisions.js";
+import { newReviewNonce, reviewIntentNonce, withReviewIntentMarker } from "../../engine/github/review-intent-marker.js";
 import { logger } from "../../logging/logger.js";
 import { chat, type ChatFunction } from "../../engine/llm.js";
 import { writePostedSummary } from "../../engine/github/review-summary.js";
@@ -54,8 +51,26 @@ import {
 } from "../../engine/review-ledger.js";
 import { resolveHostRepoDir } from "./host-repo-dir.js";
 import { hostGit, sanitizeAgentGitDir } from "../../sandbox/host-git.js";
+import type { ReviewRecorder, ReviewRecordView } from "./review-record.js";
+import { ROGUE_REVIEW_DISMISS_MESSAGE } from "./review-guard.js";
 
 const log = logger("post-review");
+
+/**
+ * The review pipeline's output dir, relative to the host checkout. The checkout
+ * is the PR's and the agent's, so every read, write and listing under it goes
+ * through `sandbox/agent-fs.ts`.
+ */
+const PR_REVIEW_REL = ".lastlight/pr-review";
+/** Most bytes of one pipeline document (findings.json, units.json, a hypotheses file) read into the harness. */
+const REVIEW_DOC_MAX_BYTES = 32 * 1024 * 1024;
+/**
+ * Most `hypotheses/*.jsonl` files (one per survey family; a review has a
+ * handful) and most bytes across them that one review reads. A file left out
+ * credits no clean discharge, which leaves its findings on the confidence path.
+ */
+const HYPOTHESIS_MAX_FILES = 64;
+const HYPOTHESIS_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import type { TemplateContext } from "lastlight-workflow-engine";
 import type { WorkflowStateStore } from "lastlight-workflow-engine";
@@ -80,6 +95,12 @@ export interface PostReviewRunScope {
    * (a YAML run): the boot config, read where each guard needs it.
    */
   reviewPolicy?: PostReviewPolicy;
+  /**
+   * The harness's review record for this PR (`review-record.ts`). With it the
+   * plan takes only a recorded review on the head as one of ours; without it
+   * (no state DB) any review by the bot's account there counts.
+   */
+  readRecord?: () => Promise<Pick<ReviewRecordView, "postedIds">>;
 }
 
 /** The `review:` leaves `post-review` reads. */
@@ -136,7 +157,7 @@ export function isRereview(latest: { sha: string } | null, headSha: string | und
  * `must-fix` or `worth-mentioning` — the same bar `hasStillOpen` holds.
  */
 export async function openBotThreads(
-  github: Pick<GitHubClient, "getPullRequestDiscussion">,
+  github: Pick<GitHubClient, "getPullRequestDiscussion" | "getCollaboratorPermission">,
   owner: string,
   repo: string,
   prNumber: number,
@@ -146,15 +167,49 @@ export async function openBotThreads(
   const bot = botLogin.replace(/\[bot\]$/, "");
   try {
     const d = await github.getPullRequestDiscussion(owner, repo, prNumber);
+    const trusted = await trustedThreadResolvers(github, owner, repo, d);
     const open = d.threads.some((t) => {
       const first = t.comments[0];
-      return !t.isResolved && !t.isOutdated && !!first?.isBot && first.author === bot;
+      const closed = t.isResolved && !!t.resolvedBy && trusted.has(t.resolvedBy.toLowerCase());
+      return !closed && !t.isOutdated && !!first?.isBot && first.author === bot;
     });
     return open || d.threadsTruncated;
   } catch (err: unknown) {
     log.warn("Could not read review threads — not calling the re-review good to merge", { owner, repo, prNumber, err });
     return true;
   }
+}
+
+/** Repository permissions whose holder may close one of our findings by resolving its thread. */
+const RESOLVER_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+/**
+ * Who, among the people who resolved a thread on this PR, may close one of
+ * our findings that way (lowercased logins): write access to the repository,
+ * and not the PR's author — GitHub lets an author resolve any thread on their
+ * own PR, so an author's resolution is not a maintainer's word. With the
+ * author unknown nobody qualifies; a permission read that fails counts as none.
+ */
+export async function trustedThreadResolvers(
+  github: Pick<GitHubClient, "getCollaboratorPermission">,
+  owner: string,
+  repo: string,
+  discussion: { prAuthor?: string; threads: ReadonlyArray<{ isResolved: boolean; resolvedBy?: string | null }> },
+): Promise<Set<string>> {
+  const trusted = new Set<string>();
+  const author = discussion.prAuthor?.toLowerCase();
+  if (!author) return trusted;
+  const resolvers = new Set(
+    discussion.threads
+      .filter((t) => t.isResolved && t.resolvedBy)
+      .map((t) => t.resolvedBy!.toLowerCase())
+      .filter((login) => login !== author),
+  );
+  for (const login of resolvers) {
+    const permission = await github.getCollaboratorPermission(owner, repo, login).catch(() => null);
+    if (permission && RESOLVER_PERMISSIONS.has(permission)) trusted.add(login);
+  }
+  return trusted;
 }
 
 /** The run-scratch key the coverage record rides under, beside the ledger (issue #429). */
@@ -213,10 +268,12 @@ export function markAlreadyRaised(doc: ReviewFindingsDoc, ledger: ReviewLedger):
  * union of its units' line hashes — what the next review scopes and gates
  * against. `null` when there is no readable document.
  */
-export function readLedgerUnits(file: string): { units: LedgerUnit[]; lines: Record<string, string> } | null {
+export function readLedgerUnits(root: string, rel: string): { units: LedgerUnit[]; lines: Record<string, string> } | null {
   try {
+    const text = readAgentText(root, rel, { maxBytes: REVIEW_DOC_MAX_BYTES });
+    if (text === undefined) return null;
     const units = (
-      JSON.parse(readFileSync(file, "utf8")) as { units?: { key?: unknown; contentSha?: unknown; file?: unknown; lineHashes?: unknown }[] }
+      JSON.parse(text) as { units?: { key?: unknown; contentSha?: unknown; file?: unknown; lineHashes?: unknown }[] }
     ).units;
     if (!Array.isArray(units) || units.length === 0) return null;
     const seen = new Map<string, LedgerUnit>();
@@ -242,9 +299,11 @@ export function readLedgerUnits(file: string): { units: LedgerUnit[]; lines: Rec
  * `review-coverage.json`, compacted for the run row: the totals, the carried
  * count, the uninvestigated keys, and per unit only what the dashboard draws.
  */
-export function readCoverageSummary(file: string): Record<string, unknown> | null {
+export function readCoverageSummary(root: string, rel: string): Record<string, unknown> | null {
   try {
-    const c = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const text = readAgentText(root, rel, { maxBytes: REVIEW_DOC_MAX_BYTES });
+    if (text === undefined) return null;
+    const c = JSON.parse(text) as Record<string, unknown>;
     if (c.version !== 1) return null;
     const units = Array.isArray(c.units) ? (c.units as Record<string, unknown>[]) : [];
     return {
@@ -337,9 +396,12 @@ function isCleanDischarge(row: unknown): boolean {
  * models pretty-print their rows; a line reader dropped them). A torn final
  * line on a killed run is normal and consumes no ordinal. Keep the two in step.
  */
-export function parseJsonlRows(text: string): unknown[] {
+export function parseJsonlRows(text: string, stats?: { scanned: number }): unknown[] {
   const rows: unknown[] = [];
   let pos = 0;
+  // One budget for every recovery scan, as code-facts' JSONL_RECOVERY_SCAN_FACTOR.
+  const total = JSONL_RECOVERY_SCAN_FACTOR * text.length;
+  const budget = { left: total };
   while (pos < text.length) {
     const newline = text.indexOf("\n", pos);
     const lineEnd = newline === -1 ? text.length : newline;
@@ -357,7 +419,7 @@ export function parseJsonlRows(text: string): unknown[] {
       /* not a row on its own — try it as the start of a span */
     }
     const start = pos + raw.length - raw.trimStart().length;
-    const end = text[start] === "{" || text[start] === "[" ? closingIndex(text, start) : -1;
+    const end = text[start] === "{" || text[start] === "[" ? closingIndex(text, start, budget) : -1;
     if (end !== -1) {
       try {
         rows.push(JSON.parse(text.slice(start, end)) as unknown);
@@ -369,14 +431,26 @@ export function parseJsonlRows(text: string): unknown[] {
     }
     pos = lineEnd + 1; // unreadable: consumes no ordinal, and never the next line
   }
+  if (stats) stats.scanned = total - budget.left;
   return rows;
 }
 
-/** Where the value opening at `start` closes, or -1 if the text ends first. */
-function closingIndex(text: string, start: number): number {
+/**
+ * Characters the recovery scans of one file may read in total, per character
+ * of the file. Each failed line re-scans from its own opener, so without it a
+ * file of unclosed `{` lines costs the square of its length.
+ */
+const JSONL_RECOVERY_SCAN_FACTOR = 8;
+
+/**
+ * Where the value opening at `start` closes, or -1 if the text ends first or
+ * `budget.left` runs out; every character read is taken off `budget.left`.
+ */
+function closingIndex(text: string, start: number, budget: { left: number }): number {
   let depth = 0;
   let inString = false;
-  for (let i = start; i < text.length; i += 1) {
+  const stop = Math.min(text.length, start + budget.left);
+  for (let i = start; i < stop; i += 1) {
     const ch = text[i];
     if (inString) {
       if (ch === "\\") i += 1;
@@ -385,9 +459,13 @@ function closingIndex(text: string, start: number): number {
     else if (ch === "{" || ch === "[") depth += 1;
     else if (ch === "}" || ch === "]") {
       depth -= 1;
-      if (depth === 0) return i + 1;
+      if (depth === 0) {
+        budget.left -= i + 1 - start;
+        return i + 1;
+      }
     }
   }
+  budget.left -= stop - start;
   return -1;
 }
 
@@ -416,13 +494,15 @@ function closingIndex(text: string, start: number): number {
  * drifted from the ledger's would mis-resolve every later citation in the file.
  */
 export function readCleanDischarges(
-  dir: string,
+  root: string,
+  relDir = "",
 ): ReadonlySet<string> | undefined {
+  const hypotheses = relDir ? `${relDir}/hypotheses` : "hypotheses";
   let files: string[];
   try {
-    files = readdirSync(join(dir, "hypotheses"))
-      .filter((f) => f.endsWith(".jsonl"))
-      .sort();
+    const names = listAgentDir(root, hypotheses);
+    if (names === undefined) return undefined;
+    files = names.filter((f) => f.endsWith(".jsonl")).sort().slice(0, HYPOTHESIS_MAX_FILES);
   } catch {
     // No `hypotheses/` directory — the surveys never ran. Not an empty set:
     // "nobody looked" and "looked, found none clean" are different facts.
@@ -434,11 +514,18 @@ export function readCleanDischarges(
   /** A model-declared id → every canonical id claiming it. */
   const claims = new Map<string, string[]>();
 
+  let bytesLeft = HYPOTHESIS_MAX_TOTAL_BYTES;
   for (const file of files) {
+    if (bytesLeft <= 0) break; // the files past the budget credit nothing
     const family = basename(file, ".jsonl");
     let rows: unknown[];
     try {
-      rows = parseJsonlRows(readFileSync(join(dir, "hypotheses", file), "utf8"));
+      const text = readAgentText(root, `${hypotheses}/${file}`, {
+        maxBytes: Math.min(REVIEW_DOC_MAX_BYTES, bytesLeft),
+      });
+      if (text === undefined) continue;
+      bytesLeft -= Buffer.byteLength(text);
+      rows = parseJsonlRows(text);
     } catch {
       continue; // unreadable file — the other families still count
     }
@@ -546,62 +633,158 @@ export type ReviewPublishResult =
 
 /**
  * Has THIS run's review already landed on the plan's head? Read off GitHub
- * just now, through the same {@link resolveReviewPost} the plan asked: a
- * review of ours on the head that the dispatch snapshot did not see is
- * ours. Null = post (no head to key on, or nothing new there); a failed
- * read is null too — the same fail-open direction the plan's own check takes.
+ * just now. With a review record (`nonces` from this run's intents), the
+ * answer is the one standing (not dismissed) review on the head whose body
+ * carries one of those nonces (`review-intent-marker.ts`), and only when its
+ * state is the event this run planned. More than one such review, or one of
+ * another event, means the marker was copied (it is public once the review
+ * lands): every dismissable one is dismissed and the step fails, so its retry
+ * reads the head again. Nothing else is taken as this run's, so a review
+ * another run's agent submitted under the bot's account is neither recorded
+ * nor allowed to stand in for this run's post. Without a record (no state DB:
+ * an eval), the older rule: a review of ours on the head that the dispatch
+ * snapshot did not see ({@link resolveReviewPost}). Null = post; a failed read
+ * is null too — the same fail-open direction the plan's own check takes.
  */
-async function alreadyPosted(plan: ReviewPostPlan, github: GitHubClient): Promise<string | null> {
+async function alreadyPosted(
+  plan: ReviewPostPlan,
+  github: GitHubClient,
+  nonces: string[] | null,
+): Promise<{ reason: string; id: number | null } | null> {
   if (!plan.headSha) return null;
-  const atHead = await github
+  const history = await github
     .getBotReviewHistory(plan.owner, plan.repo, plan.prNumber, plan.headSha, getRuntimeConfig()?.botLogin)
-    .then((h) => h.atHead)
     .catch(() => null);
-  const post = resolveReviewPost({ atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
-  return post.decision === "skip" ? post.reason : null;
+  if (!history) return null;
+  if (nonces) {
+    const mine = new Set(nonces);
+    // Oldest first: the run's own POST precedes any copy of its marker.
+    const carrying = [...(history.atHeadAll ?? [])].reverse().filter((r) => {
+      const nonce = reviewIntentNonce(r.body);
+      return nonce !== null && mine.has(nonce);
+    });
+    const standing = carrying.filter((r) => String(r.state).toUpperCase() !== "DISMISSED");
+    if (standing.length === 0) return null;
+    // The nonce is public once the review lands, so it alone does not prove
+    // authorship: a match counts only when it is the one standing review that
+    // carries a run nonce and its state is the event this run planned.
+    const expected = new Set([reviewStateOf(plan.review.event), reviewStateOf(plan.bodyOnly.event)]);
+    const own = standing[0]!;
+    if (standing.length === 1 && expected.has(String(own.state).toUpperCase())) {
+      return { reason: `already-posted: this run's ${own.state} is on this head`, id: typeof own.id === "number" ? own.id : null };
+    }
+    await dismissNonceCarriers(plan, github, standing);
+    throw new Error(
+      `post-review: ${standing.length} review(s) on ${plan.headSha.slice(0, 7)} carry this run's nonce but not as one review of the planned event; not recording any of them`,
+    );
+  }
+  const post = resolveReviewPost({ atHead: history.atHead, atDispatch: plan.atDispatch, explicitRequest: plan.explicitRequest });
+  return post.decision === "skip" ? { reason: post.reason, id: null } : null;
+}
+
+/** The `state` GitHub gives a review submitted with `event`. */
+function reviewStateOf(event: ReviewEvent): string {
+  return event === "APPROVE" ? "APPROVED" : event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED";
+}
+
+/**
+ * Dismiss every dismissable review that carries one of the run's nonces when
+ * they cannot be told apart from a copy: none is recorded, so none may stand
+ * with an approval or a change request. A failed dismissal is logged; the
+ * step fails either way and its retry reads the head again.
+ */
+async function dismissNonceCarriers(
+  plan: ReviewPostPlan,
+  github: GitHubClient,
+  reviews: ReadonlyArray<{ id: number | null; state: string }>,
+): Promise<void> {
+  for (const r of reviews) {
+    const state = String(r.state).toUpperCase();
+    if (typeof r.id !== "number" || (state !== "APPROVED" && state !== "CHANGES_REQUESTED")) continue;
+    try {
+      await github.dismissPullRequestReview(plan.owner, plan.repo, plan.prNumber, r.id, ROGUE_REVIEW_DISMISS_MESSAGE);
+    } catch (err) {
+      log.error("Could not dismiss a review that carries this run's nonce", { repo: `${plan.owner}/${plan.repo}`, prNumber: plan.prNumber, reviewId: r.id, err });
+    }
+  }
 }
 
 /**
  * PUBLISH a planned review — idempotently. Before each POST it asks GitHub
- * whether this run's review is already on the head ({@link alreadyPosted},
- * keyed on the head SHA and the dispatch snapshot's review there), so:
+ * whether this run's review is already on the head ({@link alreadyPosted}),
+ * so:
  *
  * - a retry or replay after a crash that landed the POST but not its record
  *   posts nothing (`posted: "already"`);
  * - an inline POST that errored but actually landed is not followed by a
  *   second, body-only copy.
  *
+ * Each POST attempt writes an intent with a fresh nonce first, and the posted
+ * body ends with that nonce. Only an id GitHub returned to this run's POST, or
+ * the id of a review carrying one of this run's nonces, is recorded as posted.
+ *
  * Otherwise the inline review, then on a rejection the body-only fallback;
  * both rejected fails the phase.
  */
-export async function publishReviewPost(plan: ReviewPostPlan, github: GitHubClient): Promise<ReviewPublishResult> {
+export async function publishReviewPost(
+  plan: ReviewPostPlan,
+  github: GitHubClient,
+  record?: ReviewRecorder,
+): Promise<ReviewPublishResult> {
   const { owner, repo, prNumber } = plan;
   const commitId = plan.headSha ?? undefined;
-  const landed = await alreadyPosted(plan, github);
+  // Every review the harness posts is recorded (`review-record.ts`), so the
+  // review guard of another run on this PR leaves it alone. A failed write
+  // throws before or after the POST and the step retries; the retry finds the
+  // review already on the head (by its nonce) and records its id there.
+  const recordPosted = async (id: number | null | undefined): Promise<void> => {
+    if (!record) return;
+    if (typeof id === "number") await record.posted(id, plan.headSha);
+    else log.warn("GitHub returned no id for the posted review; it is not recorded", { repo: `${owner}/${repo}`, prNumber });
+  };
+  const nonces = record ? await record.nonces() : null;
+  const landed = await alreadyPosted(plan, github, nonces);
   if (landed) {
-    log.info("Not posting a review — this run's review is already on the head", { repo: `${owner}/${repo}`, prNumber, reason: landed });
-    return { success: true, summary: `${landed} — ${plan.headSha!.slice(0, 7)}`, posted: "already" };
+    log.info("Not posting a review — this run's review is already on the head", { repo: `${owner}/${repo}`, prNumber, reason: landed.reason });
+    await recordPosted(landed.id);
+    return { success: true, summary: `${landed.reason} — ${plan.headSha!.slice(0, 7)}`, posted: "already" };
   }
+  const nonce = newReviewNonce();
+  await record?.intent(plan.headSha, nonce);
+  const mine = nonces ? [...nonces, nonce] : null;
   try {
-    await github.createPullRequestReview(owner, repo, prNumber, { ...plan.review, commitId });
+    const posted = await github.createPullRequestReview(owner, repo, prNumber, {
+      ...plan.review,
+      body: withReviewIntentMarker(plan.review.body, nonce),
+      commitId,
+    });
+    await recordPosted(posted?.id);
     return { success: true, summary: plan.summary, posted: "inline" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // An error is not proof nothing landed (a timeout after GitHub accepted
     // the review): ask before posting a second copy.
-    const after = await alreadyPosted(plan, github);
+    const after = await alreadyPosted(plan, github, mine);
     if (after) {
-      log.warn("Inline review POST errored but the review landed; not posting the body-only copy", { err, reason: after });
+      log.warn("Inline review POST errored but the review landed; not posting the body-only copy", { err, reason: after.reason });
+      await recordPosted(after.id);
       return { success: true, summary: plan.summary, posted: "inline" };
     }
     log.warn("Inline review POST failed; retrying body-only", { err });
+    let posted: { id: number | null } | undefined;
     try {
-      await github.createPullRequestReview(owner, repo, prNumber, { ...plan.bodyOnly, commitId });
-      return { success: true, summary: plan.bodyOnlySummary, posted: "body-only" };
+      posted = await github.createPullRequestReview(owner, repo, prNumber, {
+        ...plan.bodyOnly,
+        body: withReviewIntentMarker(plan.bodyOnly.body, nonce),
+        commitId,
+      });
     } catch (err2) {
       const msg2 = err2 instanceof Error ? err2.message : String(err2);
+      await record?.failed(plan.headSha);
       return { success: false, error: `post-review: GitHub rejected the review (inline: ${msg}; body-only: ${msg2})` };
     }
+    await recordPosted(posted?.id);
+    return { success: true, summary: plan.bodyOnlySummary, posted: "body-only" };
   }
 }
 
@@ -619,7 +802,7 @@ export async function recordReviewLedger(
 ): Promise<void> {
   if (!ledger || !run.store || !run.workflowId || !hostRepoDir) return;
   try {
-    const coverage = readCoverageSummary(join(hostRepoDir, ".lastlight", "pr-review", "review-coverage.json"));
+    const coverage = readCoverageSummary(hostRepoDir, `${PR_REVIEW_REL}/review-coverage.json`);
     await run.store.runs.mergeScratch(run.workflowId, {
       [REVIEW_LEDGER_SCRATCH_KEY]: ledger,
       ...(coverage ? { [REVIEW_COVERAGE_SCRATCH_KEY]: coverage } : {}),
@@ -684,15 +867,17 @@ export class GitHubPostReviewHandler {
     // it at `.lastlight/pr-review/findings.json` relative to the repo cwd; the
     // workspace persists on the host between phases (see sandbox/index.ts).
     const hostRepoDir = this.resolveHostRepoDir(repo);
-    const findingsPath = join(
-      hostRepoDir,
-      ".lastlight",
-      "pr-review",
-      "findings.json",
-    );
+    const findingsPath = join(hostRepoDir, PR_REVIEW_REL, "findings.json");
     let doc: ReviewFindingsDoc;
     try {
-      doc = JSON.parse(readFileSync(findingsPath, "utf8")) as ReviewFindingsDoc;
+      // Through agent-fs: the checkout is the PR's and the agent's, so a
+      // symlink anywhere on the path or a FIFO is refused, never followed.
+      const text = readAgentText(hostRepoDir, `${PR_REVIEW_REL}/findings.json`, { maxBytes: REVIEW_DOC_MAX_BYTES });
+      if (text === undefined) throw new Error("no such file");
+      doc = JSON.parse(text) as ReviewFindingsDoc;
+      // The event as GitHub will apply it, before any floor reads it: the
+      // floors compare against the exact upper-case names.
+      if (doc && typeof doc === "object") doc = { ...doc, event: normalizeReviewEvent(doc.event) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // A missing/unreadable file after a completed review means the review
@@ -721,10 +906,6 @@ export class GitHubPostReviewHandler {
       doc = { ...doc, verdict: undefined };
     }
 
-    if (doc.skip) {
-      return planDone(`skipped: ${doc.summary || "agent skipped review"}`);
-    }
-
     const github = this.buildReviewClient();
 
     // Head SHA + base ref come from the checkout / run context, never the agent.
@@ -739,6 +920,23 @@ export class GitHubPostReviewHandler {
     const localHeadSha = this.localGitUsable(hostRepoDir, owner, repo, baseRef)
       ? this.gitHeadSha(hostRepoDir)
       : undefined;
+    const dispatchedHeadSha = typeof ctx.headSha === "string" ? ctx.headSha : undefined;
+
+    // The review output must be this run's. A PR that commits files under
+    // `.lastlight/pr-review/` would otherwise have them read back as the
+    // review — a committed findings.json survives every phase that fails to
+    // overwrite it. Decided before anything in the document is acted on, a
+    // `skip` included.
+    let apiDiff: ApiDiff | null | undefined;
+    const prDiff = async (): Promise<ApiDiff | null> =>
+      apiDiff !== undefined ? apiDiff : (apiDiff = await this.apiDiff(github, owner, repo, prNumber));
+    const prFiles = async (): Promise<DiffFile[] | null> => (await prDiff())?.files ?? null;
+    const committed = await this.committedReviewOutput(hostRepoDir, localHeadSha, dispatchedHeadSha, prDiff);
+    if (committed) return planFail(committed);
+
+    if (doc.skip) {
+      return planDone(`skipped: ${doc.summary || "agent skipped review"}`);
+    }
     // The checkout must BE the PR. A pull request always has at least one
     // commit beyond its base, so a HEAD with none is the base branch — the
     // pre-clone's missing-branch fallback, which is what reviewed `main` for
@@ -747,7 +945,6 @@ export class GitHubPostReviewHandler {
     // Fail the run instead. Skipped when HEAD is the head this run was
     // dispatched for (a PR merged mid-review is ahead of nothing, and correct),
     // and fails open when the count can't be read.
-    const dispatchedHeadSha = typeof ctx.headSha === "string" ? ctx.headSha : undefined;
     if (localHeadSha && baseRef && localHeadSha !== dispatchedHeadSha) {
       const ahead = this.gitCommitsAhead(hostRepoDir, baseRef);
       if (ahead === 0) {
@@ -759,14 +956,18 @@ export class GitHubPostReviewHandler {
         );
       }
     }
-    // No local checkout (k8s) — fetch the head SHA from the GitHub API so the
-    // idempotency check below and inline comments (which require a commit id)
-    // both work.
-    let headSha = localHeadSha;
-    if (!headSha)
-      headSha = await github
-        .getPullRequestHeadSha(owner, repo, prNumber)
-        .catch(() => undefined);
+    // The review is pinned to the commit that was reviewed: the checkout's
+    // HEAD where the harness has one, else (k8s, or a checkout whose `.git`
+    // the harness refuses) the head this run was dispatched for. Never the
+    // PR head read now — a push during the run would then carry this review
+    // onto code it never read. The stale check below compares the pinned SHA
+    // with the live head. No pinned SHA, no post.
+    const headSha = localHeadSha ?? dispatchedHeadSha;
+    if (!headSha) {
+      return planFail(
+        "post-review: no reviewed commit to pin the review to (no readable checkout and no dispatched head SHA); not posting",
+      );
+    }
 
     // One pass over our review history answers both questions asked below: is
     // there already a review on THIS head (idempotency), and what did we last
@@ -796,8 +997,17 @@ export class GitHubPostReviewHandler {
       // head we reviewed yesterday (post — that is the whole ask). The
       // discriminator is the dispatch snapshot, which is why `atDispatch` comes
       // off the persisted run context rather than a fresh read.
+      // Only a review the harness recorded posting is "ours" here: a review
+      // another run's agent submitted under the bot's account (dismissed or
+      // not) must not stand in for this run's post.
+      let ownAtHead = history.atHead;
+      if (this.run.readRecord) {
+        const { postedIds } = await this.run.readRecord();
+        const recorded = (history.atHeadAll ?? []).find((r) => typeof r.id === "number" && postedIds.has(r.id));
+        ownAtHead = recorded ?? null;
+      }
       const post = resolveReviewPost({
-        atHead: history.atHead,
+        atHead: ownAtHead,
         atDispatch: dispatchReview(ctx),
         explicitRequest,
       });
@@ -832,7 +1042,7 @@ export class GitHubPostReviewHandler {
     // No local checkout (or no base ref) — fall back to GitHub's own PR diff
     // (the same merge-base diff) so findings still anchor inline on k8s instead
     // of demoting to the body.
-    if (!files) files = await this.apiDiffFiles(github, owner, repo, prNumber);
+    if (!files) files = await prFiles();
     const commentable = files ? commentableOf(files) : null;
 
     // WP6a — derive each finding's anchor from its verbatim `existingCode`
@@ -939,7 +1149,7 @@ export class GitHubPostReviewHandler {
     // deployment that never opted in does not even stat the directory — the
     // same inertness discipline the boundary itself keeps.
     const clean = boundary
-      ? readCleanDischarges(join(hostRepoDir, ".lastlight", "pr-review"))
+      ? readCleanDischarges(hostRepoDir, PR_REVIEW_REL)
       : undefined;
     // An INCOMPLETE document (the conservation floor wrote it because the
     // adjudicator never did) is not a review. Its own summary — which says the
@@ -1322,13 +1532,17 @@ export class GitHubPostReviewHandler {
   ): void {
     try {
       const rows = dispositionRows(tiered);
-      writeFileSync(
-        join(repoDir, ".lastlight", "pr-review", "disposition.json"),
+      // Replace-by-rename through agent-fs: a link planted at the name (or a
+      // symlinked parent) is never written through.
+      writeAgentFile(
+        repoDir,
+        `${PR_REVIEW_REL}/disposition.json`,
         JSON.stringify(
           { generatedAt: new Date().toISOString(), boundary, findings: rows },
           null,
           2,
         ),
+        { mkdirs: false },
       );
     } catch (err) {
       log.warn("Could not record the finding disposition", { err });
@@ -1356,6 +1570,7 @@ export class GitHubPostReviewHandler {
       // Threads are read only when an earlier finding could be resolved by one.
       let threads: LedgerThread[] | null = null;
       let threadsTruncated = false;
+      let trustedResolvers = new Set<string>();
       if (input.prior?.findings.some((f) => f.status === "open")) {
         const d = await input.github
           .getPullRequestDiscussion(input.owner, input.repo, input.prNumber)
@@ -1363,6 +1578,7 @@ export class GitHubPostReviewHandler {
         if (d) {
           threads = d.threads;
           threadsTruncated = d.threadsTruncated;
+          trustedResolvers = await trustedThreadResolvers(input.github, input.owner, input.repo, d);
           if (d.threadsTruncated) {
             log.warn(
               "review thread read truncated — open findings whose threads were not in this page stay open",
@@ -1371,7 +1587,7 @@ export class GitHubPostReviewHandler {
           }
         }
       }
-      const cut = readLedgerUnits(join(input.hostRepoDir, ".lastlight", "pr-review", "units.json"));
+      const cut = readLedgerUnits(input.hostRepoDir, `${PR_REVIEW_REL}/units.json`);
       return foldReviewLedger({
         prior: input.prior,
         head: input.headSha ?? null,
@@ -1385,6 +1601,7 @@ export class GitHubPostReviewHandler {
         },
         threads,
         threadsTruncated,
+        trustedResolvers,
         bot: botLogin.replace(/\[bot\]$/, ""),
       });
     } catch (err) {
@@ -1398,19 +1615,17 @@ export class GitHubPostReviewHandler {
    * design: a miss just means the excerpt is not found there and the cascade
    * moves on to relocation.
    *
-   * **The path comes from a model**, so it is confined to the checkout the same
-   * way every other path in this handler is — `resolve` then a prefix check, not
-   * a `..` denylist. Size-capped because the excerpt scan is O(file) and a
-   * findings.json naming a vendored bundle should cost nothing.
+   * **The path comes from a model**, so it is normalised to a plain relative
+   * path (anything that climbs out, or is absolute, is a miss) and read
+   * through agent-fs: a symlink anywhere on it — a PR can commit one — is
+   * refused, never followed. Size-capped because the excerpt scan is O(file)
+   * and a findings.json naming a vendored bundle should cost nothing.
    */
   private readHeadFile(repoDir: string, relPath: string): string | null {
     try {
-      const root = resolve(repoDir);
-      const full = resolve(root, relPath);
-      if (full !== root && !full.startsWith(root + sep)) return null;
-      const st = statSync(full);
-      if (!st.isFile() || st.size > 2 * 1024 * 1024) return null;
-      return readFileSync(full, "utf8");
+      const rel = posix.normalize(relPath.replace(/\\/g, "/")).replace(/^(\.\/)+/, "");
+      if (!isSafeRelPath(rel)) return null;
+      return readAgentText(repoDir, rel, { maxBytes: 2 * 1024 * 1024 }) ?? null;
     } catch {
       return null;
     }
@@ -1442,6 +1657,9 @@ export class GitHubPostReviewHandler {
         ...(mockGitHub ? { allowFileOrigin: true } : { owner, repo }),
         baseBranch: baseRef,
         origin: "if-present",
+        // Only rev-parse, rev-list, fetch and tree-to-tree diffs run here:
+        // none reads the index or writes the working tree.
+        keepWorkState: true,
       });
       if (res.ok) return true;
       log.warn("Not using the local checkout: its git directory cannot be trusted", { repoDir, reason: res.reason });
@@ -1505,8 +1723,11 @@ export class GitHubPostReviewHandler {
     // Materialize origin/<base> as a real remote-tracking ref (a single-branch
     // clone's refspec only covers the PR branch, so a bare `fetch origin <base>`
     // updates FETCH_HEAD but may not create origin/<base>).
+    // `--no-write-fetch-head`: nothing here reads FETCH_HEAD, so the fetch
+    // writes only the ref it names (the checkout's `.git/` was sanitized first).
     tryGit(
       "fetch",
+      "--no-write-fetch-head",
       "origin",
       `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
       "--depth",
@@ -1532,9 +1753,10 @@ export class GitHubPostReviewHandler {
       // finding to the body (recurred on nearform/skillspro#1598, #1599).
       // `--unshallow` no-ops-then-throws on an already-complete repo, so both
       // are best-effort; we only pay the full fetch on this rare failure path.
-      tryGit("fetch", "origin", "--unshallow"); // deepen the PR branch (the single-branch refspec)
+      tryGit("fetch", "--no-write-fetch-head", "origin", "--unshallow"); // deepen the PR branch (the single-branch refspec)
       tryGit(
         "fetch",
+        "--no-write-fetch-head",
         "origin",
         `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
         "--unshallow",
@@ -1568,20 +1790,90 @@ export class GitHubPostReviewHandler {
    *  same merge-base…head diff the local three-dot path targets, so the anchor
    *  set is identical. Best-effort: any failure returns null and every finding
    *  demotes to the body (the review still posts). */
-  private async apiDiffFiles(
+  /**
+   * Why this run's review output cannot be trusted as this run's, or null.
+   * With a local checkout, git answers: does the PR head (the dispatched SHA
+   * and the checkout's HEAD both) track anything under `.lastlight/pr-review/`?
+   * Without one (k8s), the PR's own diff answers: does it touch that dir?
+   * When neither can say, the review is refused rather than guessed at.
+   */
+  private async committedReviewOutput(
+    repoDir: string,
+    localHeadSha: string | undefined,
+    dispatchedHeadSha: string | undefined,
+    prDiff: () => Promise<ApiDiff | null>,
+  ): Promise<string | null> {
+    const prefix = `${PR_REVIEW_REL}/`;
+    const refuse = (paths: string[]): string =>
+      `post-review: the pull request commits files under ${prefix} (${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}), ` +
+      `the directory this run writes its review into — not posting a review that may not be this run's`;
+    if (localHeadSha) {
+      const tracked = new Set<string>();
+      let answered = false;
+      for (const sha of new Set([dispatchedHeadSha, localHeadSha].filter((x): x is string => !!x))) {
+        try {
+          const out = hostGit(repoDir, ["ls-tree", "-r", "--name-only", sha, "--", PR_REVIEW_REL], {
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          answered = true;
+          for (const line of out.split("\n")) if (line.trim()) tracked.add(line.trim());
+        } catch {
+          /* the dispatched SHA may not be in a shallow clone; HEAD still answers */
+        }
+      }
+      if (answered) return tracked.size ? refuse([...tracked]) : null;
+    }
+    const diff = await prDiff();
+    if (!diff) {
+      return `post-review: could not read the pull request's file list to confirm ${prefix} holds only this run's output — not posting`;
+    }
+    // The parsed files carry only entries with a `+++` header; a binary file,
+    // a pure rename or a mode-only change has none, so the raw headers are
+    // read too, and any entry naming the directory on either side counts.
+    const touched = [
+      ...diff.files.map((f) => f.path).filter((p) => p.startsWith(prefix) || p === PR_REVIEW_REL),
+      ...diffHeadersTouching(diff.raw, PR_REVIEW_REL),
+    ];
+    return touched.length ? refuse(touched) : null;
+  }
+
+  private async apiDiff(
     github: GitHubClient,
     owner: string,
     repo: string,
     prNumber: number,
-  ): Promise<DiffFile[] | null> {
+  ): Promise<ApiDiff | null> {
     try {
-      return parseDiffFiles(
-        await github.getPullRequestDiff(owner, repo, prNumber),
-      );
+      const raw = await github.getPullRequestDiff(owner, repo, prNumber);
+      return { raw, files: parseDiffFiles(raw) };
     } catch (err) {
       return this.diffFailed(err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+/** The PR's diff from the API: the raw text and its parsed `+++` entries. */
+interface ApiDiff {
+  raw: string;
+  files: DiffFile[];
+}
+
+/**
+ * The header lines of a unified diff (`diff --git`, `---` / `+++`,
+ * `rename` / `copy from|to`, `Binary files … differ`) that name `rel` or a
+ * path under it, on either side, quoted or not. Read conservatively: a header
+ * is a match when the path appears in it at all, so an entry without a `+++`
+ * line (deleted, binary, renamed, mode-only) is not missed.
+ */
+function diffHeadersTouching(raw: string, rel: string): string[] {
+  const escaped = rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const names = new RegExp(`(?:^|[\\s"])(?:[ab]/)?${escaped}(?:/|"|\\s|$)`);
+  const headers = /^(?:diff --git |--- |\+\+\+ |rename from |rename to |copy from |copy to |Binary files )/;
+  const out: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (headers.test(line) && names.test(line)) out.push(JSON.stringify(line.slice(0, 200)));
+  }
+  return out;
 }
 
 /**
@@ -1590,13 +1882,13 @@ export class GitHubPostReviewHandler {
  */
 export function reviewPoster(run: PostReviewRunScope): {
   plan(): Promise<ReviewPlan>;
-  publish(plan: ReviewPostPlan): Promise<ReviewPublishResult>;
+  publish(plan: ReviewPostPlan, record?: ReviewRecorder): Promise<ReviewPublishResult>;
   ledger(ledger: ReviewLedger | null, hostRepoDir: string | undefined): Promise<void>;
 } {
   const handler = new GitHubPostReviewHandler(run);
   return {
     plan: () => handler.plan(),
-    publish: (plan) => publishReviewPost(plan, resolveReviewGitHubClient(run.config)),
+    publish: (plan, record) => publishReviewPost(plan, resolveReviewGitHubClient(run.config), record),
     ledger: (ledger, hostRepoDir) => recordReviewLedger(run, ledger, hostRepoDir),
   };
 }

@@ -4,6 +4,7 @@
  * skipped when the caller passes `--json` (the command prints raw JSON itself).
  */
 import chalk from "chalk";
+import { sanitizeDeep, stripControl } from "./terminal-safe.js";
 
 /** Render an array of records as an aligned text table. */
 export function table(
@@ -92,17 +93,17 @@ export function execMark(success: boolean | undefined, stopReason?: string): str
  * Follow a server-sent-events endpoint, invoking `onEvent` for each `data:`
  * payload until the stream closes or the process is interrupted. Uses the
  * global `fetch` ReadableStream — no EventSource polyfill or extra dependency.
- * The token is passed as a `?token=` query param (the server's auth middleware
- * accepts it there for SSE, which can't set headers).
+ * The token goes in the `Authorization` header — never the URL, where a
+ * proxy's access log would keep it.
  */
 export async function followSSE(
   url: string,
   token: string,
   onEvent: (data: string) => void,
 ): Promise<void> {
-  const u = new URL(url);
-  if (token) u.searchParams.set("token", token);
-  const res = await fetch(u, { headers: { Accept: "text/event-stream" } });
+  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(new URL(url), { headers });
   if (!res.ok || !res.body) {
     throw new Error(`stream failed: ${res.status} ${res.statusText}`);
   }
@@ -124,9 +125,24 @@ export async function followSSE(
         .filter((l) => l.startsWith("data:"))
         .map((l) => l.slice(5).replace(/^ /, ""))
         .join("\n");
-      if (data) onEvent(data);
+      if (data) onEvent(terminalSafeEvent(data));
     }
   }
+}
+
+/**
+ * An SSE payload with every control character and escape sequence removed —
+ * inside a JSON payload's strings too, where an escaped `\u001b` would only
+ * become a real ESC once the caller parses it.
+ */
+export function terminalSafeEvent(data: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return stripControl(data);
+  }
+  return JSON.stringify(sanitizeDeep(parsed));
 }
 
 /**

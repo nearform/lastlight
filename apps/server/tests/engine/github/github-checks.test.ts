@@ -130,7 +130,7 @@ describe("GitHubClient.getChecksSummary — excludeApp (the self-gating deadlock
     // the bot satisfy its own evidence bar on a repo with no CI at all.
     const c = clientWith(fakeOctokit([ours("completed", "success")], noStatus));
     const summary = await c.getChecksSummary("o", "r", "sha", { excludeApp: "last-light" });
-    expect(summary).toEqual({ state: "none", settledCount: 0, pendingCount: 0 });
+    expect(summary).toEqual({ state: "none", settledCount: 0, pendingCount: 0, statusReadable: true });
   });
 
   it("never masks a REAL failure — excluding ours cannot turn red into green", async () => {
@@ -276,6 +276,7 @@ describe("GitHubClient.getChecksSummary — superseded re-runs", () => {
       state: "passing",
       settledCount: 2,
       pendingCount: 0,
+      statusReadable: true,
     });
   });
 
@@ -447,6 +448,9 @@ describe("GitHubClient.getChecksSummary — App without `Commit statuses: read`"
       state: "passing",
       settledCount: 2,
       pendingCount: 0,
+      // …and says the statuses were not read, so a merge decision does not
+      // take this green as the whole CI signal.
+      statusReadable: false,
     });
   });
 
@@ -459,6 +463,7 @@ describe("GitHubClient.getChecksSummary — App without `Commit statuses: read`"
       state: "none",
       settledCount: 0,
       pendingCount: 0,
+      statusReadable: false,
     });
   });
 
@@ -511,5 +516,79 @@ describe("GitHubClient.getBaseChecksState", () => {
     const spy = vi.spyOn(c, "getChecksConclusion");
     expect(await c.getBaseChecksState("o", "r", "release/2.x")).toBe("none");
     expect(spy).toHaveBeenCalledWith("o", "r", "release/2.x", {});
+  });
+});
+
+/**
+ * The check-run listing is paginated: GitHub returns 30 runs per page by
+ * default, and a head with a large matrix carries more. The aggregate feeds the
+ * dependency auto-merge gate, so it must read every page, and a listing it
+ * could not read in full must never come back `passing`.
+ */
+describe("GitHubClient.getChecksSummary — paginated check runs", () => {
+  type Page = { page?: number; per_page?: number };
+  /** Serves `runs` in pages of `per_page`, reporting the full total_count. */
+  function pagedOctokit(runs: Run[], opts: { totalCount?: number; maxPage?: number } = {}) {
+    const calls: Page[] = [];
+    return {
+      calls,
+      octokit: {
+        rest: {
+          checks: {
+            listForRef: async (p: Page) => {
+              calls.push(p);
+              const per = p.per_page ?? 30;
+              const page = p.page ?? 1;
+              const slice =
+                opts.maxPage !== undefined && page > opts.maxPage
+                  ? []
+                  : runs.slice((page - 1) * per, page * per);
+              return { data: { total_count: opts.totalCount ?? runs.length, check_runs: slice } };
+            },
+          },
+          repos: { getCombinedStatusForRef: async () => ({ data: noStatus }) },
+        },
+      },
+    };
+  }
+  const green = (i: number): Run => ({
+    name: `job ${i}`,
+    status: "completed",
+    conclusion: "success",
+    app: { slug: "github-actions" },
+    started_at: "2026-08-06T10:00:00Z",
+    id: i,
+  });
+
+  it("sees a failing run beyond the first page", async () => {
+    const runs = Array.from({ length: 140 }, (_, i) => green(i));
+    runs[130] = { ...runs[130]!, conclusion: "failure" };
+    const { octokit } = pagedOctokit(runs);
+    const c = clientWith(octokit);
+    const summary = await c.getChecksSummary("o-paged", "r", "sha");
+    expect(summary.state).toBe("failing");
+    expect(summary.settledCount).toBe(140);
+  });
+
+  it("sees a pending run beyond the first page", async () => {
+    const runs = Array.from({ length: 45 }, (_, i) => green(i));
+    runs[44] = { ...runs[44]!, status: "in_progress", conclusion: null };
+    const { octokit } = pagedOctokit(runs);
+    expect(await clientWith(octokit).getChecksConclusion("o-paged-p", "r", "sha")).toBe("pending");
+  });
+
+  it("reports 'pending', never 'passing', when the listing comes back short of total_count", async () => {
+    const runs = Array.from({ length: 150 }, (_, i) => green(i));
+    // GitHub stops serving after page 1 while still claiming 150 runs.
+    const { octokit } = pagedOctokit(runs, { maxPage: 1 });
+    expect(await clientWith(octokit).getChecksConclusion("o-short", "r", "sha")).toBe("pending");
+  });
+
+  it("the CI failure report also reads every page", async () => {
+    const runs = Array.from({ length: 120 }, (_, i) => green(i));
+    runs[110] = { ...runs[110]!, conclusion: "failure" };
+    const { octokit } = pagedOctokit(runs);
+    const report = await clientWith(octokit).getCiFailureReport("o-paged-r", "r", "sha");
+    expect(report.jobs).toHaveLength(1);
   });
 });

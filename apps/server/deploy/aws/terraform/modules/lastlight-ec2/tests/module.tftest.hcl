@@ -341,7 +341,7 @@ run "deploy_role" {
 
   variables {
     deploy = {
-      github = { owner = "my-org", repo = "lastlight-instance" }
+      github = { owner = "my-org", owner_id = "111", repo = "lastlight-instance", repo_id = "222" }
     }
   }
 
@@ -352,10 +352,10 @@ run "deploy_role" {
 
   assert {
     condition = toset(jsondecode(aws_iam_role.deploy[0].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]) == toset([
-      "repo:my-org/lastlight-instance:environment:production",
-      "repo:my-org/lastlight-instance:environment:Production",
+      "repo:my-org@111/lastlight-instance@222:environment:production",
+      "repo:my-org@111/lastlight-instance@222:environment:Production",
     ])
-    error_message = "The role trusts the overlay repository's production environment only."
+    error_message = "By default the role trusts the immutable-id subject of the overlay repository's production environment only."
   }
 
   assert {
@@ -369,12 +369,50 @@ run "deploy_role" {
   }
 }
 
-run "deploy_role_immutable_subject" {
+# The default (immutable-id) subject cannot be built without both ids, so the module refuses rather
+# than fall back to the name-based subject.
+run "deploy_role_requires_ids" {
+  command = plan
+
+  variables {
+    deploy = {
+      github = { owner = "my-org", repo = "lastlight-instance" }
+    }
+  }
+
+  expect_failures = [var.deploy]
+}
+
+run "deploy_role_requires_both_ids" {
+  command = plan
+
+  variables {
+    deploy = {
+      github = { owner = "my-org", owner_id = "111", repo = "lastlight-instance" }
+    }
+  }
+
+  expect_failures = [var.deploy]
+}
+
+run "deploy_role_rejects_unknown_subject" {
+  command = plan
+
+  variables {
+    deploy = {
+      github = { owner = "my-org", repo = "lastlight-instance", subject = "branch" }
+    }
+  }
+
+  expect_failures = [var.deploy]
+}
+
+run "deploy_role_name_subject" {
   command = apply
 
   variables {
     deploy = {
-      github = { owner = "my-org", owner_id = "111", repo = "lastlight-instance", repo_id = "222", environment = "prod" }
+      github = { owner = "my-org", repo = "lastlight-instance", environment = "prod", subject = "name" }
     }
     create_github_oidc_provider = true
   }
@@ -385,8 +423,11 @@ run "deploy_role_immutable_subject" {
   }
 
   assert {
-    condition     = contains(jsondecode(aws_iam_role.deploy[0].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"], "repo:my-org@111/lastlight-instance@222:environment:prod")
-    error_message = "With owner_id and repo_id the role trusts the immutable-id subject."
+    condition = toset(jsondecode(aws_iam_role.deploy[0].assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]) == toset([
+      "repo:my-org/lastlight-instance:environment:prod",
+      "repo:my-org/lastlight-instance:environment:Prod",
+    ])
+    error_message = "subject = \"name\" opts in to the name-based subject."
   }
 }
 

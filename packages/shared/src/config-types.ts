@@ -417,8 +417,7 @@ export interface ReviewAnalysisConfig {
    * A CEILING, not a guarantee: the run clamps it to what the active sandbox
    * backend can actually hold. `none` and `docker` take the declared value;
    * `gondolin` boots a QEMU micro-VM per agent session inside the harness
-   * process and pins to 1, as does `smol` until measured. So on a stock
-   * deployment (gondolin) this key changes nothing at all today.
+   * process and pins to 1, as does `smol` until measured.
    *
    * Lower it to bound provider rate-limit pressure or memory, not to bound
    * spend: the investigators cost the same in tokens either way. Read from the
@@ -680,9 +679,11 @@ export interface ReviewConfig {
    * one of these, there is nothing a reviewer could say that it did not already
    * say, and `resolveReviewTrigger` skips.
    *
-   * Empty list = the gate is off (the pre-#271 behaviour). Matched by
-   * `isGeneratedPath` — `*` stops at a `/`, `**` crosses one, and a pattern with
-   * no `/` matches a BASENAME anywhere in the tree.
+   * Empty list = the gate is off (the pre-#271 behaviour). Matched by core's
+   * `isGeneratedPath` against the FULL repo-relative path — `*` stops at a `/`,
+   * a whole `**` segment matches any number of directories, so a pattern meant
+   * to match at any depth starts with `**​/`. CI config, scripts and install
+   * config are never generated whatever the list says.
    *
    * This never suppresses a FIRST review, an explicit `@bot review`, or a push
    * that also touched a hand-written file — see `resolveReviewTrigger`.
@@ -723,7 +724,7 @@ export interface ReviewConfig {
 export const REVIEW_RISK_TIERS = ["low", "medium", "high", "critical"] as const;
 export type ReviewRiskTier = (typeof REVIEW_RISK_TIERS)[number];
 
-/** One rule: a glob (`isGeneratedPath` semantics — no `/` ⇒ a basename anywhere) and its tier. */
+/** One rule: a glob (code-facts `risk.ts` semantics — no `/` ⇒ a basename anywhere) and its tier. */
 export interface ReviewRiskRule {
   glob: string;
   tier: ReviewRiskTier;
@@ -813,12 +814,14 @@ export interface ReviewTriageConfig {
  * Where a repo's outbound notifications go — today, the weekly Slack digest.
  *
  * Unlike `fix` / `dependencies` / `review`, this is **routing, not policy**:
- * there is no "more conservative" direction for a channel name, so the repo
- * layer's usual one-way clamp does not apply and a repo's value simply wins.
- * What makes that safe is the layer's trust rule, not a bound: `.lastlight/` is
- * always read from the repo's DEFAULT BRANCH, never a PR head, so a pull
- * request cannot redirect the bot's output. The operator's kill switch is the
- * generic one — drop `notifications` from `repoConfig.allowKeys`.
+ * there is no "more conservative" direction for a channel name, so the bound
+ * is an operator allowlist instead: a repo's channel is used only when it is
+ * the operator's own `slack.repoChannels` entry for the repo or is listed in
+ * `slack.allowedRepoChannels` under the repo, its owner or `*`; any other is
+ * ignored with a warning. `.lastlight/` is also always read from the repo's
+ * DEFAULT BRANCH, never a PR head, so a pull request cannot redirect the bot's
+ * output. The operator's kill switch is the generic one — drop
+ * `notifications` from `repoConfig.allowKeys`.
  *
  * A channel the bot isn't a member of simply fails the post (Slack answers
  * `not_in_channel`), which is logged and skipped. There is no way to make the
@@ -882,18 +885,21 @@ export function defaultReviewPolicy(): ReviewPolicy {
     // the same diff. `dist/` and `build/` are not here — plenty of repos keep
     // hand-written source under those names, and a wrong entry here silently
     // suppresses real reviews. Operators add their own generator output.
+    // Generator globs over code (`*.generated.*`, `__generated__/**`,
+    // `*.min.js`) are not here either: a source or compiled file is never
+    // generated whatever its name (`isNeverGeneratedPath`), because nothing
+    // checks that its content is derived.
+    // Patterns match the FULL repo-relative path, so each one that should
+    // match at any depth says so with `**/`.
     generatedPaths: [
-      "*.lock",
-      "package-lock.json",
-      "npm-shrinkwrap.json",
-      "pnpm-lock.yaml",
-      "yarn.lock",
-      "bun.lockb",
-      "go.sum",
-      "*.min.js",
-      "*.min.css",
-      "*.generated.*",
-      "**/__generated__/**",
+      "**/*.lock",
+      "**/package-lock.json",
+      "**/npm-shrinkwrap.json",
+      "**/pnpm-lock.yaml",
+      "**/yarn.lock",
+      "**/bun.lockb",
+      "**/go.sum",
+      "**/*.min.css",
     ],
     // ON, and it is the conservative direction: the gate fires only where the
     // PR's own patch is byte-identical to the one we already reviewed, and

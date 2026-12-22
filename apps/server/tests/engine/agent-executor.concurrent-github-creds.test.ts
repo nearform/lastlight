@@ -165,4 +165,14 @@ describe("executeAgent — per-run GitHub credentials (issue #215)", () => {
     expect({ ...process.env }).toEqual(before);
     delete process.env.ANTHROPIC_API_KEY;
   });
+
+  it("binds no pull request to a repo-write turn's merge tools: the harness alone merges", async () => {
+    const { stateDir, sessionsDir } = stateDirs();
+    await executeAgent(
+      "run-pr",
+      { sandbox: "none", stateDir, sessionsDir },
+      { githubAccess: { owner: "acme", repo: "repo-a", profile: "repo-write", boundPullNumber: 42 } },
+    );
+    expect(captured[0]?.githubAuthEnv).toEqual({ GITHUB_TOKEN: "ghs_repo-a" });
+  });
 });

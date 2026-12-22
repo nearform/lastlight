@@ -9,6 +9,7 @@ import {
   type McpOAuthService,
 } from "../engine/mcp-oauth.js";
 import { recordActivityFor } from "./activity.js";
+import { sessionWatchFromContext } from "./auth.js";
 
 /**
  * The MCP connections surface (Config → Connections, `lastlight mcp …`).
@@ -60,10 +61,14 @@ export function registerMcpAdminRoutes(app: Hono, db: StateDb, service: McpOAuth
     const loopbackPort = body.loopbackPort as number | undefined;
     const loopback = loopbackPort !== undefined;
     try {
+      // The sign-in completes on a PUBLIC callback; bind it to this session so
+      // a revoke-all (or expiry) before the browser comes back voids it.
+      const watch = sessionWatchFromContext(c);
       const out = await service.startLogin(server, {
         baseUrl: requestOrigin(c),
         paste,
         ...(loopbackPort !== undefined ? { loopbackPort } : {}),
+        ...(watch ? { sessionAlive: () => watch.stillValid() } : {}),
       });
       await recordActivityFor(c, db, {
         action: "mcp.login",

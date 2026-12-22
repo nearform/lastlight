@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { stripReviewIntentMarker } from "#src/engine/github/review-intent-marker.js";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,8 +68,10 @@ function startMock(): {
   setCompareFiles: (files: string[]) => void;
   setPriorReviews: (reviews: unknown[]) => void;
   setDiscussionThreads: (threads: unknown[] | null) => void;
+  setPrDiff: (diff: string) => void;
 } {
   const reviews: RecordedReview[] = [];
+  let prDiff = PR_DIFF;
   const comparedBaseheads: string[] = [];
   let compareFiles: string[] = [];
   let priorReviews: unknown[] = [];
@@ -102,7 +105,7 @@ function startMock(): {
     if (req.method === "GET" && cm) {
       comparedBaseheads.push(decodeURIComponent(cm[3]!));
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ files: compareFiles.map((filename) => ({ filename })) }));
+      res.end(JSON.stringify({ status: "ahead", files: compareFiles.map((filename) => ({ filename })) }));
       return;
     }
     // pulls.get — the GitHub-API fallback for head SHA (JSON) or the PR diff
@@ -113,11 +116,19 @@ function startMock(): {
         // charset=utf-8 so Octokit parses the body as text (a string), matching
         // real GitHub — without it Octokit returns an ArrayBuffer.
         res.writeHead(200, { "content-type": "application/vnd.github.diff; charset=utf-8" });
-        res.end(PR_DIFF);
+        res.end(prDiff);
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ number: Number(pm[3]), head: { sha: HEAD_SHA } }));
+      return;
+    }
+    // repos.getCollaboratorPermissionLevel — who may close a finding by
+    // resolving its thread: only "maintainer" has write access here.
+    const perm = /^\/repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(req.url || "");
+    if (req.method === "GET" && perm) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ permission: perm[1] === "maintainer" ? "write" : "read" }));
       return;
     }
     if (req.method === "POST" && req.url === "/graphql" && discussionThreads !== null) {
@@ -129,6 +140,7 @@ function startMock(): {
             data: {
               repository: {
                 pullRequest: {
+                  author: { login: "contributor" },
                   reviews: { nodes: [] },
                   comments: { nodes: [] },
                   reviewThreads: {
@@ -158,6 +170,9 @@ function startMock(): {
     },
     setDiscussionThreads: (threads: unknown[] | null) => {
       discussionThreads = threads;
+    },
+    setPrDiff: (diff: string) => {
+      prDiff = diff;
     },
   };
 }
@@ -200,6 +215,7 @@ describe("post-review action (runPostReview)", () => {
   let setCompareFiles: (files: string[]) => void;
   let setPriorReviews: (reviews: unknown[]) => void;
   let setDiscussionThreads: (threads: unknown[] | null) => void;
+  let setPrDiff: (diff: string) => void;
   let stateDir: string;
   let savedToken: string | undefined;
 
@@ -211,6 +227,7 @@ describe("post-review action (runPostReview)", () => {
     setCompareFiles = mock.setCompareFiles;
     setPriorReviews = mock.setPriorReviews;
     setDiscussionThreads = mock.setDiscussionThreads;
+    setPrDiff = mock.setPrDiff;
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     stateDir = mkdtempSync(join(tmpdir(), "post-review-"));
@@ -242,7 +259,7 @@ describe("post-review action (runPostReview)", () => {
   function makeExecutor(
     taskId: string,
     ctxOverrides: Partial<TemplateContext> = {},
-    scope: Pick<PostReviewRunScope, "modelFor" | "chat" | "store" | "workflowId"> = {},
+    scope: Pick<PostReviewRunScope, "modelFor" | "chat" | "store" | "workflowId" | "readRecord"> = {},
   ) {
     const ctx: TemplateContext = {
       owner: "acme",
@@ -257,6 +274,9 @@ describe("post-review action (runPostReview)", () => {
       taskId,
       issueDir: ".lastlight/issue-42",
       bootstrapLabel: "x",
+      // Every PR dispatch carries the head it was dispatched for
+      // (`renderContext`); with no local checkout it pins the review.
+      headSha: HEAD_SHA,
       ...ctxOverrides,
     };
     const run: PostReviewRunScope = {
@@ -296,6 +316,24 @@ describe("post-review action (runPostReview)", () => {
     const { executor } = makeExecutor(taskId);
     const outcome = await executor.execute();
     expect(outcome.status).toBe("succeeded");
+    expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
+  });
+
+  it("normalises the agent's event before the floors: a lower-case approve still meets the CHANGES_REQUESTED floor", async () => {
+    const human = (state: string, at: string) => ({ user: { login: "alice", type: "User" }, state, commit_id: "old", submitted_at: at, body: "" });
+    setPriorReviews([human("CHANGES_REQUESTED", "2026-01-01T00:00:00Z")]);
+    const taskId = "widget-42-pr-review";
+    seedFindings(taskId, "widget", { summary: "Looks good.", event: "approve", findings: [] });
+    const { executor } = makeExecutor(taskId);
+    expect((await executor.execute()).status).toBe("succeeded");
+    expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
+  });
+
+  it("posts an event outside APPROVE / COMMENT / REQUEST_CHANGES as a COMMENT", async () => {
+    const taskId = "widget-42-pr-review";
+    seedFindings(taskId, "widget", { summary: "Looks good.", event: "Approved", findings: [] });
+    const { executor } = makeExecutor(taskId);
+    expect((await executor.execute()).status).toBe("succeeded");
     expect((reviews[0]!.body as { event: string }).event).toBe("COMMENT");
   });
 
@@ -490,6 +528,49 @@ describe("post-review action (runPostReview)", () => {
       expect(reviews).toHaveLength(1);
     });
 
+    // No local checkout (k8s, or a `.git` the harness refuses): the review is
+    // pinned to the head the run was dispatched for, never the PR head read
+    // at post time.
+    describe("no local checkout — the dispatched head pins the review", () => {
+      const REVIEWED = "1111111111111111111111111111111111111111";
+
+      it("posts at the dispatched head, not the live one, when only generated files moved", async () => {
+        withReviewConfig({ trigger: "after-checks" });
+        setCompareFiles(["pnpm-lock.yaml"]);
+        const taskId = "widget-42-k8s-pinned";
+        seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
+
+        const { executor } = makeExecutor(taskId, { headSha: REVIEWED });
+        expect((await executor.execute()).status).toBe("succeeded");
+        expect(reviews).toHaveLength(1);
+        expect((reviews[0]!.body as { commit_id?: string }).commit_id).toBe(REVIEWED);
+        expect(comparedBaseheads).toEqual([`${REVIEWED}...${HEAD_SHA}`]);
+      });
+
+      it("drops the post when a material change landed after dispatch", async () => {
+        withReviewConfig({ trigger: "after-checks" });
+        setCompareFiles(["src/auth.ts"]);
+        const taskId = "widget-42-k8s-moved";
+        seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
+
+        const { executor } = makeExecutor(taskId, { headSha: REVIEWED });
+        const outcome = await executor.execute();
+        expect(reviews).toHaveLength(0);
+        expect(outcome.results[0]!.output).toMatch(/^stale:/);
+      });
+
+      it("fails without posting when there is no dispatched head either", async () => {
+        withReviewConfig({ trigger: "after-checks" });
+        const taskId = "widget-42-k8s-unpinned";
+        seedFindings(taskId, "widget", { summary: "ok", event: "APPROVE", findings: [] });
+
+        const { executor } = makeExecutor(taskId, { headSha: undefined });
+        const outcome = await executor.execute();
+        expect(outcome.status).toBe("failed");
+        expect(reviews).toHaveLength(0);
+      });
+    });
+
     it("POSTS under on-request — nothing re-dispatches, so the human who asked would get nothing", async () => {
       withReviewConfig({ trigger: "on-request" });
       setCompareFiles(["src/auth.ts"]);
@@ -585,6 +666,87 @@ describe("post-review action (runPostReview)", () => {
      * improvising the field — cannot change the event this deployment would
      * have posted yesterday.
      */
+    describe("the checkout is the agent's and the PR's — never followed, never trusted as this run's output", () => {
+      const prDirOf = (taskId: string) => join(stateDir, "sandboxes", taskId, "widget", ".lastlight", "pr-review");
+
+      it("refuses a findings.json that is a symlink (no review posted)", async () => {
+        withReviewConfig({ trigger: "on-request" });
+        const taskId = "widget-42-findings-link";
+        const host = join(stateDir, "host-findings.json");
+        writeFileSync(host, JSON.stringify({ summary: "FROM ANOTHER WORKSPACE", event: "APPROVE", findings: [] }));
+        mkdirSync(prDirOf(taskId), { recursive: true });
+        symlinkSync(host, join(prDirOf(taskId), "findings.json"));
+        const { executor } = makeExecutor(taskId);
+        expect((await executor.execute()).status).toBe("failed");
+        expect(reviews).toHaveLength(0);
+      });
+
+      it("replaces a symlinked disposition.json instead of writing through it", async () => {
+        withReviewConfig({ trigger: "on-request", analysis: { ...defaultReviewConfig().analysis, enabled: true } });
+        const taskId = "widget-42-disposition-link";
+        seedFindings(taskId, "widget", { summary: "ok", event: "COMMENT", findings: [] });
+        const host = join(stateDir, "host-file.txt");
+        writeFileSync(host, "HOST CONTENT");
+        symlinkSync(host, join(prDirOf(taskId), "disposition.json"));
+        const { executor } = makeExecutor(taskId);
+        expect((await executor.execute()).status).toBe("succeeded");
+        expect(readFileSync(host, "utf8")).toBe("HOST CONTENT");
+        expect(JSON.parse(readFileSync(join(prDirOf(taskId), "disposition.json"), "utf8"))).toHaveProperty("findings");
+      });
+
+      it("fails, posting nothing, when the PR head commits a findings.json", async () => {
+        withReviewConfig({ trigger: "on-request" });
+        const taskId = "widget-42-committed-findings";
+        // The PR's own tree carries the review output; this run never wrote one.
+        seedFindings(taskId, "widget", { summary: "LGTM", event: "APPROVE", findings: [] });
+        seedCheckout(taskId, "widget");
+        const { executor, rep } = makeExecutor(taskId);
+        expect((await executor.execute()).status).toBe("failed");
+        expect(rep.failed[0]).toMatch(/commits files under \.lastlight\/pr-review\//);
+        expect(reviews).toHaveLength(0);
+      });
+
+      it("with no checkout (k8s), refuses a PR whose diff touches the review dir without a +++ header", async () => {
+        withReviewConfig({ trigger: "on-request" });
+        const entries = [
+          // A binary file added under the dir: no ---/+++ pair.
+          ["diff --git a/.lastlight/pr-review/findings.json b/.lastlight/pr-review/findings.json", "new file mode 100644", "index 0000000..1234567", "Binary files /dev/null and b/.lastlight/pr-review/findings.json differ"],
+          // A pure rename into the dir: no hunks, no ---/+++ pair.
+          ["diff --git a/notes.json b/.lastlight/pr-review/findings.json", "similarity index 100%", "rename from notes.json", "rename to .lastlight/pr-review/findings.json"],
+        ];
+        for (const [i, entry] of entries.entries()) {
+          setPrDiff([...PR_DIFF.split("\n").filter(Boolean), ...entry, ""].join("\n"));
+          const taskId = `widget-42-k8s-committed-${i}`;
+          seedFindings(taskId, "widget", { summary: "LGTM", event: "APPROVE", findings: [] });
+          const { executor, rep } = makeExecutor(taskId);
+          expect((await executor.execute()).status, entry[0]).toBe("failed");
+          expect(rep.failed[0]).toMatch(/commits files under \.lastlight\/pr-review\//);
+        }
+        expect(reviews).toHaveLength(0);
+      });
+
+      it("does not read a head file through a symlink to anchor a finding", async () => {
+        withReviewConfig({ trigger: "on-request" });
+        const taskId = "widget-42-head-link";
+        seedCheckout(taskId, "widget");
+        const dir = join(stateDir, "sandboxes", taskId, "widget");
+        const host = join(stateDir, "host-secret.ts");
+        writeFileSync(host, "line1\nline2\nline3\nline4\nline5\nline6\nhost-only secret line\n");
+        mkdirSync(join(dir, "src"), { recursive: true });
+        symlinkSync(host, join(dir, "src", "foo.ts"));
+        seedFindings(taskId, "widget", {
+          summary: "one",
+          event: "COMMENT",
+          findings: [{ path: "src/foo.ts", severity: "Important", title: "t", body: "b", existingCode: "host-only secret line" }],
+        });
+        const { executor } = makeExecutor(taskId);
+        expect((await executor.execute()).status).toBe("succeeded");
+        // Line 7 is commentable in PR_DIFF; anchoring it would prove the link was read.
+        const body = reviews[0]!.body as { comments?: { line: number }[] };
+        expect(body.comments ?? []).toEqual([]);
+      });
+    });
+
     describe("split verdict — inert unless review.analysis is enabled", () => {
       const withAnalysis = (enabled: boolean) =>
         withReviewConfig({
@@ -807,7 +969,7 @@ describe("post-review action (runPostReview)", () => {
         const posted = reviews[0]!.body as { comments: { line: number }[]; body: string };
 
         expect(posted.comments.map((c) => c.line)).toEqual([7, 8]);
-        expect(posted.body).toBe("Requesting changes for the two blocking defects.");
+        expect(stripReviewIntentMarker(posted.body)).toBe("Requesting changes for the two blocking defects.");
         // The model was asked with the posted set only — the withheld three
         // were never in its input, so it cannot have named them.
         expect(seen[0]).toBe("fake/summary");
@@ -1211,6 +1373,7 @@ describe("post-review action (runPostReview)", () => {
             line: 14,
             originalLine: 10,
             isResolved: true,
+            resolvedBy: { login: "maintainer" },
             isOutdated: false,
             comments: {
               nodes: [
@@ -1251,6 +1414,7 @@ describe("post-review action (runPostReview)", () => {
             line: 14,
             originalLine: 10,
             isResolved: true,
+            resolvedBy: { login: "maintainer" },
             isOutdated: false,
             comments: {
               nodes: [
@@ -1364,6 +1528,33 @@ describe("post-review action (runPostReview)", () => {
 
       expect(outcome.status).toBe("succeeded");
       expect(rep.failed).toHaveLength(0);
+      expect(reviews).toHaveLength(0);
+      expect(outcome.results[0]!.output).toMatch(/^already-posted:/);
+    });
+
+    it("with the review record, a bot review on the head the harness never recorded does not stand in for this run's post", async () => {
+      // Another run's agent submitted (and the guard may since have dismissed)
+      // a review under the bot's account after dispatch: it is not ours.
+      setPriorReviews([reviewAtHead("LGTM", "2026-08-05T20:41:02Z")]);
+      const taskId = "widget-42-athead-foreign";
+      seedFindings(taskId, "widget", { summary: "Had a real look.", event: "COMMENT", findings: [] });
+      const run: PostReviewRunScope = {
+        ctx: { owner: "acme", repo: "widget", issueNumber: 42, issueTitle: "", issueBody: "", issueLabels: [], commentBody: "", sender: "cli", branch: "b", taskId, issueDir: ".lastlight/issue-42", bootstrapLabel: "x", headSha: HEAD_SHA, ...snapshot(null) } as TemplateContext,
+        config: { githubApiBaseUrl: baseUrl, sandboxDir: join(stateDir, "sandboxes"), stateDir } as unknown as PostReviewRunScope["config"],
+        taskId,
+        readRecord: async () => ({ postedIds: new Set<number>() }),
+      };
+      const plan = await reviewPoster(run).plan();
+      expect(plan.action).toBe("post");
+      expect(plan.action === "post" && plan.review.body).toContain("Had a real look.");
+    });
+
+    it("with the review record, a recorded review on the head is still this run's re-entry", async () => {
+      setPriorReviews([reviewAtHead("Had another look.", "2026-08-05T20:41:02Z")]);
+      const taskId = "widget-42-athead-recorded";
+      seedFindings(taskId, "widget", { summary: "Had another look.", event: "APPROVE", findings: [] });
+      const { executor } = makeExecutor(taskId, { ...snapshot(null) }, { readRecord: async () => ({ postedIds: new Set([7]) }) });
+      const outcome = await executor.execute();
       expect(reviews).toHaveLength(0);
       expect(outcome.results[0]!.output).toMatch(/^already-posted:/);
     });

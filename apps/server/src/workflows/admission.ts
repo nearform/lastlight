@@ -40,6 +40,7 @@ import { logger } from "../logging/logger.js";
 import { isPrScoped } from "./pr-scope.js";
 import { findWorkflow } from "./catalog.js";
 import { isPrFixShaped } from "./target-policy.js";
+import { SETTINGS_CHANGED, tightenedRunSettings } from "./run-settings.js";
 export { nextNotBefore } from "./usage-wait.js";
 
 const log = logger("admission");
@@ -81,6 +82,12 @@ export interface AdmissionDeps {
     /** The durable reconciler and gate-timeout sweep, run before each sweep's admit pass. */
     sweep?(): Promise<void>;
   };
+  /**
+   * Why a queued run's repo settings are now stricter than when it was queued
+   * (`run-settings.ts`); empty to admit. Default: `tightenedRunSettings`.
+   * Tests replace it.
+   */
+  settingsCheck?: (run: WorkflowRun) => string[];
 }
 
 export interface AdmissionController {
@@ -99,6 +106,7 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   const backpressureMode = deps.backpressureMode ?? false;
   const cap = backpressureMode ? K8S_SANITY_FUSE : maxWorkflows;
   const sweepIntervalMs = deps.sweepIntervalMs ?? 15_000;
+  const settingsCheck = deps.settingsCheck ?? tightenedRunSettings;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   /**
@@ -136,6 +144,9 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
       // A waiter that queued behind its PR's run in flight is re-checked on
       // the way in: its snapshot is from when it queued.
       if (await skipStaleWaiter(db, next, transports)) continue;
+      // Every resume comes through here too (a gate decision or a usage park
+      // requeues), so this is the one check of the repo's CURRENT settings.
+      if (await cancelIfSettingsTightened(db, next, settingsCheck, transports)) continue;
       const changes = await db.runs.admitRun(next.id);
       if (changes !== 1) {
         // CAS lost — another admitter won this row; re-check from scratch.
@@ -184,6 +195,37 @@ export function createAdmissionController(deps: AdmissionDeps): AdmissionControl
   }
 
   return { admitNext, sweep, start, stop };
+}
+
+/**
+ * Cancel a queued run whose repo settings became stricter since it was queued
+ * ({@link SETTINGS_CHANGED}, the details in the log and on the row's error).
+ * No GitHub comment: the queued ack, if one was posted, is retracted, as on
+ * admission. Returns whether the run left the queue.
+ */
+async function cancelIfSettingsTightened(
+  db: StateDb,
+  run: WorkflowRun,
+  check: (run: WorkflowRun) => string[],
+  transports: AdmissionTransports,
+): Promise<boolean> {
+  let reasons: string[];
+  try {
+    reasons = check(run);
+  } catch (err) {
+    // Unknowable is not stricter: admit, and say so.
+    log.warn("Could not check the run's repo settings; admitting it", { runId: run.id, err });
+    return false;
+  }
+  if (reasons.length === 0) return false;
+  const changed = await db.runs.expireQueued(run.id, `${SETTINGS_CHANGED}: ${reasons.join("; ")}`);
+  log.warn("Cancelled a queued run: repo settings changed", { runId: run.id, workflow: run.workflowName, repo: run.repo, reasons });
+  if (changed === 1) {
+    retractQueuedAck(run, transports).catch((err: unknown) => {
+      log.warn("Failed to retract queued ack", { runId: run.id, err });
+    });
+  }
+  return true;
 }
 
 /** Was this run dispatched PR-scoped? Recorded on its row at dispatch (`context.prScoped`). */

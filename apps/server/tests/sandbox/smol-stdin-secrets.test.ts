@@ -71,6 +71,13 @@ describe("SmolSandbox.runAgent — pi secrets on stdin", () => {
     expect(env.ANTHROPIC_API_KEY).toBe("sk-model");
   });
 
+  it("frames the agent context with the flag, so nothing is written into the share", async () => {
+    const agentContext = { path: "/workspace/AGENTS.md", content: "PERSONA" };
+    const { argv, stdin } = await run({ agentContext });
+    expect(argv).toContain("--stdin-secrets");
+    expect(stdin).toBe(`${JSON.stringify({ agentContext })}\nthe prompt`);
+  });
+
   it("leaves stdin the bare prompt and passes no flag without a pi config", async () => {
     const { argv, stdin } = await run({});
     expect(argv).not.toContain("--stdin-secrets");

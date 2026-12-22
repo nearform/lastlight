@@ -33,7 +33,14 @@ services:
       # source and change via a normal rebuild.
       - ./instance:/app/instance:ro
       - agent-data:/app/data
-      - /var/run/docker.sock:/var/run/docker.sock   # spawn sandbox containers
+      # Spawn sandbox containers. Only the docker backend (the default) uses
+      # it; access to it is root on the host. With an in-process backend
+      # (LASTLIGHT_SANDBOX=gondolin / none, local dev and evals only) drop it
+      # with an override: `volumes: !reset` on the agent service, then list
+      # the two mounts above again. The entrypoint grants no access when
+      # LASTLIGHT_SANDBOX names another backend, and boot warns when it is
+      # mounted but unused.
+      - /var/run/docker.sock:/var/run/docker.sock
     # Env comes from the consolidated overlay (instance/secrets/.env). The
     # entrypoint also sources it inside the container; this env_file is the
     # belt-and-suspenders copy. required: false so a fresh checkout (no
@@ -144,26 +151,44 @@ services:
     restart: unless-stopped
     command: ["-conf", "/app/data/proxy/Corefile.strict"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.10
+      sandbox-strict:
+        ipv4_address: 172.30.1.10
 
   coredns-open:
     image: coredns/coredns:1.11.3
     restart: unless-stopped
     command: ["-conf", "/app/data/proxy/Corefile.open"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.11
+      sandbox-open:
+        ipv4_address: 172.30.2.11
 
   nginx-egress-strict:
     image: nginx:alpine
@@ -171,49 +196,73 @@ services:
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-strict.conf", "-g", "daemon off;"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
-    # Deliberately NOT on `internal`. Splitting ingress (sandbox-egress)
+    # Deliberately NOT on `internal`. Splitting ingress (sandbox-strict)
     # and egress (proxy-egress) onto separate networks that don't include
     # harness services keeps compose-internal hostnames unresolvable to
-    # the firewall — so an `unrestricted_egress` phase can't ask nginx to
-    # tunnel to `agent:8644` or similar.
+    # the firewall.
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.20
+      sandbox-strict:
+        ipv4_address: 172.30.1.20
       proxy-egress: {}
 
   nginx-egress-open:
-    image: nginx:alpine
+    # Pinned: the generated config loads the njs stream module this image ships.
+    image: nginx:1.31-alpine
     restart: unless-stopped
     command:
       ["nginx", "-c", "/app/data/proxy/nginx-open.conf", "-g", "daemon off;"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy/firewall
     depends_on:
       egress-init:
         condition: service_completed_successfully
+    # On sandbox-open ONLY: a strict sandbox has no route to it. It resolves
+    # each client SNI itself (DNS-over-HTTPS, from the njs guard written
+    # beside its config) and refuses any private or reserved destination.
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.21
+      sandbox-open:
+        ipv4_address: 172.30.2.21
       proxy-egress: {}
 
   # Model gateway: holds the keys of `sandboxGateway` providers so docker
-  # sandboxes never do. Sandboxes call it by IP on sandbox-egress with a
+  # sandboxes never do. Sandboxes call it by IP on their own sandbox network
+  # (it holds .40 on both and listens only there) with a
   # placeholder key; it swaps in the real key and forwards over HTTPS on
   # proxy-egress. Its config (mode 0600, written by the harness/egress-init)
-  # holds the keys, so it mounts ONLY the proxy config directory — not the
-  # rest of agent-data. Not on `internal`, like the firewalls. Opt-in
-  # (`COMPOSE_PROFILES=model-gateway`): without a `sandboxGateway` provider
-  # there is no config for it to load. nginx reads the config (and so the
-  # keys) only at start: after rotating a key, recreate the agent with
-  # `lastlight server start agent` (a plain restart keeps the old env), then
-  # `docker compose restart model-gateway`.
+  # holds the keys, so it mounts ONLY its own config directory (proxy/gateway)
+  # — not the rest of agent-data, and no other sidecar mounts that one. Not on `internal`, like the firewalls. Runs by
+  # default: on docker every provider whose key is set goes through it unless
+  # the operator opts out (`sandbox.modelGateway: false`); with nothing to
+  # carry, its config answers 404 to everything. Each request must carry the
+  # calling phase's own gateway token (its placeholder key), and only reaches
+  # the providers (and, on the open network, the web-search APIs) that phase
+  # was given. nginx reads the config (and so the keys) only at start: after
+  # rotating a key, recreate the agent with `lastlight server start agent` (a
+  # plain restart keeps the old env), then `docker compose restart model-gateway`.
   model-gateway:
     image: nginx:1.31-alpine
-    profiles: ["model-gateway"]
     restart: unless-stopped
     command:
       ["nginx", "-c", "/app/data/proxy/model-gateway.conf", "-g", "daemon off;"]
@@ -223,17 +272,19 @@ services:
         target: /app/data/proxy
         read_only: true
         volume:
-          subpath: proxy
+          subpath: proxy/gateway
     depends_on:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.40
+      sandbox-strict:
+        ipv4_address: 172.30.1.40
+      sandbox-open:
+        ipv4_address: 172.30.2.40
       proxy-egress: {}
 
   # In-network OTEL collector. Sandboxes export telemetry here (by IP, on
-  # sandbox-egress) and it re-exports to the configured backend over
+  # their own sandbox network — it holds .30 on both) and it re-exports to the configured backend over
   # proxy-egress. This is why the strict SNI firewall doesn't need to know
   # about collector hosts or non-443 ports: the sandbox only ever dials this
   # fixed internal endpoint, and the backend hop runs from a trusted,
@@ -241,12 +292,14 @@ services:
   # auth headers live in the generated config (mode 0600 on the host volume)
   # and are never forwarded into a sandbox.
   #
-  # Dual-homed like the nginx firewalls — sandbox-egress (ingress) +
-  # proxy-egress (outbound). Deliberately NOT on `internal`, so it can't
+  # On both sandbox networks (ingress) + proxy-egress (outbound). Deliberately NOT on `internal`, so it can't
   # bridge a sandbox into harness services.
   otel-collector:
     image: otel/opentelemetry-collector:0.115.0
     restart: unless-stopped
+    # Every sandbox on the host shares this collector: cap what it can take from
+    # host memory. The generated config's memory_limiter refuses data below it.
+    mem_limit: 512m
     # Runs as the image's default non-root UID (10001). The harness `lastlight`
     # user is pinned to that same UID (Dockerfile `useradd -u 10001`), so the
     # collector reads the mode-0600 config the harness writes as its owner —
@@ -254,14 +307,42 @@ services:
     # move together if a future image changes its user.
     command: ["--config=/app/data/proxy/otel-collector.yaml"]
     volumes:
-      - agent-data:/app/data:ro
+      # Only this sidecar's own generated config directory, read-only: never
+      # the state DB, sessions, clones or credential store in the rest of
+      # agent-data, nor another sidecar's config (the gateway's provider keys,
+      # the collector's backend auth headers).
+      - type: volume
+        source: agent-data
+        target: /app/data/proxy
+        read_only: true
+        volume:
+          subpath: proxy/otel
     depends_on:
       egress-init:
         condition: service_completed_successfully
     networks:
-      sandbox-egress:
-        ipv4_address: 172.30.0.30
+      sandbox-strict:
+        ipv4_address: 172.30.1.30
+      sandbox-open:
+        ipv4_address: 172.30.2.30
       proxy-egress: {}
+
+  # One-shot: hands Caddy its DOMAIN and nothing else from the overlay secrets
+  # file. Compose parses instance/secrets/.env into this container's env (the
+  # same parsing the agent gets); it writes DOMAIN alone to the caddy-env
+  # volume and exits. No network, no ports. Runs on every `up`, before caddy.
+  caddy-env:
+    image: caddy:2-alpine
+    restart: "no"
+    network_mode: none
+    env_file:
+      - path: ./instance/secrets/.env
+        required: false
+    volumes:
+      - caddy-env:/out
+    entrypoint:
+      ["/bin/sh", "-c",
+       "printf '%s' \"$${DOMAIN:-}\" > /out/domain.tmp && mv /out/domain.tmp /out/domain"]
 
   caddy:
     image: caddy:2-alpine
@@ -273,12 +354,22 @@ services:
       - ./apps/server/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+      - caddy-env:/run/caddy-env:ro
     # Caddyfile uses `{$DOMAIN:localhost}` (Caddy's own env substitution), so
-    # DOMAIN just needs to be in the container env. Read it from the overlay
-    # secrets file directly — no repo-root .env / ${DOMAIN} interpolation.
-    env_file:
-      - path: ./instance/secrets/.env
-        required: false
+    # DOMAIN just needs to be in the process env. The internet-facing container
+    # never sees the shared secrets file: caddy-env (above) copies DOMAIN alone
+    # out of it, and this entrypoint exports that one value (left unset when
+    # empty, so `{$DOMAIN:localhost}` falls back) before starting Caddy with
+    # the image's default command. An overlay Caddyfile that needs
+    # more variables adds them to this service in its compose override.
+    # After changing DOMAIN: `lastlight server start caddy` (reruns caddy-env),
+    # then `lastlight server restart caddy`.
+    depends_on:
+      caddy-env:
+        condition: service_completed_successfully
+    entrypoint:
+      ["/bin/sh", "-c",
+       "d=\"$$(cat /run/caddy-env/domain)\"; if [ -n \"$$d\" ]; then DOMAIN=\"$$d\"; export DOMAIN; fi; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile"]
     # Caddy's memory footprint is tiny (typically <50 MB even under load).
     mem_limit: 256m
     memswap_limit: 256m
@@ -333,15 +424,15 @@ services:
 
 volumes:
   agent-data:       # contains: lastlight.db, agent-sessions/, sandboxes/, secrets/, logs/, proxy/
-  # Shared package-manager download cache (npm/pnpm/yarn), mounted at /cache in
-  # every dynamically-created sandbox container by src/sandbox/docker.ts so
-  # repeated installs reuse already-fetched tarballs (issue #107). Declared
-  # here so the stack manages its lifecycle; the agent service does not mount
-  # it. Override the name with LASTLIGHT_PKG_CACHE_VOLUME (defaults to the
-  # compose-prefixed `lastlight_pkg-cache`).
-  pkg-cache:
+  # The sandboxes' package-manager caches are NOT declared here: they are one
+  # volume per GitHub owner (`lastlight_pkg-cache-<owner>-<hash>`, mounted at
+  # /cache) and one per repo (`lastlight_repo-cache-…`, /repo-cache), created on
+  # first use by src/sandbox/docker.ts and removed by the sandbox sweep after
+  # 30 idle days. The old shared `lastlight_pkg-cache` volume is no longer
+  # used; remove it with `docker volume rm lastlight_pkg-cache`.
   caddy-data:
   caddy-config:
+  caddy-env:        # one file: the DOMAIN caddy-env hands to caddy
   # Only ever populated when the `postgres` profile is up. Declared
   # unconditionally because compose requires every referenced volume to exist,
   # profile or not — an empty declaration costs nothing.
@@ -349,19 +440,34 @@ volumes:
 
 networks:
   internal:
-  # Sandbox containers (created dynamically by src/sandbox/docker.ts) attach
-  # to this network only with `--dns 172.30.0.10` (or .11 for open mode).
-  # `internal: true` disables direct host egress, so the only path to the
-  # public internet is through the nginx firewalls, which receive sandbox
-  # traffic on this network. Static subnet so the coredns + nginx IPs
-  # baked into the generated configs are stable. Sandboxes get addresses only
-  # from ip_range (.128–.254), so none can take a sidecar's static IP (.10–.40).
-  sandbox-egress:
+  # Sandbox containers (created dynamically by src/sandbox/docker.ts) join ONE
+  # of these two, by the phase's egress mode: sandbox-strict (the default,
+  # `--dns 172.30.1.10`) or sandbox-open (`unrestrictedEgress` phases,
+  # `--dns 172.30.2.11`). Each holds only its own coredns + nginx pair, plus
+  # the collector and the model gateway, which sit on both. So a strict
+  # sandbox has no route to the open firewall. `internal: true` disables direct
+  # host egress, so the only path to the public internet is the firewall on
+  # the sandbox's network. Static subnets (src/sandbox/sandbox-networks.ts) so
+  # the IPs baked into the generated configs are stable. Sandboxes get
+  # addresses only from ip_range (.128–.254), so none can take a sidecar's
+  # static IP (.10–.40). These replace the single `sandbox-egress` network
+  # (172.30.0.0/24) of earlier releases; `lastlight server update` removes it.
+  #
+  # Accepted risk: sandboxes on one network can reach each other (docker's
+  # default inter-container traffic), including the dependency service
+  # containers (off by default) another run started in its own namespace.
+  sandbox-strict:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.0.0/24
-          ip_range: 172.30.0.128/25
+        - subnet: 172.30.1.0/24
+          ip_range: 172.30.1.128/25
+  sandbox-open:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
+          ip_range: 172.30.2.128/25
   # Egress-only network for the nginx firewalls. Regular bridge (has a
   # default route to the host's network, so nginx can reach the public
   # internet). Critically: NO other compose services attach here. That way

@@ -25,6 +25,7 @@ interface FakeThread {
   diffSide?: string | null;
   isResolved: boolean;
   isOutdated: boolean;
+  resolvedBy?: { login: string } | null;
   comments: { nodes: Array<{ author: { __typename: string; login: string }; body: string; diffHunk?: string | null }> };
 }
 
@@ -218,10 +219,11 @@ describe("review ledger ← discussion: a resolved thread past the first page cl
   it("no longer reports findings as open when their threads are resolved on page 2", async () => {
     // 58 threads; the last three (the #2912 shape) are resolved.
     const all = Array.from({ length: 58 }, (_, i) =>
-      thread(i + 1, i >= 55 ? { isResolved: true } : {}),
+      thread(i + 1, i >= 55 ? { isResolved: true, resolvedBy: { login: "Maintainer" } } : {}),
     );
     const { octokit } = pagedOctokit(all);
     const d = await clientWith(octokit).getPullRequestDiscussion("o", "r", 1);
+    expect(d.threads[57]!.resolvedBy).toBe("Maintainer");
 
     const prior = {
       version: 1 as const,
@@ -241,6 +243,7 @@ describe("review ledger ← discussion: a resolved thread past the first page cl
       excerptPresent: () => true, // the quoted code is still there — only the thread says it is done
       threads: d.threads,
       threadsTruncated: d.threadsTruncated,
+      trustedResolvers: new Set(["maintainer"]),
       bot: "nearform-lastlight",
     });
     expect(carriedOpen(folded)).toHaveLength(0);

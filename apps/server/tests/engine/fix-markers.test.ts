@@ -14,6 +14,7 @@ import {
   boundAttemptLines,
   lastMarkerLine,
   MAX_ATTEMPT_LINE_CHARS,
+  MAX_MARKER_BODY_CHARS,
   MAX_PRIOR_ATTEMPT_LINES,
   parseAttemptMarkers,
   parseDiagnosisMarker,
@@ -228,5 +229,20 @@ describe("boundAttemptLines", () => {
 
   it("drops non-strings a hand-edited row could carry", () => {
     expect(boundAttemptLines(["a", "", null as unknown as string, "b"])).toEqual(["a", "b"]);
+  });
+});
+
+describe("lastMarkerLine: bounded marker lines", () => {
+  it("reads at most MAX_MARKER_BODY_CHARS of a marker line, so later scans are bounded", () => {
+    const body = lastMarkerLine(`DIAGNOSIS_COMPLETE: class=flaky ${" ".repeat(500_000)}x`, "DIAGNOSIS_COMPLETE");
+    expect(body).not.toBeNull();
+    expect(body!.length).toBeLessThanOrEqual(MAX_MARKER_BODY_CHARS);
+    expect(body!.startsWith("class=flaky")).toBe(true);
+  });
+
+  it("still strips a trailing fence and emphasis run", () => {
+    expect(lastMarkerLine("`DIAGNOSIS_COMPLETE: class=flaky cause=x` **", "DIAGNOSIS_COMPLETE")).toBe("class=flaky cause=x");
+    expect(lastMarkerLine("CI_FIX_COMPLETE: outcome=pushed___ \t", "CI_FIX_COMPLETE")).toBe("outcome=pushed");
+    expect(lastMarkerLine("CI_FIX_COMPLETE:```", "CI_FIX_COMPLETE")).toBe("");
   });
 });

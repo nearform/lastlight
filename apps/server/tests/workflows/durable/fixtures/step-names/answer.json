@@ -6,7 +6,13 @@
       "notify:notify:post-answer"
     ]
   ],
-  "answer port: run > asks for issues-write on GitHub, and read-only on a Jira ticket, whose answer the harness posts (#501)": [
+  "answer port: run > asks for a read-only token on every run: the harness posts the answer and the label (#501)": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer",
+      "step:label-question"
+    ],
     [
       "notify:notify:start-note",
       "agent:answer",
@@ -22,7 +28,8 @@
     [
       "notify:notify:start-note",
       "agent:answer",
-      "notify:notify:post-answer"
+      "notify:notify:post-answer",
+      "step:label-question"
     ]
   ],
   "answer port: run > parks on a usage limit and does not repeat the start note on resume or replay": [
@@ -39,13 +46,15 @@
       "wait:admit:answer:usage-limit:1",
       "agent:answer:resume:1",
       "notify:notify:post-answer",
+      "step:label-question",
       "notify:notify:start-note",
       "agent:answer",
       "gate:admit:answer:usage-limit:1:park",
       "gate:admit:answer:usage-limit:1:check",
       "wait:admit:answer:usage-limit:1",
       "agent:answer:resume:1",
-      "notify:notify:post-answer"
+      "notify:notify:post-answer",
+      "step:label-question"
     ]
   ],
   "answer port: run > posts the failure note when the turn fails, or answers with nothing": [
@@ -64,14 +73,16 @@
     [
       "notify:notify:start-note",
       "agent:answer",
-      "notify:notify:post-answer"
+      "notify:notify:post-answer",
+      "step:label-question"
     ]
   ],
   "answer port: run > records only step names its committed graph has a node for (decision 10)": [
     [
       "notify:notify:start-note",
       "agent:answer",
-      "notify:notify:post-answer"
+      "notify:notify:post-answer",
+      "step:label-question"
     ],
     [
       "notify:notify:start-note",
@@ -90,7 +101,31 @@
       "gate:admit:answer:usage-limit:1:check",
       "wait:admit:answer:usage-limit:1",
       "agent:answer:resume:1",
+      "notify:notify:post-answer",
+      "step:label-question"
+    ]
+  ],
+  "answer port: run > the harness, not the agent, labels a GitHub issue `question`; a Slack or Jira run gets no label": [
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer",
+      "step:label-question"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
       "notify:notify:post-answer"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:post-answer"
+    ],
+    [
+      "notify:notify:start-note",
+      "agent:answer",
+      "notify:notify:failure-note"
     ]
   ]
 }

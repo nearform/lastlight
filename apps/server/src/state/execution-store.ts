@@ -893,22 +893,6 @@ export class ExecutionStore {
     return results[0] ?? null;
   }
 
-  /** Check if a skill is currently running for a given trigger */
-  async isRunning(skill: string, triggerId: string): Promise<boolean> {
-    const { executions } = this.t;
-    const [row] = await this.client
-      .select({ id: executions.id })
-      .from(executions)
-      .where(
-        and(
-          eq(executions.skill, skill),
-          eq(executions.triggerId, triggerId),
-          isNull(executions.finishedAt),
-        ),
-      )
-      .limit(1);
-    return !!row;
-  }
 
   /**
    * Total USD spent by every execution belonging to a run of one of

@@ -23,7 +23,7 @@ text-only evidence Tier A produces. No video.
 1. **Backend mechanism — global, not per-phase.** The active sandbox backend
    stays a single global setting; we do **not** add a per-phase backend
    override. The browser phase declares `requires_sandbox: docker`, so on the
-   default gondolin backend it is **silently skipped** (the Tier A gate). It
+   gondolin backend it is **silently skipped** (the Tier A gate). It
    only runs where the host is already on the docker backend.
 2. **Image — a fixed second image, not overridable.** A separate
    `lastlight-sandbox-qa:latest` image bakes in Playwright + Chromium. The lean

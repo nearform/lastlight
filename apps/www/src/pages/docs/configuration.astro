@@ -20,6 +20,32 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<CodeBlock lang="text" code={`config/default.yaml  →  instance/config.yaml  →  env  →  <repo>/.lastlight/lastlight.yml
      (packaged)            (your overlay)        (env)          (per-repo, bounded)`} />
 
+	<h3>The <code>.env</code> file</h3>
+
+	<p>
+		One <code>KEY=value</code> per line. Docker Compose, the container's entrypoint and
+		Last Light itself all load it, and they read it the same way, apart from <code>$</code>
+		(the last point below):
+	</p>
+	<ul>
+		<li>Lines starting with <code>#</code> are comments, and an <code>export </code> prefix is allowed.</li>
+		<li>
+			An inline comment needs whitespace before its <code>#</code>:
+			<code>JIRA_SITE_URL=https://acme.atlassian.net  # no trailing slash</code> sets just the URL,
+			while <code>PASSWORD=a#b</code> keeps its <code>#</code>.
+		</li>
+		<li>
+			Quote a value that contains a space before a <code>#</code>, or spaces at either end:
+			<code>'…'</code> keeps everything between the quotes, and in <code>"…"</code> a backslash
+			escapes <code>"</code>, <code>\</code> and <code>$</code> (<code>"say \"hi\""</code>).
+		</li>
+		<li>
+			Put a value containing <code>$</code> in single quotes (<code>'pas$word'</code>): unquoted or in
+			double quotes, the shell expands <code>$VAR</code> and Last Light's own reader doesn't, so the
+			two would disagree. Single quotes are literal everywhere.
+		</li>
+	</ul>
+
 	<h2>Config files &amp; overlay</h2>
 
 	<p>
@@ -251,8 +277,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 			<tr>
 				<td><code>LASTLIGHT_SANDBOX</code></td>
 				<td>No</td>
-				<td><code>gondolin</code></td>
-				<td>Workflow sandbox backend. <code>gondolin</code> (default) runs each phase in a QEMU micro-VM (HVF on macOS, KVM on Linux — no Docker needed). <code>docker</code> runs each phase in a sibling Docker container (requires the <code>lastlight-sandbox:latest</code> image). <code>smol</code> (experimental) runs each phase in a smolvm micro-VM via the <code>smolvm</code> CLI — stronger isolation, native per-host egress; local-only, needs a host hypervisor. <code>none</code> runs in-process with no isolation — dev only.</td>
+				<td><code>docker</code></td>
+				<td>Workflow sandbox backend. <code>docker</code> (default, production) runs each phase in a sibling Docker container; the harness refuses to boot when the Docker daemon is unreachable or the <code>lastlight-sandbox:latest</code> image is missing. <code>gondolin</code> runs each phase in a QEMU micro-VM (HVF on macOS, KVM on Linux — no Docker needed), but file search, the GitHub tools, host git and command phases run on the host: local development only, not a security boundary for untrusted repositories. <code>smol</code> (experimental) runs each phase in a smolvm micro-VM via the <code>smolvm</code> CLI — stronger isolation, native per-host egress; local-only, needs a host hypervisor. <code>none</code> runs in-process with no isolation — dev only.</td>
 			</tr>
 			<tr>
 				<td><code>MAX_TURNS</code></td>
@@ -338,39 +364,44 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	</p>
 
 	<CodeBlock lang="yaml" code={`providers:
-  anthropic:
-    sandboxGateway: true       # a built-in provider: nothing else to set
+  openai:
+    sandboxGateway: false      # opt this provider out of the docker default (warned at boot)
   commandcode:
     baseUrl: https://api.commandcode.ai/provider/v1
     api: openai-completions
     envKey: COMMANDCODE_API_KEY
     headers:
       x-cmd-zdr: "1"           # values are strings — quote numbers
-    sandboxGateway: true       # docker backend: the key stays out of the sandbox`} />
+    # no sandboxGateway needed: on docker a keyed https provider goes through the gateway by default`} />
 
 	<p>
-		By default each agent turn in a container sandbox holds the key for its own model, because the
-		model call runs inside it. Only that one key, and never in the container's environment, so the
-		repo's tests, install scripts and shell steps can't read it. Known keys and tokens are masked
-		in logs and session transcripts. With <code>sandboxGateway: true</code> on the <strong>docker</strong> backend,
-		the sandbox gets only a placeholder key and calls the provider through the <strong>model
-		gateway</strong> sidecar, which adds the real key and the provider's headers and forwards over
-		verified TLS. It forwards only the model-call paths, and the provider's host leaves the
-		sandbox's strict egress allowlist, so the sandbox can't reach it directly. Enable the sidecar
-		with <code>COMPOSE_PROFILES=model-gateway</code>.
+		On the <strong>docker</strong> backend every provider whose key is set goes through the
+		<strong>model gateway</strong> sidecar by default. The sandbox gets only a token for its own
+		phase, which the gateway honours only for the providers that phase uses and only until the
+		phase ends; the gateway adds the real key and the provider's headers and forwards over verified
+		TLS. It forwards only the model-call paths, and the provider's host leaves the sandbox's strict
+		egress allowlist, so the sandbox can't reach it directly. The sidecar runs by default. Opt out
+		with <code>sandbox.modelGateway: false</code> (env <code>LASTLIGHT_MODEL_GATEWAY=false</code>)
+		or a provider's <code>sandboxGateway: false</code>: each agent turn then holds the key for its
+		own model in its agent process (never in the container's environment), where the model's shell
+		can read it, and the boot log names every provider left outside the gateway. Known keys and
+		tokens are masked in logs and session transcripts.
 	</p>
 
 	<ul>
 		<li><strong>Docker only.</strong> It works on a built-in provider (<code>anthropic</code>,
 		<code>openai</code>, <code>opencode</code>, …) as well as on one of your own. The
-		<code>smol</code> and <code>kubernetes</code> backends refuse it (they have no gateway), and
-		<code>gondolin</code> and <code>none</code> call the provider host-side and ignore it.</li>
+		<code>smol</code> and <code>kubernetes</code> backends refuse an explicit
+		<code>sandboxGateway: true</code> (they have no gateway), and <code>gondolin</code> and
+		<code>none</code> call the provider host-side and ignore it.</li>
 		<li><strong>Request families.</strong> The gateway forwards Anthropic Messages, OpenAI Chat
 		Completions and the OpenAI Responses API. Google's and Mistral's own APIs aren't forwarded:
-		a gated provider that needs only those fails at boot, and one that needs them for some
+		a provider that needs only those stays outside the gateway (an explicit
+		<code>sandboxGateway: true</code> on it fails at boot), and one that needs them for some
 		models (OpenCode's Gemini models) logs a warning at boot.</li>
 		<li><strong>No subscription login.</strong> A gated provider always uses its API key through
-		the gateway, so set the key even if you also have an OAuth login for that provider.</li>
+		the gateway, so set the key even if you also have an OAuth login for that provider. A
+		provider with only an OAuth login stays outside the gateway.</li>
 		<li><strong>The <code>baseUrl</code> must be <code>https://</code></strong>, origin and path
 		only, and the key env var must belong to this provider alone.</li>
 		<li><strong>Rotating the key</strong> needs the agent recreated with
@@ -648,13 +679,11 @@ review:
   requestLabel: null           # the label that asks for a review in \`on-request\`
   skipDraft: true              # skip draft PRs
   generatedPaths:              # a push touching only these earns no re-review
-    - "*.lock"
-    - package-lock.json
-    - pnpm-lock.yaml
-    - go.sum
-    - "*.min.js"
-    - "*.generated.*"
-    - "**/__generated__/**"
+    - "**/*.lock"              # full paths: \`**/\` matches at any depth
+    - "**/package-lock.json"
+    - "**/pnpm-lock.yaml"
+    - "**/go.sum"
+    - "**/*.min.css"
   skipUnchangedDiff: true      # skip a re-review whose own diff did not move
   triage:                      # how much review a RE-review is owed
     enabled: true
@@ -827,10 +856,37 @@ dependencies:
 		and never fires when the push also touched a hand-written file — one
 		non-generated path and the review runs. Any read it can't trust (a compare
 		that failed, a diff GitHub truncated) dispatches. Set it to <code>[]</code>
-		to turn it off. Patterns: <code>*</code> stops at a <code>/</code>,
-		<code>**</code> crosses one, and a pattern with no <code>/</code> matches a
-		basename anywhere in the tree — so <code>pnpm-lock.yaml</code> means the lock
-		file in every package of a workspace.
+		to turn it off. Patterns match the <strong>full</strong> repo-relative path:
+		<code>*</code> stops at a <code>/</code>, and a whole <code>**</code> segment
+		matches any number of directories — so <code>**/pnpm-lock.yaml</code> means
+		the lock file in every package of a workspace, and a bare
+		<code>pnpm-lock.yaml</code> means only the one at the root.
+	</p>
+
+	<p>
+		Three limits apply whatever the list says. Some paths are
+		<strong>never</strong> generated: anything under <code>.github/</code>,
+		shell, batch and PowerShell scripts, <code>Dockerfile*</code> and
+		<code>*.Dockerfile</code>, Makefiles, build scripts and build files
+		(<code>configure</code>, <code>gradlew</code>, <code>CMakeLists.txt</code>,
+		<code>BUILD.bazel</code>, …), <code>.gitmodules</code>, other CI config
+		(<code>.gitlab-ci.yml</code>, <code>Jenkinsfile</code>, <code>.drone.yml</code>, …) and install
+		config (<code>.npmrc</code>, <code>.yarnrc.yml</code>,
+		<code>.pnpmfile.cjs</code>), and any source, markup or compiled file by
+		extension (<code>.ts</code>, <code>.js</code>, <code>.py</code>,
+		<code>.go</code>, <code>.html</code>, <code>.wasm</code>, …) whatever its
+		name says — so <code>api.generated.ts</code> or <code>app.min.js</code>
+		always earns a review, because nothing checks that its content really is
+		derived. A rename counts its old path too. The delta only counts when the commit we
+		reviewed is still an ancestor of the new head; after a force-push that
+		rewrote history, the review runs again. And an <strong>APPROVE</strong>
+		carries over a lockfile change only when a deterministic check of
+		<code>package-lock.json</code>, <code>pnpm-lock.yaml</code> or
+		<code>yarn.lock</code> passes: every changed download URL must use a host
+		the lockfile already used, and every changed package must also have
+		changed in a <code>package.json</code> in the same push. Any other
+		lockfile, or one over 8 MB, gets a full review. A CHANGES_REQUESTED or
+		COMMENT verdict carries over as before.
 	</p>
 
 	<p>
@@ -1124,6 +1180,29 @@ dependencies:
 		that needs the open web, use that step's unrestricted egress instead.
 	</p>
 
+	<h3 id="sandbox-egress-resolver">Open-mode resolver — <code>sandbox.egress.openResolverUrl</code></h3>
+
+	<p>
+		On the <code>docker</code> backend, a step with unrestricted egress goes
+		through a firewall that resolves each hostname itself, over
+		DNS-over-HTTPS, and refuses private and reserved addresses. The default
+		resolver is Cloudflare's. Every hostname an open-mode step connects to is
+		also sent to that resolver, so if you would rather not share them, point
+		it at a DNS-over-HTTPS resolver you run (it must answer the JSON API,
+		<code>application/dns-json</code>):
+	</p>
+
+	<CodeBlock lang="yaml" code={`sandbox:
+  egress:
+    openResolverUrl: https://doh.internal.example.com/dns-query`} />
+
+	<p>
+		<code>LASTLIGHT_EGRESS_DOH_URL</code> overrides it. The URL is checked at
+		startup: it must be https, with no credentials, query string or
+		fragment, and not <code>localhost</code>, a cloud-metadata name or a
+		private address. Apply a change with <code>lastlight server update</code>.
+	</p>
+
 	<h2 id="sandbox-profiles">Sandbox profiles — <code>sandbox.profiles</code></h2>
 
 	<p>
@@ -1239,13 +1318,13 @@ dependencies:
 				<td><code>ADMIN_PASSWORD</code></td>
 				<td>One login method</td>
 				<td>—</td>
-				<td>Enables password login. You need at least one login method — this, or Slack or GitHub OAuth.</td>
+				<td>Enables password login. You need at least one login method — this, or Slack or GitHub OAuth. It must be at least 16 characters and not a placeholder such as <code>CHANGE_ME</code>, or the server refuses to start. After five failed password logins within a minute, <code>/login</code> answers 429 with <code>Retry-After</code>; the wait starts at 15 seconds, doubles with each further failure up to a minute, and a successful login resets it. Slack and GitHub sign-in are not affected.</td>
 			</tr>
 			<tr>
 				<td><code>ADMIN_SECRET</code></td>
 				<td>No</td>
 				<td>generated</td>
-				<td>HMAC key that signs session tokens. When unset, one is generated on first boot, saved to <code>$STATE_DIR/admin-secret</code> (mode 0600) and reused, so sessions survive restarts. If you set it, use at least 16 random characters (<code>openssl rand -hex 32</code>); a shorter or placeholder value stops the server from starting. Changing it, or deleting the generated file, signs everyone out.</td>
+				<td>HMAC key that signs session tokens. When unset, one is generated on first boot, saved to <code>$STATE_DIR/admin-secret</code> (mode 0600) and reused, so sessions survive restarts. If you set it, use at least 16 random characters (<code>openssl rand -hex 32</code>); a shorter or placeholder value stops the server from starting. Changing it, or deleting the generated file, signs everyone out. A session token lasts 12 hours and renews for up to 30 days from sign-in (the dashboard and the CLI renew it in the background); a renewal re-checks GitHub org or Slack workspace membership (a Slack session renews only when <code>SLACK_BOT_TOKEN</code> is set, since the check needs it; otherwise Slack users sign in again every 12 hours), and changing <code>ADMIN_PASSWORD</code> ends every password session. <code>lastlight auth revoke-all</code> signs every session out without touching the key, and closes every open live view (logs, sessions, board) at once. The key also signs the public screenshot and video URLs that browser-QA and demo comments embed, so changing it stops every one of those URLs from loading.</td>
 			</tr>
 			<tr>
 				<td><code>LASTLIGHT_AUTH_DISABLED</code></td>
@@ -1320,7 +1399,7 @@ dependencies:
 				<td><code>SLACK_OAUTH_CLIENT_ID</code></td>
 				<td>No</td>
 				<td>—</td>
-				<td>Enables "Login with Slack" on the dashboard.</td>
+				<td>With the secret, redirect URI and <code>SLACK_ALLOWED_WORKSPACE</code>, enables "Login with Slack" on the dashboard.</td>
 			</tr>
 			<tr>
 				<td><code>SLACK_OAUTH_CLIENT_SECRET</code></td>
@@ -1336,12 +1415,69 @@ dependencies:
 			</tr>
 			<tr>
 				<td><code>SLACK_ALLOWED_WORKSPACE</code></td>
-				<td>No</td>
+				<td>Yes (for Slack login)</td>
 				<td>—</td>
-				<td>Restrict OAuth login to a single Slack workspace (team ID or domain).</td>
+				<td>The Slack workspace allowed to sign in (team ID or domain), checked against the workspace the user signed in through. Set <code>*</code> to allow any workspace. Without it Slack login stays disabled and the server logs an error at startup. A Slack login is its own identity: it is never matched to a GitHub user by email.</td>
 			</tr>
 		</tbody>
 	</table>
+
+	<h2>Jira (optional)</h2>
+
+	<p>
+		Read only when <code>jira.enabled</code> is <code>true</code> in the overlay's <code>config.yaml</code>, and then
+		required: a missing one stops the server from starting. See <a href="/docs/jira">Jira integration</a> for setup.
+	</p>
+
+	<table class="docs-table config-table">
+		<colgroup>
+			<col class="col-var" />
+			<col class="col-req" />
+			<col class="col-default" />
+			<col class="col-desc" />
+		</colgroup>
+		<thead>
+			<tr><th>Variable</th><th>Required</th><th>Default</th><th>Description</th></tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td><code>JIRA_SITE_URL</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The Jira Cloud site, e.g. <code>https://acme.atlassian.net</code>, with no trailing slash.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_EMAIL</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The bot account's login email.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_API_TOKEN</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The bot account's API token: a scoped token (with <code>JIRA_CLOUD_ID</code>) or a classic one.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_WEBHOOK_SECRET</code></td>
+				<td>Yes (with Jira on)</td>
+				<td>—</td>
+				<td>The secret Jira signs webhook deliveries with, set on the webhook by <code>lastlight jira webhook sync</code>. At least 16 characters, not a placeholder; generate one with <code>openssl rand -hex 32</code>.</td>
+			</tr>
+			<tr>
+				<td><code>JIRA_CLOUD_ID</code></td>
+				<td>No</td>
+				<td>—</td>
+				<td>Only for a scoped API token (scopes <code>read:jira-work</code>, <code>write:jira-work</code>, <code>read:jira-user</code>): the site's cloud id, from <code>https://&lt;site&gt;/_edge/tenant_info</code>. Requests then go through Atlassian's API gateway. Leave unset for a classic token.</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<p>
+		Two more are never stored in the deployment: <code>JIRA_ADMIN_EMAIL</code> and <code>JIRA_ADMIN_TOKEN</code>, a
+		Jira site admin's credential, set in your shell only while <code>lastlight jira webhook sync</code> or
+		<code>status</code> runs.
+	</p>
 
 	<h2>OpenTelemetry (optional)</h2>
 
@@ -1385,7 +1521,7 @@ dependencies:
 				<td><code>LASTLIGHT_OTEL_FORWARD_TO_SANDBOX</code></td>
 				<td>No</td>
 				<td><code>true</code></td>
-				<td>Emit telemetry from inside workflow sandboxes too. On the <code>docker</code> backend this routes through an in-network collector; on <code>gondolin</code>/<code>none</code> it forwards <code>OTEL_*</code> env directly. Set <code>false</code> to keep telemetry harness-only.</td>
+				<td>Emit telemetry from inside workflow sandboxes too. On the <code>docker</code> backend this routes through an in-network collector; on <code>kubernetes</code>/<code>smol</code> the sandbox gets labels only, plus <code>LASTLIGHT_SANDBOX_OTEL_ENDPOINT</code> when set (never the backend's endpoint or auth headers); on <code>gondolin</code>/<code>none</code> it forwards <code>OTEL_*</code> env directly. Set <code>false</code> to keep telemetry harness-only.</td>
 			</tr>
 			<tr>
 				<td><code>LASTLIGHT_OTEL_STRICT</code></td>

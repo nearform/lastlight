@@ -5,7 +5,7 @@
 # The heavy, stable toolchain (Debian deps, fnm + Node versions, semgrep/
 # gitleaks, uv, the `agent` user) lives in the shared sandbox-base image so it
 # stays cached across releases. This file adds only the THIN, frequently-changing
-# tail: the vendored agentic-pi bundle + the baked agent-context + the entrypoint.
+# tail: the vendored agentic-pi bundle + the entrypoint.
 # Keep it that way — the same tail is duplicated in sandbox-qa.Dockerfile so
 # Chromium stays a cached child of the base rather than of this churn.
 #
@@ -142,8 +142,8 @@ RUN mkdir -p /opt/lastlight/bin \
  && ln -sf /opt/lastlight/bin/lastlight /usr/local/bin/lastlight \
  && ln -sf /opt/lastlight/bin/lastlight-facts /usr/local/bin/lastlight-facts
 
-# Agent context (baked at /app/ — entrypoint cats into workspace/AGENTS.md)
-COPY apps/server/agent-context/ /app/agent-context/
+# No baked agent context: the harness hands it to agentic-pi on stdin, and the
+# entrypoint never writes it into the workspace.
 
 # Entrypoint
 COPY apps/server/deploy/sandbox-entrypoint.sh /app/sandbox-entrypoint.sh

@@ -14,8 +14,9 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 
 	<div class="docs-callout tip">
 		<div class="docs-callout-body">
-			<strong>Permission profile:</strong> <code>issues-write</code> — can read
-			repo contents and post a QA report comment; it never pushes code.
+			<strong>Permission profile:</strong> <code>read</code> — every agent turn,
+			which runs the PR's code, gets a read-only token. The harness posts the
+			QA report comment; nothing pushes code.
 		</div>
 	</div>
 

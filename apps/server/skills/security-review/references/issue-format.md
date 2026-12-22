@@ -42,17 +42,19 @@ The body is assembled from eight blocks, in this exact order, separated by blank
 
 ### Block 1 — header comments
 
-Three HTML comments, each on its own line, in this exact order:
+Four HTML comments, each on its own line, in this exact order:
 
 ```
 <!-- lastlight-security-scan-version: 1 -->
 <!-- lastlight-security-scan-date: YYYY-MM-DD -->
 <!-- lastlight-security-scan-ts: YYYY-MM-DDTHH:MM:SSZ -->
+<!-- lastlight-security-scan-sha: <full 40-hex commit SHA> -->
 ```
 
 - `version` is a format version. Bump if the structure changes incompatibly — `security-feedback` will check this and refuse to parse unknown versions.
 - `date` matches the title.
 - `ts` is an ISO-8601 UTC timestamp with second precision (no milliseconds).
+- `sha` is the full commit SHA this scan covered up to (the `head` that `scripts/changeset.sh` wrote). The next scan starts from it.
 
 ### Block 2 — intro paragraph
 
@@ -118,13 +120,13 @@ Set each count to 0 when N/A. Emit the line unconditionally so the structure is 
 
 ### Block 6 — scope note
 
-Always emit, immediately after the suppression note. Lists the human (non-bot) commits actually reviewed, so a maintainer can see what diff produced these findings:
+Always emit, immediately after the suppression note. Lists the commits whose changes survived the § 1.5 churn filter, so a maintainer can see what diff produced these findings:
 
 ```
 > Commits reviewed: {short-sha-1} {subject-1}, {short-sha-2} {subject-2}, …
 ```
 
-Cap at 10 entries; if there are more, append ` +{N} more` after the last item. Subjects are truncated to 60 chars with `…` if longer. Renovate/Dependabot commits are filtered out at § 1.5 and never appear here.
+Cap at 10 entries; if there are more, append ` +{N} more` after the last item. Subjects are truncated to 60 chars with `…` if longer. A commit whose only changes were version bumps and same-origin lockfile updates is filtered out at § 1.5 and does not appear here; no commit is filtered by its author or subject.
 
 ### Block 7 — overflow note
 
@@ -235,6 +237,7 @@ A scan with 1 critical + 1 high finding renders like:
 <!-- lastlight-security-scan-version: 1 -->
 <!-- lastlight-security-scan-date: 2026-04-21 -->
 <!-- lastlight-security-scan-ts: 2026-04-21T10:00:00Z -->
+<!-- lastlight-security-scan-sha: f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0 -->
 
 Reviewing 3 commits since 2026-04-14 (a1b2c3d..f9e8d7c). Findings here focus on SDLC and workflow changes — Dependabot, GitHub Code Scanning, and Renovate handle the rest. Tick the box once the underlying issue is resolved or recorded in `SECURITY.md`.
 

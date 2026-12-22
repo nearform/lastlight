@@ -54,7 +54,7 @@ session management, allowlist enforcement, and message chunking.
 | **Transport** | HTTP POST to `/webhooks/github` on the Hono app the GitHub connector exposes |
 | **Auth** | HMAC-SHA256 over the request body, header `X-Hub-Signature-256`. Timing-safe compare. Runs *before* JSON parse. (`src/connectors/github-webhook.ts:146–155`) |
 | **Allowlist** | Repo allowlist check via `isManagedRepo()`. Events from non-managed repos short-circuit. The effective list is the approved list (the dashboard's stored approval state, else the overlay's `managedRepos`) when it is non-empty or `requireRepoApproval` is on; otherwise it falls back to the repos the **GitHub App installation** can access (discovered at boot, kept live by installation webhooks — see below). So an org install that limits the App to a subset need not duplicate the list in config. |
-| **Installation sync** | `installation` and `installation_repositories` events are intercepted at the top of the handler (before the ignored-action + repo filters, since they carry no `payload.repository`) and applied to the in-memory installation-repo cache, **scoped to `payload.installation.id`**: `created` / `unsuspend` set that installation's set, `deleted` / `suspend` remove it, `installation_repositories` added/removed patch it. A **suspended** installation still exists and keeps its id but 403s every mint, so it is out of service exactly like an uninstall — the only difference is that the directory keeps it visible, flagged, instead of forgetting it. They produce no envelope (return `installation-sync`, 200). Every delivery — these included — also records its `payload.installation` in the installation directory (below). See `src/managed-repos.ts`. |
+| **Installation sync** | `installation` and `installation_repositories` events are intercepted at the top of the handler (before the ignored-action + repo filters, since they carry no `payload.repository`) and applied to the in-memory installation-repo cache, **scoped to `payload.installation.id`**: `created` / `unsuspend` set that installation's set, `deleted` / `suspend` remove it, `installation_repositories` added/removed patch it. A **suspended** installation still exists and keeps its id but 403s every mint, so it is out of service exactly like an uninstall — the only difference is that the directory keeps it visible, flagged, instead of forgetting it. They produce no envelope (return `installation-sync`, 200). Every delivery whose `payload.installation` names its `account` also records it in the installation directory (below); a repository's owner never does. Renames are applied the same way (`handleRenameEvent`): `installation_target` → `renamed` re-keys the directory to the new login (`InstallationDirectory.renameAccount`) and moves that installation's repo names to it (`renameInstallationAccount`); `repository` → `renamed` / `deleted` (needs the App's **Repository** event subscription) renames or drops the repo in its installation's set. The directory also re-keys when a delivery's `installation.account` names an installation under another login than the recorded one, and `resolve()` trusts a cached owner only while the installation's recorded account is still that login. The grant keeps each repo's repository id (from the events and the boot listing). See `src/managed-repos.ts`. |
 | **Team-visibility sync** | `team`, `membership` and `organization` events are intercepted in the same place, and for the same reason: they are org-wide, carry no `payload.repository`, and several of their actions (`deleted`, `edited`) sit in `IGNORED_ACTIONS`. They **invalidate** the dashboard's per-repo visibility cache (issue #169) rather than re-derive it — `membership` and `organization` member changes drop that one login's answer, a `team` change drops the team and every member's answer with it. Deleting is the whole response because the cache is filled on demand per logged-in user; re-deriving here would put an unbounded org walk on the delivery path. They produce no envelope (return `team-visibility-sync`, 200). See `src/state/team-store.ts` and `10-state.md`. |
 | **Board invalidation** | `issues` and `pull_request` deliveries whose action would change what the pipeline board renders (`opened`, `reopened`, `closed`, `labeled`, `unlabeled`, `transferred`, `deleted`, `ready_for_review`) drop that repo's cached board items. Intercepted in the same place as the two rows above and for a sharper version of the same reason: the single most important board signal is `closed`, which is how a merged PR or a closed issue LEAVES the board's universe (the GitHub read lists **open** items only) — and `closed`, `unlabeled` and `deleted` all sit in `IGNORED_ACTIONS`, so nothing below that line would ever hear about them. Unlike the two above it **does not consume the delivery**: there is no early return, so the event still normalizes and dispatches exactly as before. It is a side-effect, not a handler. It **invalidates** rather than re-derives, so a delivery for a repo nobody is looking at costs a `Map` miss, and it is deliberately *not* label-name-aware — the connector has no config access by design and cannot know which labels are configured stages. A hook that throws is swallowed: a cache that refuses to clear must never cost us a webhook. See `src/admin/board-cache.ts`. |
 | **Normalize** | `GitHubWebhookConnector.normalize()` (`line 157–260`). Runs *after* signature + allowlist. Returns `null` for ignored actions (does not produce an envelope). |
@@ -72,6 +72,27 @@ session management, allowlist enforcement, and message chunking.
 when it is empty or a known placeholder value, and signature verification
 rejects every delivery while the secret is empty. It must match the secret saved
 in the App's webhook settings.
+
+The route reads the body under a byte cap (`WEBHOOK_MAX_BODY_BYTES`, default
+GitHub's 25 MB payload limit) and answers `413` past it, before the body is
+buffered whole or hashed. Until the signature is checked a body is anyone's, so
+the bytes buffered across every unverified body are bounded by
+`WEBHOOK_UNVERIFIED_BODY_BUDGET_BYTES` (default 64 MiB): each chunk is charged
+as it arrives, and a delivery whose declared length or next chunk would pass the
+budget is answered `503` with `Retry-After` and its stream cancelled. A slow
+client holds only the bytes it has sent, so slow bodies cannot crowd out GitHub's
+deliveries. Each body must also arrive within 15 s or is answered `408` and its
+stream cancelled; a body whose stream fails is answered `400`. The bytes are
+given back when the body is refused or its signature has been checked
+(`src/connectors/webhook-ingress.ts`). After the signature check, a delivery handled in the
+last 24 hours is acknowledged with `200` (`duplicate: true`) and dropped, logged
+at info. "Handled" is keyed two ways: by its `X-GitHub-Delivery` id and by the
+sha256 of its raw body. The id is a header outside the signature, so the body
+hash is what catches a captured delivery re-sent under a new id; GitHub's own
+"Redeliver" re-sends the same id and body and is dropped too. The keys are kept
+in memory (at most 20,000, oldest evicted first), so a restart clears them. A
+delivery the route did not handle (a non-2xx answer or a thrown error) is
+forgotten under both keys, so redelivering it from GitHub still works.
 
 The dependency discriminator on `pr.checks_failed` / `pr.checks_passed` (head
 commit author name or head branch prefix) is a **routing hint** only — it picks
@@ -158,6 +179,10 @@ with no permission logic on our side — and it is why reviewing fork PRs is saf
 to do by default: the same human decision that lets fork code run in Actions is
 the one that lets it reach the review sandbox.
 
+### Every page of check runs
+
+`checks.listForRef` serves 30 runs per page by default, and a head with a large matrix carries more. Every aggregate read (`getChecksSummary`, `getCiFailureReport`) pages through the listing at 100 per page, up to 1000 runs. When the runs read fall short of the `total_count` GitHub reports, `getChecksSummary` answers `pending` unless a run it did read failed: an unread run is unknown, so a partial listing can never come back `passing` and open the dependency auto-merge gate.
+
 ### Superseded check re-runs
 
 `checks.listForRef?filter=latest` de-dupes per check **suite**, not per check
@@ -195,9 +220,11 @@ account is resolved per call. `InstallationDirectory`
 (`src/engine/github/installations.ts`) is the single owner→installation
 authority. Two feeds:
 
-- **Webhook payloads.** Every delivery carries `payload.installation.id`
-  alongside the account login. Authoritative, free, recorded before any
-  filtering.
+- **Webhook payloads.** A delivery whose `payload.installation` carries its
+  `account` (the installation events) maps that login to `installation.id`.
+  Authoritative, free, recorded before any filtering. A repository's owner is
+  never taken as the installation's account: a repo transferred out of an
+  installed account can still deliver under the old installation.
 - **`GET /app/installations`**, under an App JWT. Needed by the routes with no
   webhook behind them — boot discovery, the cron fan-out, CLI/API triggers.
   Concurrent misses share one request, and a negative is cached briefly, so a
@@ -293,6 +320,8 @@ The same shape again, one API over: `Checks: read` gets the harness **check runs
 
 **The additive half must not be able to fail the whole read** (issue #277). The two calls were a `Promise.all`, which rejects on the first rejection — so an App holding `checks` but not `statuses` 403'd on the status leg and discarded the check-runs result *it was permitted to read*, losing its entire CI signal rather than the legacy half of it. Nothing surfaced it: `statuses` is requested by no scoped-token profile, so the token still mints (no 422) and the 403 arrives at call time; the run then completes and records `success = true` while every CI gate reads blind. It is now a `Promise.allSettled` — a rejected check-runs leg still throws, a rejected status leg degrades to "no status contexts", and the ref is judged on check runs alone.
 
+**A merge decision does not take that degraded verdict.** `getChecksSummary` reports `statusReadable: false` when the status leg rejected for any reason (the missing grant, a 5xx, a rate limit); `resolvePrState` carries it as `PrState.checksStatusReadable`, and `mayMerge` refuses (`checks-unknown`) while it is false, because a red status context it could not read may be what a green set of check runs hides. Trigger-side callers keep the check-runs-only verdict. So dependency auto-merge (with `dependencies.requireSettledChecks` on, the default) needs `Commit statuses: read`.
+
 That degradation is stated rather than inferred, and stated **once per owner per process**: the grant is per installation and the read runs on every `pr.synchronize` and every check settle, so a line per call buries the finding in tens of identical warnings a day.
 
 ### App permission: organization `Members: read` (optional, opt-in)
@@ -331,7 +360,7 @@ repo that made it a *required* check has an unmergeable PR forever. See
 | | |
 |---|---|
 | **Transport** | `SLACK_MODE=webhook` (default): Slack POSTs events to `POST /webhooks/slack` on the shared Hono app (the same server as the GitHub webhook). At-least-once — Slack retries failed deliveries. `SLACK_MODE=socket` (dev fallback): a Bolt WebSocket to Slack's Socket Mode endpoint, no public URL, but at-most-once (can silently drop messages under bursts). Sending uses a `WebClient` in both modes. (`src/connectors/slack/connector.ts`) |
-| **Auth** | webhook: HMAC-SHA256 over `v0:{timestamp}:{body}` with `SLACK_SIGNING_SECRET`, header `X-Slack-Signature`, timing-safe compare + a 5-minute timestamp replay window (`verifySlackSignature`); the `url_verification` handshake is answered and retries are deduped by `event_id`. socket: `botToken` + `appToken` validated by Bolt. The user-level `SLACK_ALLOWED_USERS` allowlist is enforced in `MessagingConnector.handleIncomingMessage()` *before* envelope construction. |
+| **Auth** | webhook: HMAC-SHA256 over `v0:{timestamp}:{body}` with `SLACK_SIGNING_SECRET`, header `X-Slack-Signature`, timing-safe compare + a 5-minute timestamp replay window (`verifySlackSignature`); the `url_verification` handshake is answered and retries are deduped by `event_id`. socket: `botToken` + `appToken` validated by Bolt. The user-level `SLACK_ALLOWED_USERS` allowlist is enforced in `MessagingConnector.handleIncomingMessage()` *before* envelope construction. Before that, every message, mention, approval click and reaction must come from an allowed **workspace** (`SlackConnector.fromAllowedWorkspace`): the sender's own team (`user_team`; for a click `user.team_id`; else the `team_id` `users.info` reports for the user, cached) or the enterprise `users.info` reports (`enterprise_user.enterprise_id`) must be the bot's own (`auth.test` `team_id` / `enterprise_id`, resolved at start and retried on the next event if it failed) or a team/enterprise id named by `SLACK_ALLOWED_WORKSPACE`. `SLACK_ALLOWED_WORKSPACE=*` admits every workspace, and a user listed in `SLACK_ALLOWED_USERS` is admitted from any; otherwise a Slack Connect user of another organisation is ignored (a click is answered with the "not authorized" notice). The event's `team` / a click's `team.id` is never read: it names the workspace the event happened in, which is ours for a Slack Connect user in a shared channel. A reaction with no `user` is dropped. With neither the home team nor a configured team id known, every event is refused. |
 | **Normalize** | Both transports feed the same `onMessageEvent` / `onAppMention` handlers → `MessagingConnector.handleIncomingMessage()`. Slack-specific mention stripping via `stripBotMention()`. Session info (channel id, thread id, platform user id) goes into `envelope.raw`, not into top-level fields. |
 | **Event types** | `message` only. All Slack inbound traffic — DMs (`message.im`), `app_mention` in channels, and plain replies in a thread the bot is already in (`message.channels` / `message.groups`) — normalizes to this one type. A channel `@mention` arrives as both a `message` and an `app_mention`; the `message` copy is dropped (recognised by the bot's user id, resolved via `auth.test` at start — with no id every channel `message` is dropped), so it is answered once. `reaction_added` / `reaction_removed` are the one exception: they are handled **beside** the envelope pipeline, not through it (see Feedback below). |
 | **Filtered out** | Bot messages and non-text subtypes (edits, deletes); every inbound is logged (`[slack] inbound msg …`) *before* filtering so drops are diagnosable. Channel messages that aren't mentions or thread replies. |
@@ -350,8 +379,8 @@ concern — see [Chat](/spec/11-chat).
 | | |
 |---|---|
 | **Transport** | HTTP POST from `packages/cli/src/cli.ts` to the running harness. `POST /api/run` (generic workflow dispatch) or `POST /api/build` (build cycle on an issue URL). `lastlight pr retry` is the one trigger that goes to an **admin** route instead — `POST /admin/api/prs/:owner/:repo/:number/retry`, see below. |
-| **Auth** | `Authorization: Bearer <token>` header. The token is issued by `POST /admin/api/login` after the CLI submits `LASTLIGHT_TOKEN` (which the operator sets to match `ADMIN_PASSWORD`). HMAC-signed, 7-day TTL. Verified by `authMiddleware()` (`src/admin/auth.ts:35–65`). |
-| **Normalize** | None — the CLI does not produce an EventEnvelope. The `/api/run` handler unpacks `{ workflow, context }` and calls `dispatchWorkflow()` directly (`src/server.ts:495–518`). Workflows triggered this way see `_triggerType: "api"` in their context. |
+| **Auth** | `Authorization: Bearer <token>` header — an admin session token (`lastlight login`, or a pasted `LASTLIGHT_TOKEN`). HMAC-signed, 12 h lifetime, renewable up to a 30-day session ceiling; the full rules are in `02-configuration.md` → "Session tokens". Verified by `authMiddleware()` (`src/admin/auth.ts`). |
+| **Normalize** | None — the CLI does not produce an EventEnvelope. The `/api/run` handler unpacks `{ workflow, context }` and calls `dispatchWorkflow()` directly (`src/server.ts`). It keeps only the context keys an external caller may set (`API_RUN_CONTEXT_KEYS` in `src/engine/api-run-context.ts`: `repo`, `issueNumber`, `prNumber`, `sender`, `title`, `body`, `issueTitle`, `issueBody`, `commentBody`, `labels`, `prePopulateBranch`, `reason`); every other key — the harness's `_`-prefixed markers, `triggerActorType`, `triggeredBy`, `triggerId`, `taskId`, `sandboxProfile`, `piConfig` — is dropped before any gate reads the context, logged, and named in the response's `ignoredContextKeys`. A `repo` is always required. Workflows triggered this way see `_triggerType: "api"` in their context. |
 | **Event types** | n/a |
 | **Reply** | HTTP 202 with `{ accepted: true, executionId, workflow }`. The CLI does not stream output — operators check the dashboard or server logs. |
 
@@ -488,18 +517,22 @@ deployment that has configured nothing.
 
 `resolveRepoChannel` (`src/notify/repo-channel.ts`), most specific first:
 
-1. the repo's own `.lastlight/lastlight.yml` → `notifications.slack.channel`
+1. the repo's own `.lastlight/lastlight.yml` → `notifications.slack.channel`,
+   when the operator allows that channel for the repo (below)
 2. the operator's `slack.repoChannels["owner/repo"]` (overlay `config.yaml`)
 3. the global `slack.deliveryChannel` (`SLACK_DELIVERY_CHANNEL`)
 
 and a fourth outcome that is **not** a fallback: nothing, meaning that repo gets
 no digest.
 
-A repo naming its own channel is safe without a clamp because of two facts that
-are not about bounds: the repo layer is **always read from the default branch**,
-never a PR head, so a pull request cannot redirect the bot's output; and Slack
-will not deliver to a channel the bot has not been invited to. The operator's
-kill switch is the generic one — drop `notifications` from
+A repo may only name a channel the operator allows for it: its own
+`slack.repoChannels` entry, or one listed in `slack.allowedRepoChannels` under
+`"owner/repo"`, `"owner"` or `"*"` (overlay `config.yaml`, empty by default).
+Any other channel is ignored with a warning and resolution continues at step 2,
+so a tenant cannot route its digest into another tenant's channel even when the
+bot is a member of both. The repo layer is also **always read from the default
+branch**, never a PR head, so a pull request cannot redirect the bot's output.
+The operator's kill switch is the generic one — drop `notifications` from
 `repoConfig.allowKeys`.
 
 `channel: null` committed by a repo means "send me nothing" and beats the
@@ -700,7 +733,7 @@ refresh token and the client secret never leave the harness process.
 | `GET /admin/api/mcp` | admin | `{ servers: [{ name, transport, url?, auth: "oauth"\|"env"\|"none", enabled, signedIn?, expiresAt?, refreshable?, signInPending?, lastError? }] }` — every configured server, never a secret value |
 | `POST /admin/api/mcp/:server/login` | admin | body `{ paste?: boolean, loopbackPort?: number }` → `{ signedIn: true }` (a stored refresh token still works: no browser step) or `{ signedIn: false, authorizationUrl, redirectUrl }`; a `loopbackPort` that is not an integer 1024–65535 is **400** |
 | `POST /admin/api/mcp/:server/login/complete` | admin | body `{ redirectUrl }` → `{ signedIn: true }` — the loopback and paste paths |
-| `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration |
+| `DELETE /admin/api/mcp/:server/login` | admin | `{ removed: boolean }` — forgets the server's tokens and client registration, then asks the authorization server to revoke the stored refresh and access tokens (RFC 7009) when its metadata names a `revocation_endpoint` (https, or http on loopback); a failed revocation is logged and does not undo the sign-out |
 | `GET /oauth/mcp/callback` | **public** | a small HTML page, `cache-control: no-store` |
 
 An unknown server is **404**, a server without `oauth` **400**, a failure
@@ -717,7 +750,11 @@ authorization URL. The redirect URI is `<PUBLIC_URL>/oauth/mcp/callback`, else
 the admin request's own origin. The pending sign-in — its `state`, PKCE verifier
 and redirect URI — is held in memory for ten minutes, keyed by `state`. The
 callback completes only a `state` this process issued and has not used, then
-forgets it, so a replayed or forged callback is a 400.
+forgets it, so a replayed or forged callback is a 400. A pending sign-in is
+also bound to the admin session that started it and to the server's `oauth`
+block: if that session no longer verifies when the sign-in completes (a
+revoke-all, expiry) or the block changed, completing it is a 400 and nothing is
+stored.
 
 Two loopback redirects replace the public callback, both completed by posting
 the URL the browser landed on to `login/complete` (checked against the pending
@@ -726,9 +763,12 @@ that server only):
 
 - `{ loopbackPort: <port> }` → `http://127.0.0.1:<port>/callback`. This is
   `lastlight mcp login`'s default: the CLI listens on `127.0.0.1` on a port the
-  OS assigns, catches the browser's first GET to `/callback` (any other path is
-  404, a later callback refused), answers it with a `no-store` page that never
-  echoes the code, and posts the full URL. A loopback redirect on any port is
+  OS assigns, catches the browser's first GET to `/callback` whose `state`
+  equals the one in the authorization URL (constant-time compare; a callback
+  with a missing or wrong `state` is answered 400 and ignored, and the CLI gives
+  up after 20 of them; any other path is 404, a later callback refused),
+  answers it with a `no-store` page that never echoes the code, and posts the
+  full URL. An authorization URL without a `state` is refused. A loopback redirect on any port is
   the RFC 8252 norm for native clients, and some authorization servers (Fling)
   accept nothing else in dynamic client registration — the public-callback flow
   fails there. An `error=` redirect is posted too, so the refusal is recorded as
@@ -748,7 +788,18 @@ A sign-in whose refresh token still works never reaches that point.
 
 **The store.** `$STATE_DIR/mcp-auth.json`, mode 0600, written atomically (temp
 file + rename), keyed `"<name>|<url>"` so repointing a server at another URL
-strands the old tokens rather than sending them to the new server. Each entry is
+strands the old tokens rather than sending them to the new server. When the
+`oauth` block sets `scope`, `clientId` or `authServerMetadataUrl`, a hash of
+those three is a third key part (`"<name>|<url>|<hash>"`, `mcpOAuthFingerprint`),
+so changing any of them — narrowing the scope, say — leaves the server signed
+out: the next turn gets no token and a new login goes through the browser
+rather than refreshing the old grant. That holds for a run dispatched before
+the change too: the provider answers only for the live URL and block, and the
+turn leaves out a server whose frozen block's hash differs from the live one.
+When the config loads (`McpOAuthService` construction, `pruneStaleGrants`) every
+entry of a configured OAuth server under another URL or block is deleted.
+Logout deletes every entry of the server at its URL, whatever block it was
+made under. Each entry is
 pi-mcp's `McpOAuthState` (client information, tokens, `tokensExpireAt`,
 discovery).
 

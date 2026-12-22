@@ -50,6 +50,19 @@ describe("demo port: the sandbox gate", () => {
 });
 
 describe("demo port: run", () => {
+  it("runs the PR's code with a read-only token: only the harness posts", async () => {
+    let access: unknown;
+    const t = workflowTest(definition, {
+      vars,
+      prompts,
+      agents: { demo: (call) => ((access = call.opts.githubAccess), REPORT) },
+      services: QA_HOST,
+    });
+    await t.run();
+    expect(access).toMatchObject({ profile: "read" });
+    expect(definition.policy.gitAccess).toBe("read");
+  });
+
   it("records in the QA image with the YAML's skills, then sets the output as the footer, unrendered", async () => {
     const t = workflowTest(definition, {
       vars,

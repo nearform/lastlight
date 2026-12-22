@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileS
 import { execFileSync } from "child_process";
 import { join } from "path";
 import { tmpdir } from "os";
-import { NotesRefusedError, NotesSecretError, notesRootUnder, openNoteUnder, publishClaudeNotes, readNotesDir, type NotesGitHub } from "#src/engine/claude-code/publish-notes.js";
+import { NotesRefusedError, NotesSecretError, isNotesPath, notesRootUnder, openNoteUnder, publishClaudeNotes, readNotesDir, type NotesGitHub } from "#src/engine/claude-code/publish-notes.js";
 
 function workspace() {
   const dir = mkdtempSync(join(tmpdir(), "notes-"));
@@ -89,6 +89,35 @@ describe("readNotesDir", () => {
     const r = await readNotesDir(ws2);
     expect(r.files).toEqual([]);
     expect(r.refused).toEqual([{ path: ".lastlight", reason: "too_many" }]);
+  });
+});
+
+describe("readNotesDir walk bounds", () => {
+  it("stops at the entry cap however many are directories, reading nothing", async () => {
+    const ws = workspace();
+    for (let i = 0; i < 300; i++) mkdirSync(join(ws, ".lastlight", "issue-7", `d${i}`));
+    const r = await readNotesDir(ws);
+    expect(r.files).toEqual([]);
+    expect(r.refused).toEqual([{ path: ".lastlight", reason: "too_many" }]);
+  });
+
+  it("stops at the depth cap", async () => {
+    const ws = workspace();
+    mkdirSync(join(ws, ".lastlight", ...Array.from({ length: 40 }, (_, i) => `l${i}`)), { recursive: true });
+    const r = await readNotesDir(ws);
+    expect(r.refused).toEqual([{ path: ".lastlight", reason: "too_many" }]);
+  });
+
+  it("keeps a bounded list of refused entries", async () => {
+    const ws = workspace();
+    for (let i = 0; i < 100; i++) symlinkSync("/etc/passwd", join(ws, ".lastlight", "issue-7", `l${i}.md`));
+    const r = await readNotesDir(ws);
+    expect(r.files).toEqual([]);
+    expect(r.refused.length).toBeLessThanOrEqual(21);
+    expect(r.refused.at(-1)).toEqual({ path: ".lastlight", reason: "too_many" });
+    await expect(publishClaudeNotes({
+      gh: fakeGh(), owner: "o", repo: "r", branch: "feature", workspace: ws, message: "m",
+    })).rejects.toSatisfy((e: unknown) => e instanceof NotesRefusedError && e.refused.length <= 21);
   });
 });
 
@@ -197,6 +226,29 @@ describe("publishClaudeNotes", () => {
       expect(gh.calls).toEqual([]);
     },
   );
+
+  it("refuses a note name holding a backslash, so no path escapes the notes dir", async () => {
+    const ws = workspace();
+    const d = join(ws, ".lastlight", "issue-7");
+    writeFileSync(join(d, "ok.md"), "ok");
+    writeFileSync(join(d, "..\\..\\.github\\workflows\\x.yml"), "on: push");
+    const { files, refused } = await readNotesDir(ws, { dir: ".lastlight/issue-7" });
+    expect(files.map((f) => f.path)).toEqual([".lastlight/issue-7/ok.md"]);
+    expect(refused.map((r) => r.reason)).toEqual(["bad_name"]);
+    const gh = fakeGh();
+    await expect(
+      publishClaudeNotes({ gh, owner: "o", repo: "r", branch: "lastlight/7", workspace: ws, message: "m", notesDir: ".lastlight/issue-7" }),
+    ).rejects.toBeInstanceOf(NotesRefusedError);
+    expect(gh.calls).not.toContain("publishSignedCommit");
+  });
+
+  it("isNotesPath accepts only plain paths below the notes dir", () => {
+    expect(isNotesPath(".lastlight/issue-7/a.md", ".lastlight/issue-7")).toBe(true);
+    expect(isNotesPath(".lastlight/issue-7/../../x", ".lastlight/issue-7")).toBe(false);
+    expect(isNotesPath(".lastlight/issue-7/a\\b", ".lastlight/issue-7")).toBe(false);
+    expect(isNotesPath(".lastlight/issue-70/a.md", ".lastlight/issue-7")).toBe(false);
+    expect(isNotesPath("/.lastlight/issue-7/a.md", ".lastlight/issue-7")).toBe(false);
+  });
 
   it("publishes nothing when any note was refused", async () => {
     const ws = workspace();

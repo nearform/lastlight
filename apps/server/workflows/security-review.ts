@@ -1,9 +1,10 @@
 /**
  * `security-review` on the durable engine (#435 Phase 2).
  *
- * One agent step, `scan`, on the `security-review` skill with an
- * `issues-write` token, and no marker, messages or output: the turn's success
- * is the run's.
+ * The harness first reads the prior-scan anchor (`anchor`: the newest
+ * `security-scan` issue the bot itself opened), then one agent step, `scan`,
+ * on the `security-review` skill with an `issues-write` token, given that
+ * anchor and no marker, messages or output: the turn's success is the run's.
  * The skill files the one summary issue itself.
  *
  * No park point, so a step rename never needs a version bump (decision 21).
@@ -12,7 +13,14 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import {
+  SECURITY_SCAN_ANCHOR_EFFECT,
+  slackRepoTarget,
+  modelFor,
+  variantFor,
+  type DurableConfigView,
+  type SecurityScanAnchorResult,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `scan` turn's model; empty = the executor's default. */
@@ -35,9 +43,20 @@ export function configLayer(cfg: DurableConfigView): Partial<SecurityReviewOptio
 }
 
 export async function run(ctx: WorkflowContext<SecurityReviewOptions>, opts: SecurityReviewOptions = ctx.options): Promise<WorkflowOutcome> {
+  // Read by the harness, never by the turn: a label is no proof of who opened
+  // an issue, so only the bot's own summaries can move the scan's start.
+  const anchor = (await ctx.effect("anchor", SECURITY_SCAN_ANCHOR_EFFECT, {})) as unknown as SecurityScanAnchorResult;
+  const prior = anchor.ok
+    ? {
+        ...(anchor.priorScanSha ? { priorScanSha: anchor.priorScanSha } : {}),
+        ...(anchor.priorScanTs ? { priorScanTs: anchor.priorScanTs } : {}),
+        ...(anchor.priorScanIssueNumber ? { priorScanIssueNumber: anchor.priorScanIssueNumber } : {}),
+      }
+    : {};
   const scan = await ctx.agent("scan", {
     skills: ["security-review"],
-    context: ["owner", "repo", "issueDir", "botMention"],
+    context: ["owner", "repo", "issueDir", "botMention", "priorScanSha", "priorScanTs", "priorScanIssueNumber"],
+    vars: prior,
     model: opts.model || undefined,
     variant: opts.variant || undefined,
     access: "issues-write",

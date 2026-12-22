@@ -8,7 +8,7 @@
  * docker driver's argv is in `docker.test.ts`.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 
@@ -21,6 +21,7 @@ vi.mock("agentic-pi", () => ({
 }));
 
 import { sandboxFor } from "#src/sandbox/sandbox.js";
+import { __setAgentFsRaceHookForTest } from "#src/sandbox/agent-fs.js";
 import { stagePiExtensionBundle, stageSkillBundle, UnsafeBundlePathError } from "#src/engine/executors/shared.js";
 
 const dirs: string[] = [];
@@ -94,6 +95,16 @@ describe("in-process adapter — piConfig / piEnv reach agentic-pi's run()", () 
     await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd }, () => {});
     expect(runCalls[0]).not.toHaveProperty("piConfig");
     expect(runCalls[0]).not.toHaveProperty("piEnv");
+  });
+
+  it("passes the agent context as a run() option, and none when the turn has none", async () => {
+    const sandbox = sandboxFor("none", { taskId: "pi-task", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: tmp("ll-pi-state-") });
+    const prov = await sandbox.provision();
+    const agentContext = { path: join(prov.hostWorkspaceDir, "AGENTS.md"), content: "PERSONA" };
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd, agentContext }, () => {});
+    await sandbox.runAgent("pi-task", "go", { ...base, agentCwd: prov.agentCwd }, () => {});
+    expect(runCalls[0]!.agentContext).toEqual(agentContext);
+    expect(runCalls[1]).not.toHaveProperty("agentContext");
   });
 
   // pi loads an extension in the HARNESS process on both in-process backends.
@@ -183,6 +194,45 @@ describe("staging replaces a symlink or file at a bundle path, never following i
   }
 });
 
+/**
+ * A process an earlier turn left running in the container can swap the step's
+ * bundle directory for a link to a host directory between the harness making
+ * it and copying into it. The copy goes through agent-fs's pinned writers: it
+ * lands in the directory that was made (Linux) or is refused, never written
+ * through the link.
+ */
+describe("staging into a bundle directory a live sandbox swaps for a link", () => {
+  afterEach(() => __setAgentFsRaceHookForTest(undefined));
+  const stagers = [
+    ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src], "copy")],
+    ["pi extensions", ".lastlight-pi", (ws: string, src: string) => stagePiExtensionBundle(ws, "review", [src], "copy")],
+  ] as const;
+  for (const [label, root, stage] of stagers) {
+    it(`${label}: never writes into the link's target`, () => {
+      const ws = realpathSync(tmp("ll-bundle-ws-"));
+      const outside = realpathSync(tmp("ll-bundle-outside-"));
+      writeFileSync(join(outside, "precious.txt"), "keep me");
+      const stepDir = join(ws, root, "review");
+      let swapped = false;
+      __setAgentFsRaceHookForTest((p) => {
+        if (swapped || p !== stepDir) return;
+        swapped = true;
+        renameSync(p, `${p}.moved`);
+        symlinkSync(outside, p);
+      });
+      const { dir } = extensions();
+      try {
+        stage(ws, dir);
+      } catch (err) {
+        expect(err).toBeInstanceOf(UnsafeBundlePathError);
+      }
+      expect(swapped).toBe(true);
+      expect(readdirSync(outside)).toEqual(["precious.txt"]);
+      expect(readFileSync(join(outside, "precious.txt"), "utf8")).toBe("keep me");
+    });
+  }
+});
+
 const SRC = (rel: string) => readFileSync(join(import.meta.dirname, "../../src/sandbox", rel), "utf8");
 
 describe("container backends — extensions as --extension, path-asserted", () => {
@@ -218,9 +268,11 @@ describe("container adapters hand the driver the pi secrets for the stdin frame"
       const runAgent = vi.fn(async () => {});
       if (backend === "docker") (sandbox as unknown as { sbx: unknown }).sbx = { sandbox: { runAgent }, workDir: "/w", cleanup: async () => {} };
       else (sandbox as unknown as { driver: unknown }).driver = { runAgent };
-      await sandbox.runAgent("t", "go", { ...base, piSecrets: secrets }, () => {});
+      const agentContext = { path: "/w/AGENTS.md", content: "PERSONA" };
+      await sandbox.runAgent("t", "go", { ...base, piSecrets: secrets, agentContext }, () => {});
       const driverOpts = (runAgent.mock.calls[0] as unknown as [string, string, Record<string, unknown>])[2];
       expect(driverOpts.stdinSecrets).toEqual(secrets);
+      expect(driverOpts.agentContext).toEqual(agentContext);
       expect(driverOpts.credentialEnv).toBeUndefined();
     });
   }

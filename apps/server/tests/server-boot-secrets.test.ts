@@ -11,6 +11,9 @@ import { tmpdir } from "node:os";
 import { startServer } from "#src/server.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
 
+/** A host where the docker sandbox backend (the packaged default) is ready. */
+const dockerReady = { dockerReachable: () => true, imageExists: () => true, inContainer: () => false };
+
 class ExitCalled extends Error {
   constructor(readonly code: number | undefined) {
     super(`process.exit(${code})`);
@@ -63,9 +66,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function bootExitCode(): Promise<number | undefined> {
+async function bootExitCode(sandboxProbes = dockerReady): Promise<number | undefined> {
   try {
-    await startServer({ port: 0, hostname: "127.0.0.1", testing: { skipOrphanedSandboxCleanup: true } });
+    await startServer({ port: 0, hostname: "127.0.0.1", testing: { skipOrphanedSandboxCleanup: true, sandboxProbes } });
   } catch (err) {
     if (err instanceof ExitCalled) return err.code;
     throw err;
@@ -88,7 +91,7 @@ describe("boot refuses insecure secrets", () => {
     const server = await startServer({
       port: 0,
       hostname: "127.0.0.1",
-      testing: { skipOrphanedSandboxCleanup: true, githubApiBaseUrl: "http://127.0.0.1:9" },
+      testing: { skipOrphanedSandboxCleanup: true, sandboxProbes: dockerReady, githubApiBaseUrl: "http://127.0.0.1:9" },
     });
     await server.close();
   });
@@ -103,7 +106,13 @@ describe("boot refuses insecure secrets", () => {
     },
   );
 
-  it.each([[""], ["CHANGE_ME"]])("a GitHub App with WEBHOOK_SECRET=%j exits 78", async (value) => {
+  it.each([["CHANGE_ME"], ["changeme"], ["short-password"]])("ADMIN_PASSWORD=%j exits 78", async (value) => {
+    process.env.ADMIN_PASSWORD = value;
+    expect(await bootExitCode()).toBe(78);
+    expect(existsSync(join(root, "state", "lastlight.db"))).toBe(false);
+  });
+
+  it.each([[""], ["CHANGE_ME"], ["your-secret-here"], ["your-webhook-secret"]])("a GitHub App with WEBHOOK_SECRET=%j exits 78", async (value) => {
     Object.assign(process.env, {
       GITHUB_APP_ID: "12345",
       GITHUB_APP_PRIVATE_KEY_PATH: pemPath,
@@ -111,6 +120,23 @@ describe("boot refuses insecure secrets", () => {
       ADMIN_SECRET: "a-perfectly-random-admin-key",
     });
     expect(await bootExitCode()).toBe(78);
+    expect(existsSync(join(root, "state", "lastlight.db"))).toBe(false);
+  });
+});
+
+describe("boot refuses a docker backend it cannot use", () => {
+  // Secrets are acceptable here, so the refusal is the sandbox check's.
+  beforeEach(() => {
+    process.env.ADMIN_SECRET = "a-perfectly-random-admin-key";
+  });
+
+  it("exits 78 when the Docker daemon cannot be reached", async () => {
+    expect(await bootExitCode({ ...dockerReady, dockerReachable: () => false })).toBe(78);
+    expect(existsSync(join(root, "state", "lastlight.db"))).toBe(false);
+  });
+
+  it("exits 78 when the sandbox image is missing", async () => {
+    expect(await bootExitCode({ ...dockerReady, imageExists: () => false })).toBe(78);
     expect(existsSync(join(root, "state", "lastlight.db"))).toBe(false);
   });
 });

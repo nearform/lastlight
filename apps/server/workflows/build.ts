@@ -58,7 +58,9 @@ import {
   type PhaseMessages,
   type PhaseTurn,
   autonomyStage,
-  slackRepoTarget,
+  oneBuildPerIssue,
+  oneBuildPerTicket,
+  slackBuildTarget,
 } from "lastlight-core/workflows";
 
 const MERGE = z.enum(["none", "auto", "auto-low-impact"]);
@@ -170,13 +172,23 @@ export const GATE_BLOCKED: BlockedRule = {
 export const ARCHITECT_MESSAGES: PhaseMessages = {
   onSuccess: "Plan ready — [architect-plan.md]({{artifactUrl architect-plan.md}})",
 };
+/**
+ * How to answer an approval gate: the dashboard link when the server has a
+ * `publicUrl` to build it from (the `{{approvalUrl}}` helper renders empty
+ * without one; the gate's id is always there), and the comment commands
+ * either way.
+ */
+const APPROVAL_HOW =
+  "{{#if publicUrl}}**Review & decide:** {{approvalUrl}}\n" +
+  "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n{{/if}}" +
+  "{{#if !publicUrl}}**To decide, comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n{{/if}}";
+
 /** The YAML `approval_gate_message` (rendered with `{{approvalUrl}}` once the gate row exists). */
 export const ARCHITECT_GATE_MESSAGE =
   "**Architect analysis complete** — approval required before implementation.\n\n" +
   "- Branch: `{{branch}}`\n" +
   "- Plan: {{#if externalizeArtifacts}}[architect-plan.md]({{artifactUrl architect-plan.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/architect-plan.md`{{/if}}\n\n" +
-  "**Review & decide:** {{approvalUrl}}\n" +
-  "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n";
+  APPROVAL_HOW;
 
 export const EXECUTOR_MESSAGES: PhaseMessages = {
   onStart: "implementing the architect's plan…",
@@ -200,8 +212,7 @@ export const REVIEW_MESSAGES = {
 export const REVIEW_GATE_MESSAGE =
   "**Review: REQUEST_CHANGES** — approval required before fix loop.\n\n" +
   "- Verdict: {{#if externalizeArtifacts}}[reviewer-verdict.md]({{artifactUrl reviewer-verdict.md}}){{/if}}{{#if !externalizeArtifacts}}`{{issueDir}}/reviewer-verdict.md`{{/if}}\n\n" +
-  "**Review & decide:** {{approvalUrl}}\n" +
-  "**Or comment:** `{{botMention}} approve` / `{{botMention}} reject [reason]`\n";
+  APPROVAL_HOW;
 
 export const PR_MESSAGES: PhaseMessages = { onStart: "packaging changes for review…" };
 
@@ -452,9 +463,14 @@ export const definition = defineWorkflow({
   on: [
     // The autonomy pipeline: a stage's `enter` label, when this is the stage's workflow.
     { event: "issue.labeled", guard: autonomyStage },
-    { intent: "build", in: ["issue"] },
-    // No repo named: the classifier over-fired on an imperative verb; chat answers.
-    { intent: "build", in: ["slack"], guard: slackRepoTarget({ noRepo: "skip" }) },
+    // One build per issue at a time (#633): a second would delete the first's checkout.
+    { intent: "build", in: ["issue"], guard: oneBuildPerIssue },
+    // No repo named: the classifier over-fired on an imperative verb; chat
+    // answers. A named issue gets one build at a time, as above.
+    { intent: "build", in: ["slack"], guard: slackBuildTarget },
+    // From a Jira mention (#501, phase 3): one build per ticket at a time. The
+    // ticket follows it (`engine/jira/sync.ts`).
+    { intent: "build", in: ["jira"], guard: oneBuildPerTicket },
   ],
   assets: {
     prompts: [

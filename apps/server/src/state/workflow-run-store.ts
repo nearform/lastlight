@@ -1281,6 +1281,8 @@ export class WorkflowRunStore {
     workflowName: string,
     repo: string,
     sinceIso: string,
+    /** Only the runs this actor started (`triggered_by`), when set. */
+    triggeredBy?: string,
   ): Promise<number> {
     const { workflowRuns } = this.t;
     const [row] = await this.client
@@ -1291,6 +1293,7 @@ export class WorkflowRunStore {
           eq(workflowRuns.workflowName, workflowName),
           gte(workflowRuns.startedAt, sinceIso),
           repoMatchClause(this.t, repo),
+          ...(triggeredBy !== undefined ? [eq(workflowRuns.triggeredBy, triggeredBy)] : []),
         ),
       );
     return row?.c ?? 0;

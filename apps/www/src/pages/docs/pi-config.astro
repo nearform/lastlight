@@ -140,7 +140,7 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 lastlight mcp login sentry           # opens the sign-in page, catches the redirect on 127.0.0.1
 lastlight mcp login sentry --paste   # the browser is on another machine: paste the URL it lands on
 lastlight mcp login sentry --public  # send the browser to the instance's own callback instead
-lastlight mcp logout sentry          # forget the tokens`} />
+lastlight mcp logout sentry          # forget the tokens and revoke them at the provider`} />
 
 	<p>
 		The browser has to run on the same machine as the CLI for the default route.
@@ -156,7 +156,9 @@ lastlight mcp logout sentry          # forget the tokens`} />
 		the run. Sign in with a service account that can reach only what the agent
 		should, not with your own account. Tokens stay on the host, in
 		<code>mcp-auth.json</code> in the state directory, readable only by the
-		harness, and are refreshed before a turn that would outlive them.
+		harness, and are refreshed before a turn that would outlive them. Signing
+		out also asks the provider to revoke the tokens, when it supports
+		revocation, so a token a run already received stops working too.
 	</p>
 
 	<h2>Files instead of YAML</h2>

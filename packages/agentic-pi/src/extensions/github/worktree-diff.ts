@@ -11,7 +11,7 @@
  * the working tree here cannot disturb the index the agent is still using.
  */
 
-import { execFileSync } from "node:child_process";
+import { checkoutGithubOrigin, openHostRepo, type HostRepo } from "./host-repo.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,45 +66,59 @@ export interface WorktreeChangeSet {
   unsupported: UnsupportedChange[];
 }
 
-function git(cwd: string, args: string[], indexFile?: string): Buffer {
-  const env = indexFile ? { ...process.env, GIT_INDEX_FILE: indexFile } : process.env;
-  return execFileSync("git", args, { cwd, env, stdio: "pipe", maxBuffer: 256 * 1024 * 1024 });
+/**
+ * Run `fn` against a {@link HostRepo}: `repo` when the caller has one open
+ * (objects a fetch brought in are only in its shadow), else a fresh one over
+ * the checkout at `cwd`, closed afterwards.
+ */
+function withRepo<T>(at: string | HostRepo, fn: (repo: HostRepo) => T): T {
+  if (typeof at !== "string") return fn(at);
+  const repo = openHostRepo(at);
+  try {
+    return fn(repo);
+  } finally {
+    repo.close();
+  }
 }
 
-function gitText(cwd: string, args: string[], indexFile?: string): string {
-  return git(cwd, args, indexFile).toString("utf8");
+function git(repo: HostRepo, args: string[], indexFile?: string): Buffer {
+  return repo.git(args, indexFile ? { extraEnv: { GIT_INDEX_FILE: indexFile } } : {});
+}
+
+function gitText(repo: HostRepo, args: string[], indexFile?: string): string {
+  return git(repo, args, indexFile).toString("utf8");
 }
 
 /**
  * The `owner/repo` a working tree's `origin` names on github.com, or null when
  * it has no origin or the origin is not a github.com URL (a local bare remote,
- * a GitHub Enterprise host). Null means "can't tell", never "mismatch".
+ * a GitHub Enterprise host). Null means "can't tell", never "mismatch". Read
+ * from `.git/config` as a file, never through git.
  */
 export function githubOrigin(cwd: string): { owner: string; repo: string } | null {
-  let url: string;
   try {
-    url = gitText(cwd, ["remote", "get-url", "origin"]).trim();
+    return checkoutGithubOrigin(cwd);
   } catch {
     return null;
   }
-  const m = url.match(/^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
-  return m ? { owner: m[1]!, repo: m[2]! } : null;
 }
 
-/** Is this commit object present in the local object store? */
-export function hasLocalCommit(cwd: string, oid: string): boolean {
-  try {
-    git(cwd, ["cat-file", "-e", `${oid}^{commit}`]);
-    return true;
-  } catch {
-    return false;
-  }
+/** Is this commit object present in the local object store (the checkout's, or the open shadow's)? */
+export function hasLocalCommit(at: string | HostRepo, oid: string): boolean {
+  return withRepo(at, (repo) => {
+    try {
+      git(repo, ["cat-file", "-e", `${oid}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
-/** The checked-out branch name. Throws on a detached HEAD. */
-export function currentBranch(cwd: string): string {
-  const name = gitText(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-  if (name === "HEAD") {
+/** The checked-out branch name, read from the checkout's `.git/HEAD` file. Throws on a detached HEAD. */
+export function currentBranch(at: string | HostRepo): string {
+  const name = withRepo(at, (repo) => repo.branch);
+  if (name === null) {
     throw new Error("HEAD is detached — publish needs a branch; check one out first");
   }
   return name;
@@ -176,10 +190,14 @@ export interface WorktreeDiffOptions {
  * a deletion.
  */
 export function diffWorktreeAgainst(
-  cwd: string,
+  at: string | HostRepo,
   baseOid: string,
   opts: WorktreeDiffOptions = {},
 ): WorktreeChangeSet {
+  return withRepo(at, (repo) => diffIn(repo, baseOid, opts));
+}
+
+function diffIn(repo: HostRepo, baseOid: string, opts: WorktreeDiffOptions): WorktreeChangeSet {
   const { exclude = [], include } = opts;
   // `git add -A --` with no pathspec at all exits 0 and stages EVERYTHING, so
   // an empty `include` must never reach git: it would silently widen to the
@@ -193,15 +211,15 @@ export function diffWorktreeAgainst(
   const scratch = mkdtempSync(join(tmpdir(), "agentic-pi-publish-"));
   const indexFile = join(scratch, "index");
   try {
-    git(cwd, ["read-tree", baseOid], indexFile);
+    git(repo, ["read-tree", baseOid], indexFile);
     if (stagePaths.length > 0) {
-      git(cwd, ["add", "-A", "--", ...stagePaths], indexFile);
+      git(repo, ["add", "-A", "--", ...stagePaths], indexFile);
     }
     for (const spec of exclude) {
-      git(cwd, ["reset", "-q", baseOid, "--", rootRelative(spec)], indexFile);
+      git(repo, ["reset", "-q", baseOid, "--", rootRelative(spec)], indexFile);
     }
-    const tree = gitText(cwd, ["write-tree"], indexFile).trim();
-    const raw = gitText(cwd, ["diff-tree", "-r", "--no-renames", "-z", baseOid, tree], indexFile);
+    const tree = gitText(repo, ["write-tree"], indexFile).trim();
+    const raw = gitText(repo, ["diff-tree", "-r", "--no-renames", "-z", baseOid, tree], indexFile);
 
     const additions: PublishAddition[] = [];
     const deletions: PublishDeletion[] = [];
@@ -234,7 +252,7 @@ export function diffWorktreeAgainst(
       }
       additions.push({
         path: rec.path,
-        contents: git(cwd, ["cat-file", "blob", rec.dstSha]).toString("base64"),
+        contents: git(repo, ["cat-file", "blob", rec.dstSha]).toString("base64"),
         status: rec.status === "A" ? "A" : "M",
       });
     }

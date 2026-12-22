@@ -395,8 +395,8 @@ describe("loadConfig — pi from the overlay", () => {
     expect(() => loadConfig()).toThrow(/pi\.extensions\[0\] "missing" has no file/);
   });
 
-  it("fails the load on a stdio server on the in-process default backend", () => {
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      docs: { command: docs-mcp }\n");
+  it("fails the load on a stdio server on the in-process gondolin backend", () => {
+    write("config.yaml", "sandbox:\n  backend: gondolin\npi:\n  mcp:\n    servers:\n      docs: { command: docs-mcp }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.docs is a stdio server, which the gondolin backend/);
   });
 
@@ -419,8 +419,8 @@ describe("loadConfig — pi from the overlay", () => {
     expect(defaultAllowlist()).not.toContain("mcp.example.com");
   });
 
-  it("adds none on the in-process default backend (the MCP client runs in the harness, not the VM)", () => {
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      example: { url: 'https://mcp.example.com/mcp' }\n");
+  it("adds none on the in-process gondolin backend (the MCP client runs in the harness, not the VM)", () => {
+    write("config.yaml", "sandbox:\n  backend: gondolin\npi:\n  mcp:\n    servers:\n      example: { url: 'https://mcp.example.com/mcp' }\n");
     loadConfig();
     expect(defaultAllowlist()).not.toContain("mcp.example.com");
   });
@@ -435,20 +435,20 @@ describe("loadConfig — pi from the overlay", () => {
   });
 
   it("refuses a server host the allowlist would never take (a non-loopback IP, a metadata name)", () => {
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      lan: { url: 'https://10.0.0.5:9000/mcp' }\n");
+    write("config.yaml", "sandbox:\n  backend: gondolin\npi:\n  mcp:\n    servers:\n      lan: { url: 'https://10.0.0.5:9000/mcp' }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.lan\.url.*is an IP address/);
     resetRuntimeConfigForTests();
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      v6: { url: 'https://[fd00::1]:9000/mcp' }\n");
+    write("config.yaml", "sandbox:\n  backend: gondolin\npi:\n  mcp:\n    servers:\n      v6: { url: 'https://[fd00::1]:9000/mcp' }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.v6\.url.*is an IP address/);
     resetRuntimeConfigForTests();
-    write("config.yaml", "pi:\n  mcp:\n    servers:\n      meta: { url: 'https://metadata.google.internal/mcp' }\n");
+    write("config.yaml", "sandbox:\n  backend: gondolin\npi:\n  mcp:\n    servers:\n      meta: { url: 'https://metadata.google.internal/mcp' }\n");
     expect(() => loadConfig()).toThrow(/pi\.mcp\.servers\.meta\.url.*internal or cloud-metadata/);
   });
 
-  it("accepts a loopback server (localhost, 127.0.0.1, [::1]) and adds it to no allowlist", () => {
+  it("accepts a loopback server (localhost, 127.0.0.1, [::1]) on gondolin and adds it to no allowlist", () => {
     write(
       "config.yaml",
-      "pi:\n  mcp:\n    servers:\n" +
+      "sandbox:\n  backend: gondolin\npi:\n  mcp:\n    servers:\n" +
         "      a: { url: 'http://127.0.0.1:9000/mcp' }\n" +
         "      b: { url: 'http://localhost:9001/mcp', oauth: { authServerMetadataUrl: 'http://127.0.0.1:9002/meta' } }\n" +
         "      c: { url: 'http://[::1]:9003/mcp' }\n",

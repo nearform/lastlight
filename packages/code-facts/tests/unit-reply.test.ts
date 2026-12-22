@@ -9,7 +9,13 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { findUnitObject, isUsableUnitReply } from "../src/unit-response.js";
+import {
+  findUnitObject,
+  isUsableUnitReply,
+  MAX_UNIT_REPLY_CHARS,
+  replyScanWorkForTests,
+  UNIT_REPLY_SCAN_FACTOR,
+} from "../src/unit-response.js";
 
 const OBJ = '{"unitId":"u-001","answers":[],"defects":[]}';
 
@@ -66,5 +72,33 @@ const USABLE: [string, unknown, string, boolean][] = [
 describe("isUsableUnitReply — the structural rule", () => {
   it.each(USABLE)("%s", (_name, value, unitId, usable) => {
     expect(isUsableUnitReply(value, unitId)).toBe(usable);
+  });
+});
+
+describe("findUnitObject: bounded scan work", () => {
+  // Mirrored in the other copy of the reply rule's tests.
+  it("scans a run of unclosed braces a bounded number of times the capped reply", () => {
+    replyScanWorkForTests(true);
+    const raw = "{".repeat(200_000);
+    expect(findUnitObject(raw, "u-1")).toBeNull();
+    expect(replyScanWorkForTests()).toBeLessThanOrEqual(UNIT_REPLY_SCAN_FACTOR * raw.length);
+  });
+
+  it("scans nested non-JSON spans a bounded number of times", () => {
+    replyScanWorkForTests(true);
+    const raw = `${"{x".repeat(50_000)}${"}".repeat(50_000)}`;
+    expect(findUnitObject(raw, "u-1")).toBeNull();
+    expect(replyScanWorkForTests()).toBeLessThanOrEqual(UNIT_REPLY_SCAN_FACTOR * raw.length);
+  });
+
+  it("reads only the first MAX_UNIT_REPLY_CHARS of a reply", () => {
+    const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
+    expect(findUnitObject(`${reply}${" ".repeat(MAX_UNIT_REPLY_CHARS)}`, "u-1")).not.toBeNull();
+    expect(findUnitObject(`${" ".repeat(MAX_UNIT_REPLY_CHARS)}${reply}`, "u-1")).toBeNull();
+  });
+
+  it("still finds the reply after a stray unclosed brace in prose", () => {
+    const reply = JSON.stringify({ unitId: "u-1", answers: [], defects: [] });
+    expect(findUnitObject(`I think { this is odd.\n${reply}`, "u-1")).toEqual({ unitId: "u-1", answers: [], defects: [] });
   });
 });

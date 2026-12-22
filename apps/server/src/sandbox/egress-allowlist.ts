@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import { providerRegistry } from "../config/provider-registry.js";
+import { isReservedIp } from "./reserved-ranges.js";
 
 /**
  * Single source of truth for sandbox HTTP egress allowlists.
@@ -172,6 +173,27 @@ export function resetPiMcpHosts(): void {
   piMcpHostList = [];
 }
 
+/** The host the claude-code runtime calls, with its own token, from inside the sandbox. */
+export const CLAUDE_CODE_API_HOST = "anthropic.com";
+
+/**
+ * Hosts a sandbox runtime calls directly even when a gateway provider also
+ * uses them: today the claude-code runtime's {@link CLAUDE_CODE_API_HOST}, set
+ * by `loadConfig()` only when that runtime's token is configured. Appended in
+ * {@link defaultAllowlist} and never stripped by {@link dockerSandboxAllowlist}.
+ */
+let claudeCodeHostList: readonly string[] = [];
+
+/** Install the claude-code runtime's hosts. Called by `loadConfig()`; exported for tests. */
+export function setClaudeCodeHosts(hosts: readonly string[]): void {
+  claudeCodeHostList = [...hosts];
+}
+
+/** Clear them (test teardown). */
+export function resetClaudeCodeHosts(): void {
+  claudeCodeHostList = [];
+}
+
 /** Names that never belong on an allowlist, whatever {@link normalizeAllowlistHost} says. */
 const OPERATOR_DENIED_HOSTS = new Set(["localhost", "metadata.google.internal", "169.254.169.254"]);
 
@@ -230,7 +252,16 @@ export function parseOperatorAllowHosts(raw: unknown, path = "sandbox.egress.all
  * an operator host that repeats a built-in keeps its built-in position.
  */
 export function defaultAllowlist(): readonly string[] {
-  return [...new Set([...GITHUB_HOSTS, ...providerHosts(), ...PACKAGE_REGISTRY_HOSTS, ...operatorHosts, ...piMcpHostList])];
+  return [
+    ...new Set([
+      ...GITHUB_HOSTS,
+      ...providerHosts(),
+      ...PACKAGE_REGISTRY_HOSTS,
+      ...operatorHosts,
+      ...piMcpHostList,
+      ...claudeCodeHostList,
+    ]),
+  ];
 }
 
 /**
@@ -246,7 +277,7 @@ export function dockerSandboxAllowlist(): readonly string[] {
   if (gatewayOnly.size === 0) return defaultAllowlist();
   // An operator host is never stripped: listing it in `sandbox.egress.allowHosts`
   // is an explicit decision that the sandbox may reach it directly.
-  const operator = new Set([...operatorHosts, ...piMcpHostList]);
+  const operator = new Set([...operatorHosts, ...piMcpHostList, ...claudeCodeHostList]);
   return defaultAllowlist().filter((h) => !gatewayOnly.has(h) || operator.has(h));
 }
 
@@ -291,35 +322,14 @@ export const ALLOW_ALL_SENTINEL = "*";
 
 const INTERNAL_HOSTNAMES = new Set(["localhost", "metadata.google.internal"]);
 
+/**
+ * An IP literal the allowlist refuses: any reserved range (`reserved-ranges.ts`),
+ * plus a dotted-quad that isn't a valid address. Hostnames are not IPs: false.
+ */
 function isPrivateOrInternalIp(host: string): boolean {
   const ip = host.replace(/^\[|\]$/g, "");
-  const family = isIP(ip);
-  if (family === 4) {
-    const octets = ip.split(".").map((part) => Number(part));
-    if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
-    const [a, b] = octets;
-    return a === 0
-      || a === 10
-      || a === 127
-      || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168);
-  }
-  if (family === 6) {
-    const lower = ip.toLowerCase();
-    const mappedIpv4 = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-    if (mappedIpv4) return isPrivateOrInternalIp(mappedIpv4);
-    if (lower.startsWith("::ffff:")) return true;
-    return lower === "::"
-      || lower === "::1"
-      || lower.startsWith("fe8")
-      || lower.startsWith("fe9")
-      || lower.startsWith("fea")
-      || lower.startsWith("feb")
-      || lower.startsWith("fc")
-      || lower.startsWith("fd");
-  }
-  return false;
+  if (/^\d+(\.\d+){3}$/.test(ip) && isIP(ip) !== 4) return true;
+  return isReservedIp(ip);
 }
 
 export function normalizeAllowlistHost(host: string): string | null {

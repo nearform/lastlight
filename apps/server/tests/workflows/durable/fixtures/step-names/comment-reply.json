@@ -61,7 +61,7 @@
       "notify:notify:post-reply"
     ]
   ],
-  "issue-comment port > runs one respond turn on its skill with an issues-write token, and posts the reply as exactly one message": [
+  "issue-comment port > runs one respond turn on its skill with a read-only token, and posts the reply as exactly one message": [
     [
       "agent:respond",
       "notify:notify:post-reply"
@@ -82,6 +82,23 @@
   "issue-comment port: the bot's handle > gives the agent this deployment's handle on an issue": [
     [
       "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "issue-comment port: the harness applies the actions the reply asks for > a reply with no block applies nothing; a Jira run never applies one": [
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ],
+    [
+      "agent:respond",
+      "notify:notify:post-reply"
+    ]
+  ],
+  "issue-comment port: the harness applies the actions the reply asks for > strips the block from the reply and applies it to the run's issue": [
+    [
+      "agent:respond",
+      "step:apply",
       "notify:notify:post-reply"
     ]
   ],
@@ -147,7 +164,7 @@
       "notify:notify:post-reply"
     ]
   ],
-  "pr-comment port > runs one respond turn on its skill with an issues-write token, and posts the reply as exactly one message": [
+  "pr-comment port > runs one respond turn on its skill with a read-only token, and posts the reply as exactly one message": [
     [
       "agent:respond",
       "notify:notify:post-reply"

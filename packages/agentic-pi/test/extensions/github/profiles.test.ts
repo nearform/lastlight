@@ -40,7 +40,7 @@ describe("PROFILE_TOOLS", () => {
     }
 
     // pull_requests:write tools must live in review-write+, not below.
-    const reviewOnly = ["github_create_pull_request", "github_create_pull_request_review"];
+    const reviewOnly = ["github_create_pull_request"];
     for (const t of reviewOnly) {
       assert.ok(PROFILE_TOOLS["review-write"].includes(t), `${t} missing from review-write`);
       assert.ok(!PROFILE_TOOLS["issues-write"].includes(t), `${t} leaked into issues-write`);
@@ -62,6 +62,17 @@ describe("PROFILE_TOOLS", () => {
     }
   });
 
+  test("no profile can submit a formal pull request review", () => {
+    // Formal reviews (APPROVE / REQUEST_CHANGES) are posted by the harness
+    // alone (lastlight's post-review), after its floors and downgrades. No agent
+    // profile registers a review-submitting tool, and none is built at all.
+    for (const profile of Object.keys(PROFILE_TOOLS) as (keyof typeof PROFILE_TOOLS)[]) {
+      for (const t of PROFILE_TOOLS[profile]) {
+        assert.ok(!/review/.test(t) || t.startsWith("github_list_"), `${profile} registers ${t}`);
+      }
+    }
+  });
+
   test("the Actions/CI read tools are in every profile", () => {
     // They ride READ_TOOLS so all four profiles get them: any workflow that can
     // see a PR should be able to see why its CI went red.
@@ -80,8 +91,8 @@ describe("PROFILE_TOOLS", () => {
   test("expected tool counts per profile", () => {
     assert.equal(PROFILE_TOOLS.read.length, 21);
     assert.equal(PROFILE_TOOLS["issues-write"].length, 28);
-    assert.equal(PROFILE_TOOLS["review-write"].length, 30);
-    assert.equal(PROFILE_TOOLS["repo-write"].length, 36);
+    assert.equal(PROFILE_TOOLS["review-write"].length, 29);
+    assert.equal(PROFILE_TOOLS["repo-write"].length, 35);
   });
 });
 

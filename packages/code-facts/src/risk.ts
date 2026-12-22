@@ -34,7 +34,7 @@ export const RiskTierSchema = z.enum(RISK_TIERS);
 export type RiskTier = z.infer<typeof RiskTierSchema>;
 
 export const RiskRuleSchema = z.object({
-  /** Same semantics as core's `isGeneratedPath`: no `/` ⇒ matched against the basename anywhere. */
+  /** Matched by {@link matchesGlob}: no `/` ⇒ against the basename anywhere, else the full path. */
   glob: z.string().min(1),
   tier: RiskTierSchema,
 });
@@ -92,46 +92,81 @@ export const DEFAULT_RISK_RULES: readonly RiskRule[] = [
   { glob: "*.Dockerfile", tier: "high" },
 ];
 
-const globCache = new Map<string, RegExp>();
+/** Longest glob {@link matchesGlob} accepts; a longer one never matches. */
+export const MAX_RISK_GLOB_LENGTH = 256;
 
 /**
- * A glob as a RegExp, with core's `isGeneratedPath` semantics (code-facts has
- * no workspace dependency, so the ~20 lines are restated rather than shared):
- * `*` stays in one segment, `**​/` is zero or more leading segments, `?` is
- * one non-`/` character, everything else is literal.
+ * One path segment against one pattern segment: `*` is any run of characters,
+ * `?` one character, everything else literal. The single-backtrack wildcard
+ * algorithm — O(pattern × segment), never exponential.
+ *
+ * Ported from core's `apps/server/src/engine/generated-paths.ts`
+ * (`matchSegment`); code-facts has no workspace dependency, so it is restated.
+ * Keep the two in step — `tests/risk-delta.test.ts` carries core's cases.
  */
-function globToRegExp(pattern: string): RegExp {
-  const cached = globCache.get(pattern);
-  if (cached) return cached;
-  let re = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i]!;
-    if (c === "*") {
-      if (pattern[i + 1] === "*") {
-        if (pattern[i + 2] === "/") {
-          re += "(?:[^/]*/)*";
-          i += 2;
-        } else {
-          re += ".*";
-          i += 1;
-        }
-      } else {
-        re += "[^/]*";
-      }
-    } else if (c === "?") {
-      re += "[^/]";
+function matchSegment(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let starP = -1;
+  let starT = 0;
+  while (t < text.length) {
+    const c = pattern[p];
+    if (p < pattern.length && (c === "?" || (c !== "*" && c === text[t]))) {
+      p++;
+      t++;
+    } else if (p < pattern.length && c === "*") {
+      starP = p++;
+      starT = t;
+    } else if (starP !== -1) {
+      p = starP + 1;
+      t = ++starT;
     } else {
-      re += c.replace(/[.+^${}()|[\]\\]/, "\\$&");
+      return false;
     }
   }
-  const compiled = new RegExp(`^${re}$`);
-  globCache.set(pattern, compiled);
-  return compiled;
+  while (p < pattern.length && pattern[p] === "*") p++;
+  return p === pattern.length;
 }
 
+/**
+ * A whole path against a glob, segment by segment, with no regex: `*` and `?`
+ * stay inside one segment, a segment that is exactly `**` matches zero or more
+ * whole segments. Port of core's `globMatch` (see {@link matchSegment}); a
+ * glob over {@link MAX_RISK_GLOB_LENGTH} characters never matches. Risk rules
+ * come from a repository's `.lastlight/` layer, so the matcher must stay
+ * polynomial whatever the pattern.
+ */
+export function globMatch(pattern: string, path: string): boolean {
+  if (pattern.length === 0 || pattern.length > MAX_RISK_GLOB_LENGTH) return false;
+  const pat = pattern.replace(/^\/+/, "").split("/");
+  const segs = path.split("/");
+  let p = 0;
+  let s = 0;
+  let starP = -1;
+  let starS = 0;
+  while (s < segs.length) {
+    const ps = pat[p];
+    if (p < pat.length && ps !== "**" && matchSegment(ps!, segs[s]!)) {
+      p++;
+      s++;
+    } else if (p < pat.length && ps === "**") {
+      starP = p++;
+      starS = s;
+    } else if (starP !== -1) {
+      p = starP + 1;
+      s = ++starS;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.length && pat[p] === "**") p++;
+  return p === pat.length;
+}
+
+/** A glob with no `/` is matched against the basename anywhere; otherwise against the full path. */
 export function matchesGlob(path: string, glob: string): boolean {
   const basename = path.slice(path.lastIndexOf("/") + 1);
-  return globToRegExp(glob).test(glob.includes("/") ? path : basename);
+  return globMatch(glob, glob.includes("/") ? path : basename);
 }
 
 export interface PathRisk {

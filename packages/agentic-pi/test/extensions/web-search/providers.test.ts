@@ -199,3 +199,48 @@ describe("Exa provider", () => {
     assert.equal(r.title, "X");
   });
 });
+
+describe("provider auth and base URL", () => {
+  type Call = { url: string; init: RequestInit };
+  function recorder(body: unknown): { calls: Call[]; fetchImpl: (u: string, i: RequestInit) => Promise<Response> } {
+    const calls: Call[] = [];
+    return {
+      calls,
+      fetchImpl: async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        return jsonResponse(body);
+      },
+    };
+  }
+  const header = (c: Call, name: string): string | undefined =>
+    new Headers(c.init.headers as HeadersInit).get(name) ?? undefined;
+
+  test("Tavily sends the key as a Bearer header, never in the JSON body", async () => {
+    const rec = recorder({ results: [{ url: "https://x.example", raw_content: "b" }] });
+    const p = createTavilyProvider({ apiKey: "tvly-secret", fetchImpl: rec.fetchImpl as never });
+    await p.search({ query: "q", maxResults: 1 });
+    await p.fetch!({ url: "https://x.example" });
+    assert.equal(rec.calls.length, 2);
+    for (const c of rec.calls) {
+      assert.equal(header(c, "authorization"), "Bearer tvly-secret");
+      assert.equal(String(c.init.body).includes("tvly-secret"), false);
+      assert.equal("api_key" in JSON.parse(String(c.init.body)), false);
+    }
+  });
+
+  test("each provider sends its requests to the base URL it is given", async () => {
+    const t = recorder({ results: [] });
+    await createTavilyProvider({ apiKey: "k", fetchImpl: t.fetchImpl as never, baseUrl: "http://gw/ws/tavily" }).search({ query: "q", maxResults: 1 });
+    assert.equal(t.calls[0].url, "http://gw/ws/tavily/search");
+
+    const b = recorder({ web: { results: [] } });
+    await createBraveProvider({ apiKey: "k", fetchImpl: b.fetchImpl as never, baseUrl: "http://gw/ws/brave/res/v1" }).search({ query: "q", maxResults: 1 });
+    assert.ok(b.calls[0].url.startsWith("http://gw/ws/brave/res/v1/web/search?"));
+    assert.equal(header(b.calls[0], "x-subscription-token"), "k");
+
+    const e = recorder({ results: [] });
+    await createExaProvider({ apiKey: "k", fetchImpl: e.fetchImpl as never, baseUrl: "http://gw/ws/exa" }).search({ query: "q", maxResults: 1 });
+    assert.equal(e.calls[0].url, "http://gw/ws/exa/search");
+    assert.equal(header(e.calls[0], "x-api-key"), "k");
+  });
+});

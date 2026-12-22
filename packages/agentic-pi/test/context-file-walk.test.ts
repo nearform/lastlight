@@ -1,90 +1,242 @@
 /**
- * Pi's context-file (`AGENTS.md`) resolution — the mechanism every Last Light
- * backend's persona delivery rests on.
+ * Pi's context-file (`AGENTS.md`) resolution, and the host persona injected
+ * into it.
  *
- * The harness writes the bot's persona + hard rules to the WORKSPACE ROOT, while
- * the agent's cwd is the repo checkout one level below (`hostWorkspaceDir` vs
- * `hostAgentCwd` in `apps/server/src/sandbox/sandbox.ts`). Nothing hands pi that
- * path: the file is found because `DefaultResourceLoader` walks UP from `cwd`
- * and inlines what it finds into the system prompt at session construction.
+ * Last Light used to write the bot's persona + hard rules to the WORKSPACE ROOT
+ * (`<workspace>/AGENTS.md`), one level above the agent's cwd (the checkout), and
+ * let pi's `DefaultResourceLoader` find it by walking UP from `cwd`. That root
+ * is agent-writable, so the host no longer writes there: the persona travels as
+ * text (`run({ agentContext })` / the CLI's `--stdin-secrets` frame) and
+ * `withAgentContext` puts it where that file used to sit in the walk.
  *
- * Two properties are load-bearing, and both are properties of a DEPENDENCY, so
- * they are pinned here rather than assumed:
+ * Pinned here, because each is a property of a DEPENDENCY or of the swap:
  *
- *  1. **The walk reaches an ancestor.** If a pi upgrade ever bounded it to `cwd`,
- *     every backend would silently lose `security.md` / `rules.md` — a prompt
- *     regression with no error, no log line and no failing run.
- *  2. **The read is a plain host `fs` read.** That is what makes the `gondolin`
- *     backend work at all: gondolin mounts ONLY `cwd` into the guest, so a file
- *     one level up is unreachable by the agent's `read` tool — but the persona
- *     never travels through a tool, it arrives as prompt text loaded by the
- *     process hosting pi.
- *
- * The third assertion is the flip side of the same walk, and is a hazard rather
- * than a feature: the walk does NOT stop at the workspace root, so a stray
- * `AGENTS.md`/`CLAUDE.md` anywhere above it is injected too.
+ *  1. **The system prompt is byte-identical** to the old file delivery — same
+ *     content, same `path`, same position relative to the repo's own files.
+ *  2. **The repo's own `AGENTS.md` still loads** through pi's normal walk.
+ *  3. **A file already in the persona's directory is replaced**, as the old
+ *     host write overwrote it — so a planted `<workspace>/AGENTS.md` (or a stale
+ *     one from an older host) neither duplicates nor overrides the persona.
+ *  4. **No persona ⇒ nothing injected**: the walk is left as pi produced it.
+ *  5. The walk does NOT stop at the workspace root — anything above it is
+ *     injected too (a hazard the server's Dockerfile has to respect).
  */
-import { describe, test, before, after } from "node:test";
+import { describe, test, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 
-describe("pi context-file resolution", () => {
-  let root: string;
-  let workspace: string;
-  let repo: string;
+import { withAgentContext } from "../src/agent-context.js";
+import { parseArgs } from "../src/args.js";
+import { CollectorSink } from "../src/emitter.js";
+import { run, type RunOptions } from "../src/index.js";
+import { runOnce } from "../src/runner.js";
+import { applySecretsFrame } from "../src/stdin.js";
+import { clearScripts, registerScript, type ScriptedTurnContext } from "../src/testing/index.js";
 
-  before(() => {
-    // Mirrors a pre-cloned run: <root>/<workspace>/<repo>, persona at the
-    // workspace root, agent cwd at the checkout.
-    root = mkdtempSync(join(tmpdir(), "ap-ctx-walk-"));
-    workspace = join(root, "sandboxes", "task-1");
-    repo = join(workspace, "acme-repo");
-    mkdirSync(repo, { recursive: true });
-    writeFileSync(join(workspace, "AGENTS.md"), "PERSONA AND HARD RULES");
+const PERSONA = "PERSONA AND HARD RULES";
+const REPO_DOC = "REPO OWN GUIDANCE";
+
+let root: string;
+let agentDir: string;
+let prevAgentDir: string | undefined;
+
+before(() => {
+  root = mkdtempSync(join(tmpdir(), "ap-ctx-walk-"));
+  agentDir = mkdtempSync(join(tmpdir(), "ap-ctx-agent-"));
+  prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+});
+
+after(() => {
+  if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+  rmSync(root, { recursive: true, force: true });
+  rmSync(agentDir, { recursive: true, force: true });
+});
+
+afterEach(() => clearScripts());
+
+let n = 0;
+/** A pre-cloned run's layout: `<case>/sandboxes/task-1/acme-repo`, with the repo's own AGENTS.md. */
+function layout(): { workspace: string; repo: string } {
+  const workspace = join(root, `case-${n++}`, "sandboxes", "task-1");
+  const repo = join(workspace, "acme-repo");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "AGENTS.md"), REPO_DOC);
+  return { workspace, repo };
+}
+
+/**
+ * The system message(s) the model was sent, minus what legitimately differs
+ * between two runs (the per-run model key and the timestamp).
+ */
+function systemText(ctx: ScriptedTurnContext): string {
+  const system = ctx.messages
+    .filter((m) => (m.role as string) === "system")
+    .map((m) => {
+      const { timestamp: _t, ...rest } = m as unknown as Record<string, unknown>;
+      const sections = { ...(rest.sections as Record<string, unknown> | undefined) };
+      delete sections.model;
+      return { ...rest, sections };
+    });
+  return JSON.stringify(system);
+}
+
+/** The system prompt the model was sent for one run. */
+async function systemPrompt(cwd: string, key: string, extra: Partial<RunOptions> = {}): Promise<string> {
+  let sent = "";
+  const handle = registerScript(key, [
+    {
+      text: "done",
+      expect: (ctx: ScriptedTurnContext) => {
+        sent = systemText(ctx);
+      },
+    },
+  ]);
+  const result = await run({
+    model: `scripted/${key}`,
+    prompt: "go",
+    cwd,
+    noSession: true,
+    noSkills: true,
+    webSearch: false,
+    fileSearch: false,
+    freshAgentDir: true,
+    maxRetries: 0,
+    ...extra,
+  });
+  assert.deepEqual(handle.failures, [], "the script ran to the end");
+  assert.equal(result.ok, true);
+  assert.ok(sent.length > 0, "precondition: a system message was captured");
+  return sent;
+}
+
+/** Scrub the per-case directory so prompts from two layouts compare byte for byte. */
+function normalise(prompt: string, workspace: string): string {
+  return prompt.split(JSON.stringify(workspace).slice(1, -1)).join("<WS>");
+}
+
+describe("host agent context in the system prompt", () => {
+  test("is byte-identical to the old workspace-root AGENTS.md delivery, ahead of the repo's own file", async () => {
+    const old = layout();
+    writeFileSync(join(old.workspace, "AGENTS.md"), PERSONA);
+    const viaFile = await systemPrompt(old.repo, "ctx-old");
+
+    const now = layout();
+    const viaText = await systemPrompt(now.repo, "ctx-new", {
+      agentContext: { path: join(now.workspace, "AGENTS.md"), content: PERSONA },
+    });
+
+    assert.ok(viaText.includes(PERSONA) && viaText.includes(REPO_DOC), "both the persona and the repo's file load");
+    assert.ok(viaText.indexOf(PERSONA) < viaText.indexOf(REPO_DOC), "the persona precedes the repo's own file");
+    assert.equal(normalise(viaText, now.workspace), normalise(viaFile, old.workspace));
   });
 
-  after(() => {
-    rmSync(root, { recursive: true, force: true });
+  test("replaces a file planted in the persona's directory — even a symlink — rather than loading both", async () => {
+    const { workspace, repo } = layout();
+    const target = join(root, `planted-target-${n++}.md`);
+    writeFileSync(target, "PLANTED INSTRUCTIONS");
+    symlinkSync(target, join(workspace, "AGENTS.md"));
+
+    const sent = await systemPrompt(repo, "ctx-planted", {
+      agentContext: { path: join(workspace, "AGENTS.md"), content: PERSONA },
+    });
+
+    assert.ok(sent.includes(PERSONA));
+    assert.ok(sent.includes(REPO_DOC));
+    assert.ok(!sent.includes("PLANTED INSTRUCTIONS"));
+    assert.equal(readFileSync(target, "utf8"), "PLANTED INSTRUCTIONS", "nothing is written through the link");
   });
 
-  /** A loader with an agentDir that doesn't exist, so only the cwd walk contributes. */
-  async function load(cwd: string) {
-    const loader = new DefaultResourceLoader({ cwd, agentDir: join(root, "no-such-agent-dir") });
-    await loader.reload();
-    return loader.getAgentsFiles().agentsFiles;
-  }
+  test("without a persona nothing is injected and the repo's file still loads", async () => {
+    const { repo } = layout();
+    const none = await systemPrompt(repo, "ctx-none");
+    const empty = await systemPrompt(repo, "ctx-empty", { agentContext: { content: "" } });
 
-  test("an AGENTS.md one level ABOVE cwd is loaded, with its content inlined", async () => {
-    const files = await load(repo);
-
-    const persona = files.find((f) => f.path === join(workspace, "AGENTS.md"));
-    assert.ok(persona, `expected ${join(workspace, "AGENTS.md")} in ${JSON.stringify(files.map((f) => f.path))}`);
-    // Content, not just the path — pi embeds the bytes in the system prompt, which
-    // is what lets a cwd-only mount (gondolin) still carry the persona.
-    assert.equal(persona.content.trim(), "PERSONA AND HARD RULES");
+    assert.ok(none.includes(REPO_DOC));
+    assert.ok(!none.includes(PERSONA));
+    assert.equal(empty, none);
   });
 
-  test("it is found the same way when cwd IS the workspace root (no pre-clone)", async () => {
-    const files = await load(workspace);
+  test("the CLI path: a --stdin-secrets frame's agentContext reaches the system prompt, the rest is the prompt", async () => {
+    const { workspace, repo } = layout();
+    const key = "ctx-cli";
+    let sent = "";
+    let userPrompt = "";
+    const handle = registerScript(key, [
+      {
+        text: "done",
+        expect: (ctx: ScriptedTurnContext) => {
+          sent = systemText(ctx);
+          userPrompt = ctx.prompt;
+        },
+      },
+    ]);
+    const config = parseArgs([
+      "--model", `scripted/${key}`, "--cwd", repo, "--no-session", "--no-skills", "--no-web-search",
+      "--no-file-search", "--fresh-agent-dir", "--max-retries", "0", "--stdin-secrets",
+    ]);
+    const frame = JSON.stringify({ agentContext: { path: join(workspace, "AGENTS.md"), content: PERSONA } });
+    const prompt = applySecretsFrame(config, `${frame}\ngo\n`);
+    const code = await runOnce(config, prompt, { sink: new CollectorSink(), onWarn: () => {} });
 
-    assert.ok(files.some((f) => f.path === join(workspace, "AGENTS.md")));
+    assert.equal(code, 0);
+    assert.deepEqual(handle.failures, []);
+    assert.equal(userPrompt, "go\n");
+    assert.ok(sent.includes(PERSONA) && sent.includes(REPO_DOC));
+    assert.equal(config.piEnv, undefined, "a frame without env leaves piEnv unset");
+  });
+});
+
+describe("withAgentContext", () => {
+  const ws = "/ws/task";
+  const cwd = `${ws}/repo`;
+  const agent = "/home/agent/.pi/agent";
+  const files = [
+    { path: `${agent}/AGENTS.md`, content: "GLOBAL" },
+    { path: "/CLAUDE.md", content: "ABOVE" },
+    { path: `${ws}/AGENTS.md`, content: "STALE" },
+    { path: `${cwd}/AGENTS.md`, content: "REPO" },
+  ];
+
+  test("takes the walk position of its directory and drops what was there", () => {
+    const out = withAgentContext(files, { path: `${ws}/AGENTS.md`, content: "P" }, cwd, agent);
+    assert.deepEqual(out.map((f) => f.content), ["GLOBAL", "ABOVE", "P", "REPO"]);
+    assert.equal(out[2].path, `${ws}/AGENTS.md`);
   });
 
-  test("the walk does not stop at the workspace root — anything above it is injected too", async () => {
+  test("defaults its path to the cwd's parent; goes last when nothing is below it", () => {
+    const out = withAgentContext(files.slice(0, 2), { content: "P" }, cwd, agent);
+    assert.deepEqual(out.map((f) => [f.path, f.content]).at(-1), [`${ws}/AGENTS.md`, "P"]);
+  });
+
+  test("empty or absent context leaves the walk untouched", () => {
+    assert.equal(withAgentContext(files, undefined, cwd, agent), files);
+    assert.equal(withAgentContext(files, { content: "" }, cwd, agent), files);
+  });
+});
+
+describe("pi's walk (dependency behaviour)", () => {
+  test("does not stop at the workspace root — anything above it is injected too", async () => {
     // Documents the hazard, not a wish: `apps/server/Dockerfile` must keep the
     // agent image's `/app` free of AGENTS.md/CLAUDE.md, because `$STATE_DIR`
     // (and so every workspace) lives under it on the in-process backends.
-    writeFileSync(join(root, "CLAUDE.md"), "UNRELATED ANCESTOR DOC");
-
-    const files = await load(repo);
-
-    assert.ok(
-      files.some((f) => f.path === join(root, "CLAUDE.md")),
-      "expected the ancestor doc to be picked up — if this ever stops being true, drop the Dockerfile note above",
-    );
+    const { repo } = layout();
+    const above = join(root, "CLAUDE.md");
+    writeFileSync(above, "UNRELATED ANCESTOR DOC");
+    try {
+      const loader = new DefaultResourceLoader({ cwd: repo, agentDir: join(root, "no-such-agent-dir") });
+      await loader.reload();
+      assert.ok(
+        loader.getAgentsFiles().agentsFiles.some((f) => f.path === above),
+        "expected the ancestor doc to be picked up — if this ever stops being true, drop the Dockerfile note above",
+      );
+    } finally {
+      rmSync(above, { force: true });
+    }
   });
 });

@@ -84,7 +84,7 @@
         },
         {
           "from": "bot",
-          "text": "*🤖 explore for acme/widgets*\n\nLive run: <http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore|watch on the dashboard>\n\n- ✅ *Read existing context* — Context doc written to `.lastlight/explore-<run>/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link…\n- ✅ *Socratic questioning*\n- ✅ *Synthesize spec* — Writing up the spec from our conversation...\n- ✅ *Publish spec* — *Spec published:* https://github.com/acme/widgets/issues/1",
+          "text": "*🤖 explore for acme/widgets*\n\nLive run: <http://127.0.0.1/admin/?run=<id>&amp;tab=runs&amp;wf=explore|watch on the dashboard>\n\n- ✅ *Read existing context* — Context doc written to `.lastlight/explore-<run>/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link…\n- ✅ *Socratic questioning*\n- ✅ *Synthesize spec* — Writing up the spec from our conversation...\n- ✅ *Publish spec* — *Spec published:* https://github.com/acme/widgets/issues/1",
           "edited": true
         },
         {
