@@ -5,7 +5,7 @@
 # lastlight-sandbox-base image (fnm + Node + semgrep/gitleaks + uv + the agent
 # user), then adds Playwright + a pinned Chromium and all the system libraries
 # Chromium needs on Debian slim, and finally the same thin agentic-pi +
-# agent-context + entrypoint tail as sandbox.Dockerfile.
+# entrypoint tail as sandbox.Dockerfile.
 #
 # Build order matters — the shared base must exist first:
 #   docker compose --profile build-only build sandbox-base sandbox-qa
@@ -174,8 +174,8 @@ RUN mkdir -p /opt/agent-browser \
 RUN node -e "const pw = require(process.env.LASTLIGHT_PLAYWRIGHT); if (!pw.chromium) throw new Error('playwright.chromium export missing'); console.log('playwright ok via ' + process.env.LASTLIGHT_PLAYWRIGHT);"
 
 # ── Thin tail (kept in lockstep with sandbox.Dockerfile) ─────────────────────
-# Vendored agentic-pi bundle + baked agent-context + entrypoint. These sit ABOVE
-# the Chromium layers so an agent-context/agentic-pi change doesn't re-download
+# Vendored agentic-pi bundle + entrypoint. These sit ABOVE
+# the Chromium layers so an agentic-pi change doesn't re-download
 # the browser (the COPY is content-addressed on the bundle). See
 # sandbox.Dockerfile for the full rationale.
 COPY --from=agentic-pi-build /bundle /opt/agentic-pi
@@ -210,8 +210,8 @@ RUN mkdir -p /opt/lastlight/bin \
  && ln -sf /opt/lastlight/bin/lastlight /usr/local/bin/lastlight \
  && ln -sf /opt/lastlight/bin/lastlight-facts /usr/local/bin/lastlight-facts
 
-# Agent context (baked at /app/ — entrypoint cats into workspace/AGENTS.md)
-COPY apps/server/agent-context/ /app/agent-context/
+# No baked agent context: the harness hands it to agentic-pi on stdin, and the
+# entrypoint never writes it into the workspace.
 
 # Entrypoint
 COPY apps/server/deploy/sandbox-entrypoint.sh /app/sandbox-entrypoint.sh

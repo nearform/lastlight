@@ -2,7 +2,7 @@
  * Theme resolution — pure, so both consumers can share one rule (issue #331).
  *
  * There are two of them and they cannot import each other: `hooks/useTheme.tsx`
- * runs inside React, and the pre-paint script in `index.html` runs *before the
+ * runs inside React, and the pre-paint script in `public/theme-init.js` runs *before the
  * bundle exists* (it has to, or the page flashes the wrong theme). The script
  * therefore inlines this logic by necessity — but it inlines a rule that is
  * written down and tested here, rather than a second opinion.

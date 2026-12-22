@@ -415,6 +415,12 @@ export interface GitSandboxAccess {
    * of reusing/refreshing an existing feature-branch checkout (issue #153).
    */
   recreateFromBase?: boolean;
+  /**
+   * The pull request the run is bound to (its `prNumber`), if any. A
+   * `repo-write` agent's merge tools may act on it and on a PR the turn opens
+   * itself, and on no other.
+   */
+  boundPullNumber?: number;
 }
 
 // ── Deterministic command spec (was in engine/executors/orchestrator.ts) ─────

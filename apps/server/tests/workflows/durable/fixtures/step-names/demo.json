@@ -89,6 +89,15 @@
       "notify:notify:final"
     ]
   ],
+  "demo port: run > runs the PR's code with a read-only token: only the harness posts": [
+    [
+      "step:demo:available",
+      "notify:notify:demo:start",
+      "agent:demo",
+      "notify:notify:demo:success",
+      "notify:notify:final"
+    ]
+  ],
   "demo port: the sandbox gate > skips without failing on a host with no docker, and on docker without the QA image": [
     [
       "step:demo:available",

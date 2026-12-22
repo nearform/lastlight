@@ -1,10 +1,14 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BuildAssetStore } from "../../state/build-assets.js";
 import { parseReviewerVerdict } from "lastlight-workflow-engine";
 import type { ExecutorConfig } from "lastlight-workflow-engine";
 import type { ParsedVerdict } from "lastlight-workflow-engine";
 import type { VerdictArtifactReader } from "lastlight-workflow-engine";
+import { readAgentText } from "../../sandbox/agent-fs.js";
+
+/** Most of `reviewer-verdict.md` read back; the marker sits in its first lines. */
+const VERDICT_MAX_BYTES = 256 * 1024;
 
 /**
  * App-side {@link VerdictArtifactReader}: the reviewer loop's on-disk verdict
@@ -29,9 +33,12 @@ export const fileVerdictReader: VerdictArtifactReader = {
       }
     }
     if (!text && issueDir) {
-      const path = join(resolveHostRepoDir(config, taskId, repo), issueDir, "reviewer-verdict.md");
+      // The checkout is the agent's: read through agent-fs, so a symlink on
+      // the path, a FIFO or an endless file is refused, never followed,
+      // opened or read whole.
+      const rel = `${issueDir.replace(/\/+$/, "")}/reviewer-verdict.md`;
       try {
-        if (existsSync(path)) text = readFileSync(path, "utf8");
+        text = readAgentText(resolveHostRepoDir(config, taskId, repo), rel, { maxBytes: VERDICT_MAX_BYTES, oversize: "head" });
       } catch {
         /* ignore — no recoverable verdict */
       }

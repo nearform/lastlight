@@ -1,7 +1,7 @@
 ---
 name: issue-triage
-description: Triage GitHub issues through the canonical state machine — classify, label, deduplicate, request missing info, write agent briefs, and manage stale issues. Use on demand or on a triage cron.
-version: 2.0.0
+description: Triage one GitHub issue through the canonical state machine — classify, deduplicate, request missing info, write agent briefs. Read-only: the harness applies the labels, comment and close your final message asks for.
+version: 3.0.0
 tags: [github, issues, triage]
 chat: true
 ---
@@ -28,12 +28,30 @@ under-specified. You do **not** design or plan the implementation: you have only
 read-only context and no deep exploration, so solution design is left to the
 downstream build agent, which has full source access.
 
-## 0. Ensure the labels exist
+## How your decision is applied
 
-Before applying any label, create the canonical set in a **single** idempotent
-`github_ensure_labels` call — pass every row below as one `labels` array
-(`{name, color}`). It lists once and creates only the missing ones, so it never
-errors on labels that already exist:
+Your GitHub access is **read-only**: you read the issue, its thread and other
+issues, and you write nothing. The harness applies what you decide, to **this
+issue only**, from your final message:
+
+- Everything in your final message except the actions block and the
+  `TRIAGE_COMPLETE` line is posted on the issue as **one comment** (the triage
+  summary, the needs-info questions, the duplicate link). Write only what the
+  reporter should read. If there is nothing to say on the issue, the final
+  message is just the block and the marker.
+- One fenced `issue-actions` block lists the label and state changes, one per
+  line:
+
+  ```issue-actions
+  add-label: bug
+  add-label: needs-info
+  remove-label: needs-triage
+  close: completed
+  ```
+
+  `add-label: <name>` / `remove-label: <name>` (at most 10 each), and
+  `close: completed`, `close: not_planned` or `reopen`. The canonical labels
+  below are created with their colour if they don't exist yet.
 
 | Label | Color | Role |
 |-------|-------|------|
@@ -46,10 +64,6 @@ errors on labels that already exist:
 | `wontfix` | `ffffff` | state |
 | `duplicate` | `cfd3d7` | dedupe |
 | `question` | `d876e3` | question |
-
-If the call is denied (the token lacks the permission), fall back to using
-only the labels that already exist on the repo and skip the rest. Done when the
-labels you need are present or you've confirmed you can't create them.
 
 ## 1. Triage a specific issue
 
@@ -67,7 +81,7 @@ labels you need are present or you've confirmed you can't create them.
      pure question is not work. (The router normally sends these to the answer
      path before triage runs; this is the safety net for ones that slip
      through, e.g. reopened issues. If you can answer it briefly and factually
-     from the repo itself, do so in one short comment; otherwise just label it
+     from the repo itself, do so in your comment; otherwise just label it
      and leave it for the answer path or a human.)
    - **Duplicate** → comment linking the original, add `duplicate`, close.
    - **Already implemented** → comment pointing to where it lives, add `wontfix`,
@@ -108,22 +122,6 @@ started; once an issue is building, it's out of your hands.)
    answered and ask only the still-open questions — never duplicate a question
    they've already addressed.
 
-## 2. New unlabelled issues (batch / cron)
-
-For each issue with no triage labels yet, run §1. Default new issues that need
-evaluation to `needs-triage`.
-
-## 3. Stale `needs-info`
-
-1. Find issues labelled `needs-info` with no activity for **14+ days**.
-2. **Check for a prior bot reminder** with `github_list_issue_comments` — look
-   for a `last-light[bot]` comment containing "reminder" / "still need" /
-   "closing". **Never post a duplicate reminder.**
-3. No reminder yet → post a gentle reminder asking if they still need help.
-4. Reminder exists and **30+ days** have passed with no reporter response since →
-   close kindly, noting they can reopen.
-5. Reminder exists, **< 30 days** since → do nothing.
-
 ## needs-info template
 
 ```markdown
@@ -140,8 +138,9 @@ Questions must be specific and actionable — not "please provide more info".
 
 ## Tool usage
 
-GitHub operations via `github_*` MCP tools only — listing, labelling, commenting,
-closing, creating labels. Never `gh` CLI, `curl`, or raw HTTP.
+GitHub reads via `github_*` tools only (the issue, its comments, a duplicate
+search). Never `gh` CLI, `curl`, or raw HTTP. Every change is the actions block
+and the comment above.
 
 ## Pitfalls
 
@@ -151,17 +150,15 @@ closing, creating labels. Never `gh` CLI, `curl`, or raw HTTP.
 
 ## Completion
 
-When you have finished — every target issue classified and labelled, or a
-batch/cron scan that confirmed there was nothing new to triage — end your final
-message with a single marker line:
+When you have finished deciding, end your final message with a single marker
+line:
 
 ```
 TRIAGE_COMPLETE: repo=<owner/repo> triaged=<N> labelled=<N> commented=<N>
 ```
 
-Emit it **only after actually doing the work** with the `github_*` tools (a scan
-that legitimately found nothing to do still counts — set the counts to 0). If you
-**cannot** triage — the `github_*` tools aren't available, the repo is
-inaccessible, or an error you can't recover from — **do not** emit the marker.
+Emit it **only after actually deciding** (counts are what your block and comment
+do). If you **cannot** triage — the issue is unreadable, or an error you can't
+recover from — **do not** emit the marker.
 Stop and explain what blocked you, so the run is recorded as failed rather than a
 silent no-op green.

@@ -28,8 +28,8 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 	<p>
 		These run a pipeline of phases, often with loops, approval gates or
 		parallel fan-out. Each agent phase is a fresh session in the sandbox
-		(a gondolin micro-VM by default; Docker, smolvm or Kubernetes if
-		configured), with a shared workspace so files persist between phases.
+		(a Docker container by default; Kubernetes, smolvm, or a gondolin
+		micro-VM for local development, if configured), with a shared workspace so files persist between phases.
 	</p>
 
 	<div class="workflow-card-grid">
@@ -302,8 +302,8 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<tbody>
 			<tr>
 				<td><strong>repo-write</strong></td>
-				<td>build, pr-fix, dependabot-ci-fix, dependabot-pr-merge</td>
-				<td>Full read/write — can push commits, create branches, open PRs (dependabot-ci-fix pushes fixes but never merges; dependabot-pr-merge enables auto-merge / merges and never pushes)</td>
+				<td>build, pr-fix, dependabot-ci-fix</td>
+				<td>Full read/write — can push commits, create branches, open PRs (dependabot-ci-fix pushes fixes but never merges; dependabot-pr-merge's turn reads only, and the harness enables auto-merge or merges for it)</td>
 			</tr>
 			<tr>
 				<td><strong>repo-write</strong></td>
@@ -313,17 +313,17 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 			<tr>
 				<td><strong>review-write</strong></td>
 				<td>pr-review</td>
-				<td>Can post review comments but not push code</td>
+				<td>The run's scope; its agent steps run <code>read</code>, and only the harness posts the review</td>
 			</tr>
 			<tr>
 				<td><strong>issues-write</strong></td>
-				<td>issue-triage, issue-comment, pr-comment, explore, answer, security-review, verify, qa-test, demo</td>
+				<td>security-review (and the harness-run steps of answer, verify, qa-test)</td>
 				<td>Can read code, create/edit issues, post comments</td>
 			</tr>
 			<tr>
 				<td><strong>read</strong></td>
-				<td>repo-health</td>
-				<td>Read-only access to repo contents and metadata</td>
+				<td>repo-health, issue-triage, issue-comment, pr-comment, explore, demo; every agent turn of answer, verify and qa-test</td>
+				<td>Read-only access to repo contents and metadata. Every turn that reads text anyone can write runs here; the harness posts what it decides</td>
 			</tr>
 		</tbody>
 	</table>

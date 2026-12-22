@@ -659,6 +659,13 @@ function openViews(
     });
   }
 
+  if (factory.targets.overBudget.length > 0) {
+    degraded.push({
+      extractor: "project",
+      reason: `${factory.targets.overBudget.length} changed file(s) were NOT handed to the compiler — past the snapshot's file or byte bound, under a tsconfig past its project bound, or not a regular file at head — so they were not type-analysed (${factory.targets.overBudget.slice(0, 10).join(", ")})`,
+    });
+  }
+
   let base: BaseContractView | null = null;
   if (wantsContracts) {
     const raw = factory.open("base");
@@ -712,7 +719,7 @@ function openViews(
     // A changed file no program holds cannot be reasoned about, and saying so
     // is the difference between "clean" and "blind". Deletions get their own
     // line: absent at head, so no program COULD hold them.
-    const hostile = new Set(factory.targets.compilerHostile);
+    const hostile = new Set([...factory.targets.compilerHostile, ...factory.targets.overBudget]);
     const missing = analysable
       .filter((c) => c.status !== "deleted" && !abandoned.has(c.path) && !hostile.has(c.path))
       .filter((c) => snapshot.lookup(c.path) === null)

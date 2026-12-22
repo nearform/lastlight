@@ -1,6 +1,6 @@
 import { resolve } from "path";
 import { randomUUID } from "crypto";
-import { refreshGitAuth } from "./github/git-auth.js";
+import { refreshGitAuth, revokeInstallationToken } from "./github/git-auth.js";
 import { getInstallationDirectory } from "./github/installations.js";
 import {
   GITHUB_PERMISSION_PROFILES,
@@ -10,8 +10,16 @@ import {
 } from "./github/profiles.js";
 import { getRuntimeConfig, type SandboxBackend } from "../config/config.js";
 import type { PrePopulateSpec, SandboxFactory } from "../sandbox/sandbox.js";
-import { applyModelGateway } from "../sandbox/model-gateway.js";
-import { getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
+import {
+  WEB_SEARCH_SCOPE,
+  applyModelGateway,
+  gatewayEndpoints,
+  grantGatewayAccess,
+  webSearchGatewayEnv,
+  type GatewayGrant,
+} from "../sandbox/model-gateway.js";
+import { sandboxEgressMode } from "../sandbox/sandbox-networks.js";
+import { getContainerSandboxOtelEnv, getDockerSandboxOtelEnv, getOtelEnvForSandbox, safeSpanAttributes, withSpan } from "../telemetry/index.js";
 import { OI, SpanKind, splitProviderModel } from "../telemetry/openinference.js";
 import { DEFAULT_MODEL } from "./executors/shared.js";
 import { providerByPrefix } from "lastlight-shared/providers";
@@ -24,8 +32,8 @@ import {
   OAUTH_ONLY_PROVIDERS,
   oauthEnvVarForProvider,
   oauthProviderIdForModel,
-  resolveOAuthApiKey,
 } from "./oauth.js";
+import { describeOAuthRefreshError, resolveOAuthApiKeyRedacted } from "./oauth-refresh.js";
 import {
   runSandboxedAgent,
   runSandboxedCommand,
@@ -108,6 +116,24 @@ async function prepareRun(
   /** One agent turn's model credential — see {@link resolveModelCredentials}. */
   credentialsFor: (model: string) => Promise<Record<string, string>>;
   mintedToken?: string;
+  /**
+   * The App installation token minted for this phase, revoked when the phase
+   * ends ({@link revokePhaseToken}). Unset for a PAT, which is not ours to
+   * revoke.
+   */
+  phaseToken?: string;
+  /**
+   * The phase's model-gateway grant (docker with a gateway provider): its token
+   * is the phase's placeholder key, scoped to the providers its turns resolve.
+   * Revoked when the phase ends.
+   */
+  gatewayGrant?: GatewayGrant;
+  /**
+   * The open web-search phase's search grant: its token is in the container
+   * env, so it holds only the web-search scope, never a provider's. Revoked
+   * when the phase ends.
+   */
+  webSearchGrant?: GatewayGrant;
   prePopulate?: PrePopulateSpec;
   /**
    * Set when a scoped GitHub token was expected (App configured + a github
@@ -164,9 +190,17 @@ async function prepareRun(
   // harness's own env any more; that blanking was issue #215).
   const ghEnv: Record<string, string> = {};
   let mintedToken: string | undefined;
+  let phaseToken: string | undefined;
   let mintError: string | undefined;
   let mintErrorKind: MintErrorKind | undefined;
-  const access = opts?.githubAccess;
+  // A run that names no repository gets no GitHub credential: a mint with no
+  // repository list covers every repo the installation can reach, managed or
+  // not, and there is nothing in one repo for the phase to act on.
+  const requested = opts?.githubAccess;
+  const access = requested && requested.owner && requested.repo ? requested : undefined;
+  if (requested && !access) {
+    log.info("No repository for this phase — no GitHub token minted", { taskId, profile: requested.profile });
+  }
   const app = resolveGithubApp(config);
 
   // WHICH installation to mint against is a function of the run's OWNER. A
@@ -175,16 +209,22 @@ async function prepareRun(
   // accessible to the parent installation") — which is precisely what every run
   // against a second org used to do. Resolved before the mint so an owner the
   // App simply isn't installed on fails with that sentence rather than GitHub's.
-  //
-  // A run with no owner at all (a repo-less Slack-scoped run) has nothing to
-  // resolve against, so it falls back to the sole installation when there is
-  // exactly one — see `soleInstallationId`.
   const directory = app ? getInstallationDirectory() : undefined;
-  const installationId = access?.owner
-    ? await directory?.resolve(access.owner)
-    : await directory?.soleInstallationId();
+  let lookupError: string | undefined;
+  const installationId = access
+    ? await directory?.resolve(access.owner).catch((err: unknown) => {
+        // The lookup failed and no fallback could be confirmed as this
+        // owner's: fail the phase with that sentence, mint nothing.
+        lookupError = err instanceof Error ? err.message : String(err);
+        return undefined;
+      })
+    : undefined;
 
-  if (app && access?.owner && !installationId) {
+  if (app && access?.owner && lookupError) {
+    mintErrorKind = "mint-failed";
+    mintError = lookupError;
+    log.warn("Could not determine the GitHub App installation", { taskId, owner: access.owner, repo: access.repo || "none" });
+  } else if (app && access?.owner && !installationId) {
     mintErrorKind = "not-installed";
     mintError = `the GitHub App is not installed on "${access.owner}"`;
     log.warn("No GitHub App installation for owner", {
@@ -193,14 +233,11 @@ async function prepareRun(
       repo: access.repo || "none",
       profile: access.profile,
     });
-  } else if (app && access && !installationId) {
-    // Ownerless run, several installations — no defensible pick. Not fatal:
-    // there is no repo to act on, so the agent simply runs without a token.
-    log.warn("Ownerless run with multiple App installations — no token minted", { taskId });
   } else if (app && access && installationId) {
     try {
       const permissions = GITHUB_PERMISSION_PROFILES[access.profile];
-      const repositories = access.repo ? [access.repo] : undefined;
+      // Always exactly the run's repository (a repo-less run mints nothing above).
+      const repositories = [access.repo];
       // `task=` matters when runs overlap: several in-process runs interleave
       // their mints in one log, and without the task id you can't tell which
       // credential belongs to the run that later 403s (issue #215). `installation`
@@ -221,6 +258,7 @@ async function prepareRun(
         repositories,
       });
       mintedToken = token;
+      phaseToken = token;
       registerSecret(token);
       ghEnv.GITHUB_TOKEN = token;
       ghEnv.GIT_TOKEN = token;
@@ -268,6 +306,11 @@ async function prepareRun(
     }
   }
 
+  // No pull request is bound to the merge tools (`MERGE_TARGETS_ENV` is never
+  // set): a turn may merge or arm auto-merge only on a PR it opened itself.
+  // Merging the run's own PR is the harness's decision, made in code after the
+  // turn (dependabot-pr-merge's `DEPENDENCY_PR_ACTIONS_EFFECT`).
+
   // Provider credentials are NOT part of the sandbox env. The env is fixed when
   // the container starts and every process in it — the model's shell, repo
   // tests, install scripts, deterministic bash/script phases — inherits it, so
@@ -285,29 +328,83 @@ async function prepareRun(
   // for the gateway sidecar's here, and its key for a placeholder in
   // `credentialsFor`, so the real key never enters the sandbox. See
   // `sandbox/model-gateway.ts`.
-  const endpointOverrides = applyModelGateway({}, providerEndpointOverrides(), backend).wire;
+  // The phase's egress mode picks the docker network the sandbox joins, so it
+  // also picks which of the gateway's and collector's two addresses it can reach.
+  const netMode = sandboxEgressMode(!!config.unrestrictedEgress);
+  const endpointOverrides = applyModelGateway({}, providerEndpointOverrides(), backend, netMode).wire;
   if (endpointOverrides) ghEnv[PROVIDER_OVERRIDES_ENV] = JSON.stringify(endpointOverrides);
-  const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir);
+  // The phase's own gateway token: the gateway forwards a request only for a
+  // scope this grant holds, so one phase's sandbox can't spend another
+  // provider's key, or reach web search, by dialing the shared gateway.
+  const gatewayGrant = backend === "docker" && gatewayEndpoints().length > 0 ? grantGatewayAccess(stateDir) : undefined;
+  if (gatewayGrant) registerSecret(gatewayGrant.token);
+  const credentialsFor = (model: string) => resolveModelCredentials(model, backend, stateDir, gatewayGrant);
+  let webSearchGrant: GatewayGrant | undefined;
 
   // Web-search provider keys. Forwarded only when the step opted into
   // web search (`webSearch: true` on a durable agent step or session —
   // `explore` and `answer` today). agentic-pi auto-detects the provider from
   // whichever key is present (Tavily > Exa > Brave by default).
+  //
+  // With the model gateway on (docker + a `sandboxGateway` provider) the
+  // sandbox gets only a placeholder per key and a base URL on the gateway, on
+  // the phase's own network; the gateway adds the real key. Without it the
+  // keys go into the sandbox env, where every process in it can read them.
   if (config.webSearch) {
     registerSecretsFromEnv(process.env, WEB_SEARCH_KEYS);
-    if (process.env.TAVILY_API_KEY) ghEnv.TAVILY_API_KEY = process.env.TAVILY_API_KEY;
-    if (process.env.BRAVE_SEARCH_API_KEY) ghEnv.BRAVE_SEARCH_API_KEY = process.env.BRAVE_SEARCH_API_KEY;
-    if (process.env.EXA_API_KEY) ghEnv.EXA_API_KEY = process.env.EXA_API_KEY;
+    // Only an open-egress phase gets search through the gateway (its search
+    // routes exist on the open listener only); a strict phase gets none.
+    //
+    // The search token goes into the CONTAINER env, which every process in the
+    // container can read, so it is a grant of its own holding only the
+    // web-search scope. The phase grant above carries the turns' provider
+    // scopes and reaches a turn only through its credential channel.
+    let viaGateway = webSearchGatewayEnv(process.env, backend, netMode);
+    if (viaGateway) {
+      if (Object.keys(viaGateway).length > 0 && gatewayGrant) {
+        webSearchGrant = grantGatewayAccess(stateDir);
+        registerSecret(webSearchGrant.token);
+        webSearchGrant.allow(WEB_SEARCH_SCOPE);
+        viaGateway = webSearchGatewayEnv(process.env, backend, netMode, webSearchGrant.token)!;
+      } else if (netMode === "strict") log.debug("Web search is not available to a strict-egress phase on docker", { taskId });
+      Object.assign(ghEnv, viaGateway);
+    } else {
+      let handed = false;
+      for (const k of WEB_SEARCH_KEYS) {
+        const v = process.env[k];
+        if (v) {
+          ghEnv[k] = v;
+          handed = true;
+        }
+      }
+      if (handed && backend !== "none" && backend !== "gondolin" && !webSearchKeysInEnvWarned) {
+        webSearchKeysInEnvWarned = true;
+        log.warn("Web-search keys are in the sandbox env, readable by every process in it", {
+          backend,
+          fix: "on docker, route a model provider through the model gateway (sandboxGateway) and the search keys go through it too",
+        });
+      }
+    }
   }
 
   // OTEL config for the agent runtime itself. On docker the agent runs
   // inside the container, so it reads this (the container env) and is
   // pointed at the in-network collector — never the real backend or its
-  // auth headers. On gondolin/none the agent runs in the harness process
-  // and inherits the harness SDK; forwarding the host's OTEL_* here just
-  // re-affirms that config for any child processes.
+  // auth headers. kubernetes and smol have no harness-written collector, so
+  // they get labels only (or the operator's credential-free in-network
+  // collector) — never the backend or its headers either. On gondolin/none the
+  // agent runs in the harness process and inherits the harness SDK;
+  // forwarding the host's OTEL_* here just re-affirms that config for any
+  // child processes.
   if (config.otel?.enabled && config.otel.forwardToSandbox) {
-    Object.assign(ghEnv, backend === "docker" ? getDockerSandboxOtelEnv() : getOtelEnvForSandbox());
+    Object.assign(
+      ghEnv,
+      backend === "docker"
+        ? getDockerSandboxOtelEnv(process.env, netMode)
+        : backend === "none" || backend === "gondolin"
+          ? getOtelEnvForSandbox()
+          : getContainerSandboxOtelEnv(process.env),
+    );
   }
 
   const prePopulate =
@@ -331,10 +428,24 @@ async function prepareRun(
   // model key (`resolveModelCredentials`), so it never enters the container env.
   const sandboxEnv = claudeCode ? sandboxEnvForClaudeCode(ghEnv, providerRegistry().envKeys) : ghEnv;
 
-  return { taskId, stateDir, backend, ghEnv: sandboxEnv, credentialsFor, mintedToken, prePopulate, mintError, mintErrorKind };
+  return {
+    taskId,
+    stateDir,
+    backend,
+    ghEnv: sandboxEnv,
+    credentialsFor,
+    mintedToken,
+    phaseToken,
+    gatewayGrant,
+    webSearchGrant,
+    prePopulate,
+    mintError,
+    mintErrorKind,
+  };
 }
 
 const WEB_SEARCH_KEYS = ["TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY"] as const;
+let webSearchKeysInEnvWarned = false;
 
 /**
  * The env one agent turn needs to authenticate `model`, and nothing else.
@@ -358,6 +469,8 @@ export async function resolveModelCredentials(
   model: string,
   backend: SandboxBackend,
   stateDir: string,
+  /** The phase's gateway grant: a gated provider's turn gets its token, and the grant this provider. */
+  gatewayGrant?: GatewayGrant,
 ): Promise<Record<string, string>> {
   if (backend === "none" || backend === "gondolin") return {};
   // A claude-code phase authenticates the Claude Code CLI with the operator's
@@ -374,8 +487,13 @@ export async function resolveModelCredentials(
   if (spec) {
     const gated = applyModelGateway({}, undefined, backend).env[spec.envKey];
     // The gateway holds this provider's credential: the turn gets only the
-    // placeholder, never a subscription token either.
-    if (gated) return { [spec.envKey]: gated };
+    // phase's gateway token (granted this provider), never a subscription
+    // token either.
+    if (gated) {
+      if (!gatewayGrant) return { [spec.envKey]: gated };
+      gatewayGrant.allow(spec.prefix);
+      return { [spec.envKey]: gatewayGrant.token };
+    }
     const value = process.env[spec.envKey];
     if (value) {
       registerSecret(value, { pinned: true });
@@ -402,9 +520,9 @@ export async function resolveModelCredentials(
     return out;
   }
   try {
-    const res = await resolveOAuthApiKey(oauthId, undefined, stateDir);
+    // Registers the stored pair before the refresh and the new pair after.
+    const res = await resolveOAuthApiKeyRedacted(oauthId, undefined, stateDir);
     if (res) {
-      registerSecret(res.apiKey);
       out[oauthEnvVar] = res.apiKey;
     } else {
       // No stored OAuth creds. Stay silent when the provider can fall back to
@@ -423,7 +541,8 @@ export async function resolveModelCredentials(
       }
     }
   } catch (err: unknown) {
-    log.warn("OAuth token refresh failed", { oauthId, err });
+    // Name and status only: the message can carry the provider's reply.
+    log.warn("OAuth token refresh failed", { oauthId, ...describeOAuthRefreshError(err) });
   }
   return out;
 }
@@ -515,8 +634,49 @@ export async function executeAgent(
 ): Promise<ExecutionResult> {
   // A cancelled turn mints no token and provisions nothing.
   if (opts?.signal?.aborted) return abortedResult(opts.signal);
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
-    await prepareRun(config, opts);
+  const prepared = await prepareRun(config, opts);
+  try {
+    return await executePreparedAgent(prompt, config, prepared, opts);
+  } finally {
+    await endPhase(prepared);
+  }
+}
+
+/** The phase is over: revoke its GitHub token and its model-gateway grants. */
+async function endPhase(prepared: {
+  phaseToken?: string;
+  gatewayGrant?: GatewayGrant;
+  webSearchGrant?: GatewayGrant;
+}): Promise<void> {
+  for (const grant of [prepared.gatewayGrant, prepared.webSearchGrant]) {
+    try {
+      grant?.revoke();
+    } catch (err) {
+      log.warn("Could not revoke one of the phase's model-gateway grants", { err });
+    }
+  }
+  await revokePhaseToken(prepared.phaseToken);
+}
+
+/**
+ * Revoke the phase's installation token once the phase is over: the turn and
+ * its host publish are done, or it failed or was cancelled. A copy the agent
+ * took then stops working at once instead of at GitHub's expiry.
+ */
+async function revokePhaseToken(token: string | undefined): Promise<void> {
+  if (!token) return;
+  // Same API base as the mint (an App mint never runs against a mocked GitHub).
+  const revoked = await revokeInstallationToken(token);
+  log.debug("Phase token revoked", { revoked });
+}
+
+async function executePreparedAgent(
+  prompt: string,
+  config: ExecutorConfig,
+  prepared: Awaited<ReturnType<typeof prepareRun>>,
+  opts: Parameters<typeof executeAgent>[2],
+): Promise<ExecutionResult> {
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } = prepared;
   const access = opts?.githubAccess;
 
   if (setupError) {
@@ -597,8 +757,21 @@ export async function withAgentSession<T>(
   },
   fn: (session: SandboxSession) => Promise<T>,
 ): Promise<T> {
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } =
-    await prepareRun(config, opts);
+  const prepared = await prepareRun(config, opts);
+  try {
+    return await withPreparedSession(config, prepared, opts, fn);
+  } finally {
+    await endPhase(prepared);
+  }
+}
+
+async function withPreparedSession<T>(
+  config: ExecutorConfig,
+  prepared: Awaited<ReturnType<typeof prepareRun>>,
+  opts: Parameters<typeof withAgentSession>[1],
+  fn: (session: SandboxSession) => Promise<T>,
+): Promise<T> {
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind, setupError, mintedToken } = prepared;
   const access = opts.githubAccess;
   if (setupError) throw new Error(setupError);
 
@@ -660,8 +833,21 @@ export async function executeCommand(
   },
 ): Promise<ExecutionResult> {
   if (opts?.signal?.aborted) return abortedResult(opts.signal);
-  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } =
-    await prepareRun(config, opts, "command");
+  const prepared = await prepareRun(config, opts, "command");
+  try {
+    return await executePreparedCommand(spec, config, prepared, opts);
+  } finally {
+    await endPhase(prepared);
+  }
+}
+
+async function executePreparedCommand(
+  spec: CommandSpec,
+  config: ExecutorConfig,
+  prepared: Awaited<ReturnType<typeof prepareRun>>,
+  opts: Parameters<typeof executeCommand>[2],
+): Promise<ExecutionResult> {
+  const { taskId, stateDir, backend, ghEnv, credentialsFor, prePopulate, mintError, mintErrorKind } = prepared;
   const access = opts?.githubAccess;
 
   if (mintError) return mintFailureResult(access, mintError, mintErrorKind);

@@ -110,6 +110,35 @@ describe("POST /internal/sandbox-artifacts", () => {
     expect(res.status).toBe(413);
   });
 
+  it("429s an upload while the same token's last one is still unpacking", async () => {
+    const backend = new LocalArtifactBackend(freshRoot);
+    const store = createArtifactStore(backend);
+    const token = store.register("run-busy");
+    const app = appWith(store);
+    let release!: () => void;
+    const slow = new ReadableStream<Uint8Array>({
+      start(controller) {
+        release = () => controller.close();
+      },
+    });
+    const first = app.request("/internal/sandbox-artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: slow,
+      duplex: "half",
+    } as RequestInit);
+    // Wait until the first upload is registered as in flight (event-based, no timer).
+    await vi.waitUntil(() => store.busy(token), { timeout: 30_000, interval: 5 });
+    const res = await app.request("/internal/sandbox-artifacts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: new Uint8Array(buildGzTar({ ".lastlight/a.txt": "a" })),
+    });
+    expect(res.status).toBe(429);
+    release();
+    await first;
+  });
+
   it("400s a malformed (non-tar) upload", async () => {
     const backend = new LocalArtifactBackend(freshRoot);
     const store = createArtifactStore(backend);

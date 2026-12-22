@@ -99,11 +99,29 @@ describe("InstallationDirectory.resolve", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to the legacy id when the LOOKUP fails — never a false negative", async () => {
-    fetchMock.mockRejectedValue(new Error("ENETUNREACH"));
-    const dir = directory("999");
+  it("falls back to the legacy id when the LOOKUP fails, once GitHub confirms it is this owner's", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("/app/installations?")) throw new Error("ENETUNREACH");
+      expect(url).toMatch(/\/app\/installations\/999$/);
+      return { ok: true, status: 200, json: async () => installation(999, "CliftonC"), text: async () => "" };
+    });
+    expect(await directory("999").resolve("cliftonc")).toBe("999");
+  });
 
-    expect(await dir.resolve("cliftonc")).toBe("999");
+  it("refuses the legacy id for any other owner: a failed lookup never mints on another account", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("/app/installations?")) throw new Error("ENETUNREACH");
+      return { ok: true, status: 200, json: async () => installation(999, "cliftonc"), text: async () => "" };
+    });
+    await expect(directory("999").resolve("mirevue")).rejects.toThrow(
+      /Could not determine the GitHub App installation for "mirevue".*belongs to "cliftonc", not "mirevue"/,
+    );
+  });
+
+  it("refuses when the legacy id cannot be confirmed, or there is none", async () => {
+    fetchMock.mockRejectedValue(new Error("ENETUNREACH"));
+    await expect(directory("999").resolve("cliftonc")).rejects.toThrow(/could not be confirmed/);
+    await expect(directory().resolve("cliftonc")).rejects.toThrow(/installation lookup failed \(ENETUNREACH\)/);
   });
 
   it("reports a genuinely uninstalled account as undefined even with a legacy id set", async () => {
@@ -125,7 +143,8 @@ describe("InstallationDirectory.resolve", () => {
     });
     const dir = directory("999");
 
-    expect(await dir.resolve("cliftonc")).toBe("999");
+    // The confirmation read fails the same way, so the fallback is refused.
+    await expect(dir.resolve("cliftonc")).rejects.toThrow(/request failed \(401\)/);
   });
 
   it("paginates — an account past the first page is still found", async () => {
@@ -179,6 +198,28 @@ describe("installationSettingsUrl", () => {
     expect(
       installationSettingsUrl({ ...base, id: "1", account: "who", accountType: "" }),
     ).toBeUndefined();
+  });
+});
+
+describe("InstallationDirectory — account renames", () => {
+  it("a rename drops the old login's mapping, so a re-registered old login does not resolve to it", async () => {
+    respondWith([]);
+    const dir = directory();
+    dir.note("oldco", 7, "Organization");
+    dir.renameAccount(7, "newco");
+    expect(await dir.resolve("newco")).toBe("7");
+    expect(dir.list()[0]!.account).toBe("newco");
+    expect(await dir.resolve("oldco")).toBeUndefined();
+  });
+
+  it("a delivery naming the installation under another login re-keys it", async () => {
+    respondWith([]);
+    const dir = directory();
+    dir.note("oldco", 7);
+    // After a rename every delivery names the new login; nothing else told us.
+    dir.note("newco", 7);
+    expect(await dir.resolve("newco")).toBe("7");
+    expect(await dir.resolve("oldco")).toBeUndefined();
   });
 });
 

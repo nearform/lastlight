@@ -13,12 +13,19 @@ import {
   getInstallationRepos,
   getInstallationReposRefreshedAt,
   getManagedRepos,
+  getRepoApprovalState,
+  grantRepoId,
+  isInstallationScopedRepoList,
   normalizeApprovalState,
+  normalizeRepoIdPins,
+  REPO_ID_PINS_SETTING_KEY,
   sameRepo,
   setStoredRepoApproval,
+  setStoredRepoIdPins,
   yamlRepoApprovalState,
   type RepoApprovalState,
 } from "./managed-repos.js";
+import { getAutonomyRepos } from "./config/config.js";
 
 /**
  * The rules behind Config → Managed repos' write actions. Each one reads the
@@ -134,6 +141,53 @@ async function afterPrune<R extends { ok: boolean }>(
   }
 }
 
+/**
+ * Change the repository-id pins row (see `REPO_ID_PINS_SETTING_KEY`): `edit`
+ * mutates a copy of the stored pins; a change is written and cached.
+ */
+async function editPins(
+  db: SettingsDb,
+  edit: (pins: Record<string, number>) => void,
+  actor?: string,
+): Promise<boolean> {
+  const row = await db.getSetting<unknown>(REPO_ID_PINS_SETTING_KEY);
+  const pins = row ? normalizeRepoIdPins(row.value) : {};
+  const before = JSON.stringify(pins);
+  edit(pins);
+  if (JSON.stringify(pins) === before) return false;
+  await db.setSetting(REPO_ID_PINS_SETTING_KEY, pins, actor);
+  setStoredRepoIdPins(pins);
+  return true;
+}
+
+/**
+ * Pin the repository id of every approved or Builds repo name that has none yet
+ * and that the live grant shows with an id: names approved before pins existed,
+ * or set in YAML. Returns the names pinned. Runs at boot after installation
+ * discovery and on the approval refresh timer; queued with the other writes.
+ */
+export function learnRepoIdPins(db: SettingsDb): Promise<string[]> {
+  return serialized(async () => {
+    const names = [
+      ...(isInstallationScopedRepoList() ? [] : getRepoApprovalState().state.approved),
+      ...getAutonomyRepos(),
+    ];
+    const learned: string[] = [];
+    await editPins(db, (pins) => {
+      for (const name of names) {
+        const key = name.toLowerCase();
+        if (pins[key] !== undefined) continue;
+        const id = grantRepoId(name);
+        if (id === undefined) continue;
+        pins[key] = id;
+        learned.push(name);
+      }
+    });
+    if (learned.length > 0) log.info("Pinned repository ids for managed repo names", { repos: learned });
+    return learned;
+  });
+}
+
 /** Writes run one at a time in this process, so two requests cannot interleave a read-modify-write. */
 let queue: Promise<unknown> = Promise.resolve();
 function serialized<T>(fn: () => Promise<T>): Promise<T> {
@@ -170,6 +224,15 @@ async function approveNow(db: SettingsDb, repos: string[], actor?: string): Prom
     if (approved.some((a) => sameRepo(a, r))) continue;
     approved.push(grant.find((g) => sameRepo(g, r))!);
   }
+  // Pin what the operator approved: the repository the grant shows under each
+  // name now, so a later repo reusing the name does not inherit the approval.
+  // Written first: a failed approval then leaves only an unused pin.
+  await editPins(db, (pins) => {
+    for (const r of repos) {
+      const id = grantRepoId(r);
+      if (id !== undefined) pins[r.toLowerCase()] = id;
+    }
+  }, actor);
   if (approved.length === state.approved.length) return unchanged(state);
   return save(db, { ...state, approved }, actor);
 }
@@ -206,7 +269,13 @@ async function removeNow(
     requireApproval = opts.whenEmpty === "require-approval";
   }
   const autonomyPruned = await pruneAutonomy(db, (a) => !repos.some((r) => sameRepo(a, r)), actor);
-  return afterPrune(autonomyPruned, () => save(db, { requireApproval, approved }, actor));
+  return afterPrune(autonomyPruned, async () => {
+    const res = await save(db, { requireApproval, approved }, actor);
+    await editPins(db, (pins) => {
+      for (const r of repos) delete pins[r.toLowerCase()];
+    }, actor);
+    return res;
+  });
 }
 
 /**

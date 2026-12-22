@@ -1,7 +1,12 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { htmlToText, extractTitle } from "../../../src/extensions/web-search/extract.js";
+import {
+  htmlToText,
+  extractTitle,
+  scanStats,
+  EXTRACT_MAX_INPUT_CHARS,
+} from "../../../src/extensions/web-search/extract.js";
 
 describe("htmlToText", () => {
   test("strips script, style, noscript, iframe, and comments", () => {
@@ -62,5 +67,55 @@ describe("extractTitle", () => {
   test("returns undefined when missing or empty", () => {
     assert.equal(extractTitle("<html></html>"), undefined);
     assert.equal(extractTitle("<title>   </title>"), undefined);
+  });
+});
+
+describe("linear scanning of hostile pages", () => {
+  const N = 50_000;
+  /** Run `fn` and return how many input positions its searches examined. */
+  function examined(fn: () => void): number {
+    scanStats.examined = 0;
+    fn();
+    return scanStats.examined;
+  }
+
+  const cases: Array<[string, string, string]> = [
+    ["unterminated comments", "<p>kept</p>" + "<!--".repeat(N), "kept"],
+    ["unterminated scripts", "<p>kept</p>" + "<script>".repeat(N), "kept"],
+    ["unclosed tags", "<p>kept</p>" + "<a".repeat(N), "kept\n" + "<a".repeat(N)],
+    ["closers with no end", "<p>kept</p><script>" + "</script ".repeat(N), "kept"],
+  ];
+  for (const [label, html, expected] of cases) {
+    test(`${label}: correct result, each position examined a bounded number of times`, () => {
+      let text = "";
+      const n = examined(() => {
+        text = htmlToText(html);
+      });
+      assert.equal(text, expected);
+      assert.ok(n <= 4 * html.length, `examined ${n} positions for ${html.length} chars`);
+    });
+  }
+
+  test("extractTitle: many unclosed titles, examined linearly", () => {
+    const html = "<title".repeat(N) + "<title>x" + "<title>".repeat(N);
+    let title: string | undefined = "unset";
+    const n = examined(() => {
+      title = extractTitle(html);
+    });
+    assert.equal(title, undefined);
+    assert.ok(n <= 4 * html.length, `examined ${n} positions for ${html.length} chars`);
+  });
+
+  test("input past the cap is ignored", () => {
+    const html = "<p>a</p>" + " ".repeat(EXTRACT_MAX_INPUT_CHARS) + "<p>tail</p>";
+    assert.equal(htmlToText(html), "a");
+  });
+
+  test("keeps behaviour for tag-like text and mixed-case elements", () => {
+    // `<b` runs to the next `>`, as the old regex read it too.
+    assert.equal(htmlToText("<p>1 < 2 and a<b</p>"), "1 < 2 and a");
+    assert.equal(htmlToText("<P>x</P><SCRIPT>bad()</SCRIPT >y"), "x\ny");
+    assert.equal(htmlToText("<a_b>t"), "<a_b>t");
+    assert.equal(extractTitle("<TITLE lang=en>Hi</TITLE>"), "Hi");
   });
 });

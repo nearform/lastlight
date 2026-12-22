@@ -59,8 +59,12 @@ export function progressModelFor(
       : input.ref ?? (input.owner && input.repo ? `${input.owner}/${input.repo}` : undefined);
   const meta: string[] = [];
   if (input.owner && input.repo && input.branch) {
+    // A PR's head branch is its author's choice, so the URL carries it
+    // percent-encoded per path segment: no `)`, `|`, `<` or `>` in it can end
+    // the link. The label is code; each surface escapes it as its own text.
+    const path = input.branch.split("/").map(encodeURIComponent).join("/");
     meta.push(
-      `Branch: [\`${input.branch}\`](https://github.com/${input.owner}/${input.repo}/tree/${input.branch})`,
+      `Branch: [\`${input.branch}\`](https://github.com/${input.owner}/${input.repo}/tree/${path})`,
     );
   }
   if (input.runUrl) {

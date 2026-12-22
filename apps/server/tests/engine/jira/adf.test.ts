@@ -1,7 +1,15 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { adfToMarkdown, markdownToAdf, type AdfDoc } from "#src/engine/jira/adf.js";
+import {
+  adfToMarkdown,
+  hasMention,
+  inlineMatchesExaminedForTests,
+  markdownToAdf,
+  MAX_ADF_MARKDOWN_CHARS,
+  restrictMentions,
+  type AdfDoc,
+} from "#src/engine/jira/adf.js";
 
 // Real ADF captured from the nearform-test board (bodies only, mention values
 // anonymized). See scratchpad/jira-notes.md for the capture provenance.
@@ -241,5 +249,118 @@ describe("markdown → ADF → markdown round-trips", () => {
       "> a quoted line",
     ].join("\n");
     expect(adfToMarkdown(markdownToAdf(md))).toBe(md);
+  });
+});
+
+describe("markdownToAdf link schemes", () => {
+  const marks = (md: string) =>
+    JSON.stringify(markdownToAdf(md)).match(/"type":"link","attrs":\{"href":"[^"]*"\}/g) ?? [];
+
+  it("emits a link mark for http and https", () => {
+    expect(marks("[a](https://x.example/p) and [b](http://y.example)")).toHaveLength(2);
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,hi", "/relative", "ftp://x.example", "mailto:a@b.c"])(
+    "keeps a %s link as plain text",
+    (href) => {
+      const md = `see [here](${href}) now`;
+      expect(marks(md)).toEqual([]);
+      const text = (markdownToAdf(md).content[0] as { content: { text: string }[] }).content.map((n) => n.text).join("");
+      expect(text).toBe(md);
+    },
+  );
+});
+
+
+describe("markdownToAdf: bounded work", () => {
+  it("examines each inline match about once, however many code spans hold markers", () => {
+    const spans = 2_000;
+    inlineMatchesExaminedForTests(true);
+    const doc = markdownToAdf("`*a*` `_b_` ".repeat(spans));
+    const para = doc.content[0];
+    expect(para.content!.filter((n) => n.marks?.some((m) => m.type === "code"))).toHaveLength(2 * spans);
+    // Old parser: every level re-tested every emphasis match, about spans² of them.
+    expect(inlineMatchesExaminedForTests()).toBeLessThan(20 * spans);
+  });
+
+  it("parses a run of link openers without a link", () => {
+    inlineMatchesExaminedForTests(true);
+    const doc = markdownToAdf("[a](".repeat(5_000));
+    expect(doc.content[0].content).toEqual([{ type: "text", text: "[a](".repeat(5_000) }]);
+  });
+
+  it("cuts markdown longer than the cap", () => {
+    const doc = markdownToAdf("x".repeat(MAX_ADF_MARKDOWN_CHARS + 10_000));
+    const text = JSON.stringify(doc);
+    expect(text.length).toBeLessThan(MAX_ADF_MARKDOWN_CHARS + 1_000);
+    expect(text).toContain("truncated");
+  });
+
+  it("reads deep `>` nesting as one quote level past the depth cap", () => {
+    const doc = markdownToAdf(`${">".repeat(10_000)} deep`);
+    expect(doc.content[0].type).toBe("blockquote");
+    expect(JSON.stringify(doc)).toContain("deep");
+  });
+});
+
+describe("markdown → ADF: Jira mentions (#639)", () => {
+  const para = (md: string) => markdownToAdf(md).content[0];
+
+  it("turns a command written with its mention into a real mention, then the rest as code", () => {
+    expect(para("Comment `[~accountid:712020:abc-123] approve` to go on.")).toEqual({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Comment " },
+        { type: "mention", attrs: { id: "712020:abc-123" } },
+        { type: "text", text: " " },
+        { type: "text", text: "approve", marks: [{ type: "code" }] },
+        { type: "text", text: " to go on." },
+      ],
+    });
+  });
+
+  it("turns a mention in plain text, or alone in a code span, into a mention", () => {
+    expect(para("Ask [~accountid:5b10ac8d] to build it.")).toEqual({
+      type: "paragraph",
+      content: [{ type: "text", text: "Ask " }, { type: "mention", attrs: { id: "5b10ac8d" } }, { type: "text", text: " to build it." }],
+    });
+    expect(para("`[~accountid:5b10ac8d]`")).toEqual({ type: "paragraph", content: [{ type: "mention", attrs: { id: "5b10ac8d" } }] });
+  });
+
+  it("leaves a code span without a leading mention, and anything that isn't a mention token, as it was", () => {
+    expect(para("`@last-light approve`")).toEqual({ type: "paragraph", content: [{ type: "text", text: "@last-light approve", marks: [{ type: "code" }] }] });
+    expect(para("`approve [~accountid:x]`")).toEqual({ type: "paragraph", content: [{ type: "text", text: "approve [~accountid:x]", marks: [{ type: "code" }] }] });
+    expect(para("[~accountid:]")).toEqual({ type: "paragraph", content: [{ type: "text", text: "[~accountid:]" }] });
+  });
+
+  it("reads a mention back as its display text, or the account when it has none", () => {
+    expect(adfToMarkdown(markdownToAdf("Ask [~accountid:5b10ac8d]."))).toBe("Ask @5b10ac8d.");
+  });
+});
+
+describe("restrictMentions (#639)", () => {
+  it("keeps a mention of an allowed account and turns any other back into its token", () => {
+    const doc = markdownToAdf("Ask [~accountid:bot-1], not [~accountid:ceo-9]. `[~accountid:ceo-9] approve`");
+    expect(hasMention(doc)).toBe(true);
+    const out = restrictMentions(doc, new Set(["bot-1"]));
+    expect(out.content[0].content).toEqual([
+      { type: "text", text: "Ask " },
+      { type: "mention", attrs: { id: "bot-1" } },
+      { type: "text", text: ", not " },
+      { type: "text", text: "[~accountid:ceo-9]" },
+      { type: "text", text: ". " },
+      { type: "text", text: "[~accountid:ceo-9]" },
+      { type: "text", text: " " },
+      { type: "text", text: "approve", marks: [{ type: "code" }] },
+    ]);
+    expect(hasMention(restrictMentions(doc, new Set()))).toBe(false);
+  });
+
+  it("reaches mentions inside lists and quotes, and leaves a doc without one as it was", () => {
+    const doc = markdownToAdf("- ask [~accountid:x]\n\n> and [~accountid:y]");
+    expect(hasMention(restrictMentions(doc, new Set()))).toBe(false);
+    const plain = markdownToAdf("No mentions here.");
+    expect(hasMention(plain)).toBe(false);
+    expect(restrictMentions(plain, new Set())).toEqual(plain);
   });
 });

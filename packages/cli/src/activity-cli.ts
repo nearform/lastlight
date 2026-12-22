@@ -8,6 +8,7 @@
  */
 
 import chalk from "chalk";
+import { sanitizeDeep } from "./terminal-safe.js";
 import { table, age } from "./cli-format.js";
 
 /** The GET seam `cli.ts` injects. */
@@ -61,7 +62,7 @@ export async function activityCommand(argv: string[], opts: ActivityOpts): Promi
   }
   if (!params.has("limit")) params.set("limit", "30");
 
-  const data = await opts.apiGet(`/admin/api/activity?${params}`);
+  const data = sanitizeDeep(await opts.apiGet(`/admin/api/activity?${params}`));
   if (opts.json) {
     console.log(JSON.stringify(data, null, 2));
     return 0;

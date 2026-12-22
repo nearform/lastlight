@@ -98,6 +98,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FileSystem } from "typescript/unstable/fs";
@@ -187,7 +188,67 @@ export interface OpenSnapshotOptions {
    * (`tests/compiler-isolation.test.ts`).
    */
   tsgoPath?: string;
+  /**
+   * Longest the compiler child may live, in ms, from spawn to `dispose()`.
+   * Defaults to `$LASTLIGHT_FACTS_TSGO_TIMEOUT_MS`, else
+   * {@link TSGO_CHILD_TIMEOUT_MS}. See {@link armChildDeadline}.
+   */
+  timeoutMs?: number;
   log?: LoggerPort;
+}
+
+/**
+ * How long one compiler child may run. The program it builds is the PR head's
+ * (its tsconfigs choose the files), so nothing bounds the compile but this; on
+ * expiry the child is killed, the next request fails, and the caller gets a
+ * `snapshot-failed` TsgoError (a document saying so) instead of a step that
+ * runs until its own timeout.
+ */
+export const TSGO_CHILD_TIMEOUT_MS = 5 * 60 * 1000;
+
+function childTimeoutMs(explicit: number | undefined): number {
+  if (explicit !== undefined) return explicit;
+  const env = Number(process.env.LASTLIGHT_FACTS_TSGO_TIMEOUT_MS);
+  return Number.isFinite(env) && env > 0 ? env : TSGO_CHILD_TIMEOUT_MS;
+}
+
+/**
+ * The watchdog body: SIGKILL `pid` after `ms`, unless the process that armed
+ * it (its parent) is gone first — so an orphaned watchdog never fires at a PID
+ * the system may have reused.
+ */
+const WATCHDOG_SOURCE = `
+const [pid, ms] = [Number(process.argv[1]), Number(process.argv[2])];
+const parent = process.ppid;
+setInterval(() => { if (process.ppid !== parent) process.exit(0); }, 1000).unref();
+setTimeout(() => { try { process.kill(pid, "SIGKILL"); } catch {} process.exit(0); }, ms);
+`;
+
+/**
+ * Kill `pid` after `ms` from a separate process. The compiler API is
+ * SYNCHRONOUS (the node side blocks in a synchronous read on the child's pipe), so no
+ * timer in this process can fire while a request is outstanding; a second
+ * process can. Returns the disarm function: call it when the child is done.
+ */
+export function armChildDeadline(pid: number, ms: number): () => void {
+  const watchdog = spawn(process.execPath, ["-e", WATCHDOG_SOURCE, String(pid), String(ms)], {
+    stdio: "ignore",
+  });
+  watchdog.on("error", () => {}); // a watchdog that cannot start must not kill this process
+  watchdog.unref();
+  return () => {
+    try {
+      watchdog.kill("SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  };
+}
+
+/** The compiler child's pid, read off the pinned `typescript` API's client. */
+function childPidOf(api: API): number | undefined {
+  const pid = (api as unknown as { client?: { channel?: { child?: { pid?: unknown } } } }).client?.channel?.child?.pid;
+  return typeof pid === "number" ? pid : undefined;
 }
 
 /** One compiled program, and where it came from. */
@@ -541,10 +602,23 @@ export function openSnapshot(options: OpenSnapshotOptions): EngineSnapshot {
     );
   }
 
+  const pid = childPidOf(api);
+  if (pid === undefined) {
+    // The pinned API's shape changed: refuse rather than run a compile nothing bounds.
+    try {
+      api.close();
+    } catch {
+      /* nothing to close */
+    }
+    throw new TsgoError("snapshot-failed", "could not find the tsgo compiler process to bound its run time");
+  }
+  const disarm = armChildDeadline(pid, childTimeoutMs(options.timeoutMs));
+
   let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    disarm();
     try {
       api.close();
     } catch (err) {

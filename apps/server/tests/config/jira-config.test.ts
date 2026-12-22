@@ -33,7 +33,7 @@ function stubCreds(): void {
   vi.stubEnv("JIRA_SITE_URL", "https://acme.atlassian.net/");
   vi.stubEnv("JIRA_EMAIL", "bot@acme.com");
   vi.stubEnv("JIRA_API_TOKEN", "tok-123");
-  vi.stubEnv("JIRA_WEBHOOK_SECRET", "whsecret");
+  vi.stubEnv("JIRA_WEBHOOK_SECRET", "0123456789abcdef-jira");
 }
 
 describe("loadConfig — jira", () => {
@@ -82,7 +82,7 @@ describe("loadConfig — jira", () => {
     expect(jira!.siteUrl).toBe("https://acme.atlassian.net");
     expect(jira!.email).toBe("bot@acme.com");
     expect(jira!.apiToken).toBe("tok-123");
-    expect(jira!.webhookSecret).toBe("whsecret");
+    expect(jira!.webhookSecret).toBe("0123456789abcdef-jira");
     expect(jira!.triggerLabel).toBe("ll");
     expect(jira!.allowedAccountIds).toEqual(["acc-1", "acc-2"]);
     expect(jira!.projects).toEqual({ PROJ: { repo: "acme/api", components: { Backend: "acme/svc" } } });
@@ -126,9 +126,20 @@ describe("loadConfig — jira", () => {
 
   it("uses the webhook secret as given, untrimmed", () => {
     stubCreds();
-    vi.stubEnv("JIRA_WEBHOOK_SECRET", " s3cret ");
+    vi.stubEnv("JIRA_WEBHOOK_SECRET", " s3cret-0123456789abcdef ");
     vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("jira:\n  enabled: true\n"));
-    expect(loadConfig().jira!.webhookSecret).toBe(" s3cret ");
+    expect(loadConfig().jira!.webhookSecret).toBe(" s3cret-0123456789abcdef ");
+  });
+
+  it.each([
+    ["the template's placeholder", "..."],
+    ["a change-me placeholder", "change-me-to-a-long-random-value"],
+    ["a value shorter than 16 characters", "short-secret"],
+  ])("fails the boot when the webhook secret is %s", (_name, value) => {
+    stubCreds();
+    vi.stubEnv("JIRA_WEBHOOK_SECRET", value);
+    vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith("jira:\n  enabled: true\n"));
+    expect(() => loadConfig()).toThrow(/JIRA_WEBHOOK_SECRET/);
   });
 
   describe("webhook: url + name are set together", () => {

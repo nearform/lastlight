@@ -7,9 +7,9 @@
       "file": "workflows/explore.ts",
       "span": {
         "file": "workflows/explore.ts",
-        "line": 283,
+        "line": 296,
         "column": 27,
-        "endLine": 340,
+        "endLine": 353,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "explore",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 339,
+              "line": 352,
               "column": 8,
-              "endLine": 339,
+              "endLine": 352,
               "endColumn": 25
             }
           },
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 153,
+              "line": 160,
               "column": 5,
-              "endLine": 160,
+              "endLine": 167,
               "endColumn": 7
             },
             "subgraph": "s2"
@@ -133,9 +133,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 162,
+              "line": 169,
               "column": 7,
-              "endLine": 162,
+              "endLine": 169,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -497,9 +497,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 195,
+              "line": 202,
               "column": 7,
-              "endLine": 195,
+              "endLine": 202,
               "endColumn": 18
             },
             "subgraph": "s1"
@@ -576,9 +576,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 202,
+              "line": 209,
               "column": 7,
-              "endLine": 202,
+              "endLine": 209,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -664,9 +664,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 211,
+              "line": 218,
               "column": 5,
-              "endLine": 219,
+              "endLine": 226,
               "endColumn": 7
             },
             "subgraph": "s16"
@@ -734,9 +734,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 221,
+              "line": 228,
               "column": 7,
-              "endLine": 221,
+              "endLine": 228,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -800,9 +800,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 232,
+              "line": 238,
               "column": 7,
-              "endLine": 238,
+              "endLine": 244,
               "endColumn": 9
             },
             "subgraph": "s21"
@@ -870,9 +870,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 243,
+              "line": 248,
               "column": 7,
-              "endLine": 243,
+              "endLine": 248,
               "endColumn": 23
             },
             "subgraph": "s1"
@@ -883,10 +883,10 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 244,
+              "line": 249,
               "column": 7,
-              "endLine": 244,
-              "endColumn": 11
+              "endLine": 249,
+              "endColumn": 26
             },
             "subgraph": "s1"
           },
@@ -905,9 +905,9 @@
             "callee": "ctx.effect",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 273,
+              "line": 286,
               "column": 25,
-              "endLine": 273,
+              "endLine": 286,
               "endColumn": 107
             },
             "subgraph": "s25"
@@ -918,9 +918,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 274,
+              "line": 287,
               "column": 7,
-              "endLine": 274,
+              "endLine": 287,
               "endColumn": 17
             },
             "subgraph": "s25"
@@ -940,9 +940,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 275,
+              "line": 288,
               "column": 11,
-              "endLine": 275,
+              "endLine": 288,
               "endColumn": 108
             },
             "subgraph": "s25"
@@ -962,9 +962,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 278,
+              "line": 291,
               "column": 9,
-              "endLine": 278,
+              "endLine": 291,
               "endColumn": 145
             },
             "subgraph": "s25"
@@ -984,57 +984,101 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 279,
+              "line": 292,
               "column": 9,
-              "endLine": 279,
+              "endLine": 292,
               "endColumn": 82
             },
             "subgraph": "s25"
           },
           {
             "id": "n54",
-            "type": "branch",
-            "label": "if",
+            "type": "step",
+            "kind": "step",
+            "label": "publish:post-spec",
+            "name": {
+              "type": "literal",
+              "text": "publish:post-spec",
+              "patterns": [
+                "publish:post-spec"
+              ]
+            },
+            "callee": "ctx.effect",
             "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 82,
-              "column": 7,
-              "endLine": 82,
-              "endColumn": 15
+              "file": "workflows/explore.ts",
+              "line": 267,
+              "column": 25,
+              "endLine": 270,
+              "endColumn": 5
             },
             "subgraph": "s26"
           },
           {
             "id": "n55",
-            "type": "step",
-            "kind": "notify",
-            "label": "notify:publish:pr-link",
-            "name": {
-              "type": "literal",
-              "text": "notify:publish:pr-link",
-              "patterns": [
-                "notify:publish:pr-link"
-              ]
-            },
-            "callee": "ctx.notify",
+            "type": "branch",
+            "label": "if",
             "span": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 86,
-              "column": 9,
-              "endLine": 86,
-              "endColumn": 90
+              "file": "workflows/explore.ts",
+              "line": 271,
+              "column": 7,
+              "endLine": 271,
+              "endColumn": 17
             },
             "subgraph": "s26"
           },
           {
             "id": "n56",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:publish:not-posted",
+            "name": {
+              "type": "literal",
+              "text": "notify:publish:not-posted",
+              "patterns": [
+                "notify:publish:not-posted"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "workflows/explore.ts",
+              "line": 272,
+              "column": 11,
+              "endLine": 272,
+              "endColumn": 103
+            },
+            "subgraph": "s26"
+          },
+          {
+            "id": "n57",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:publish:posted",
+            "name": {
+              "type": "literal",
+              "text": "notify:publish:posted",
+              "patterns": [
+                "notify:publish:posted"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "workflows/explore.ts",
+              "line": 275,
+              "column": 9,
+              "endLine": 275,
+              "endColumn": 126
+            },
+            "subgraph": "s26"
+          },
+          {
+            "id": "n58",
             "type": "return",
             "label": "return",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 339,
+              "line": 352,
               "column": 17,
-              "endLine": 339,
+              "endLine": 352,
               "endColumn": 25
             }
           }
@@ -1384,7 +1428,7 @@
             "from": "n48",
             "to": "n49",
             "kind": "branch",
-            "label": "jira"
+            "label": "isJiraRun(ctx.vars)"
           },
           {
             "from": "n49",
@@ -1412,54 +1456,64 @@
             "from": "n48",
             "to": "n54",
             "kind": "branch",
-            "label": "!jira"
+            "label": "!isJiraRun(ctx.vars)"
           },
           {
             "from": "n54",
             "to": "n55",
+            "kind": "next"
+          },
+          {
+            "from": "n55",
+            "to": "n56",
             "kind": "branch",
-            "label": "prMatch"
+            "label": "!result.ok"
+          },
+          {
+            "from": "n55",
+            "to": "n57",
+            "kind": "branch",
+            "label": "result.ok"
           },
           {
             "from": "n10",
-            "to": "n56",
+            "to": "n58",
             "kind": "next"
           },
           {
             "from": "n31",
-            "to": "n56",
+            "to": "n58",
             "kind": "next"
           },
           {
             "from": "n41",
-            "to": "n56",
+            "to": "n58",
             "kind": "next"
           },
           {
             "from": "n47",
-            "to": "n56",
+            "to": "n58",
             "kind": "branch",
             "label": "!publish.success"
           },
           {
             "from": "n51",
-            "to": "n56",
+            "to": "n58",
             "kind": "next"
           },
           {
             "from": "n53",
-            "to": "n56",
+            "to": "n58",
             "kind": "next"
           },
           {
-            "from": "n54",
-            "to": "n56",
-            "kind": "branch",
-            "label": "!prMatch"
+            "from": "n56",
+            "to": "n58",
+            "kind": "next"
           },
           {
-            "from": "n55",
-            "to": "n56",
+            "from": "n57",
+            "to": "n58",
             "kind": "next"
           }
         ],
@@ -1470,16 +1524,16 @@
             "label": "run()",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 339,
+              "line": 352,
               "column": 17,
-              "endLine": 339,
+              "endLine": 352,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/explore.ts",
-              "line": 151,
+              "line": 158,
               "column": 1,
-              "endLine": 247,
+              "endLine": 251,
               "endColumn": 2
             }
           },
@@ -1490,9 +1544,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 152,
+              "line": 159,
               "column": 22,
-              "endLine": 161,
+              "endLine": 168,
               "endColumn": 4
             },
             "definition": {
@@ -1570,9 +1624,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 164,
+              "line": 171,
               "column": 11,
-              "endLine": 164,
+              "endLine": 171,
               "endColumn": 48
             },
             "definition": {
@@ -1590,9 +1644,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 165,
+              "line": 172,
               "column": 11,
-              "endLine": 165,
+              "endLine": 172,
               "endColumn": 50
             },
             "definition": {
@@ -1610,9 +1664,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 166,
+              "line": 173,
               "column": 11,
-              "endLine": 166,
+              "endLine": 173,
               "endColumn": 47
             },
             "definition": {
@@ -1630,9 +1684,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 171,
+              "line": 178,
               "column": 9,
-              "endLine": 171,
+              "endLine": 178,
               "endColumn": 44
             },
             "definition": {
@@ -1650,9 +1704,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 172,
+              "line": 179,
               "column": 22,
-              "endLine": 194,
+              "endLine": 201,
               "endColumn": 5
             },
             "definition": {
@@ -1665,66 +1719,6 @@
           },
           {
             "id": "s11",
-            "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
-            "span": {
-              "file": "workflows/explore.ts",
-              "line": 196,
-              "column": 11,
-              "endLine": 196,
-              "endColumn": 48
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 50,
-              "column": 1,
-              "endLine": 61,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s12",
-            "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
-            "span": {
-              "file": "workflows/explore.ts",
-              "line": 197,
-              "column": 11,
-              "endLine": 197,
-              "endColumn": 50
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 50,
-              "column": 1,
-              "endLine": 61,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s13",
-            "kind": "call",
-            "label": "phaseNote()",
-            "parent": "s1",
-            "span": {
-              "file": "workflows/explore.ts",
-              "line": 198,
-              "column": 11,
-              "endLine": 198,
-              "endColumn": 47
-            },
-            "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 50,
-              "column": 1,
-              "endLine": 61,
-              "endColumn": 2
-            }
-          },
-          {
-            "id": "s14",
             "kind": "call",
             "label": "phaseNote()",
             "parent": "s1",
@@ -1744,15 +1738,75 @@
             }
           },
           {
+            "id": "s12",
+            "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s1",
+            "span": {
+              "file": "workflows/explore.ts",
+              "line": 204,
+              "column": 11,
+              "endLine": 204,
+              "endColumn": 50
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 50,
+              "column": 1,
+              "endLine": 61,
+              "endColumn": 2
+            }
+          },
+          {
+            "id": "s13",
+            "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s1",
+            "span": {
+              "file": "workflows/explore.ts",
+              "line": 205,
+              "column": 11,
+              "endLine": 205,
+              "endColumn": 47
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 50,
+              "column": 1,
+              "endLine": 61,
+              "endColumn": 2
+            }
+          },
+          {
+            "id": "s14",
+            "kind": "call",
+            "label": "phaseNote()",
+            "parent": "s1",
+            "span": {
+              "file": "workflows/explore.ts",
+              "line": 210,
+              "column": 11,
+              "endLine": 210,
+              "endColumn": 48
+            },
+            "definition": {
+              "file": "src/workflows/durable/lib/phase-notes.ts",
+              "line": 50,
+              "column": 1,
+              "endLine": 61,
+              "endColumn": 2
+            }
+          },
+          {
             "id": "s15",
             "kind": "call",
             "label": "phaseNote()",
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 207,
+              "line": 214,
               "column": 11,
-              "endLine": 207,
+              "endLine": 214,
               "endColumn": 48
             },
             "definition": {
@@ -1770,9 +1824,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 210,
+              "line": 217,
               "column": 23,
-              "endLine": 220,
+              "endLine": 227,
               "endColumn": 4
             },
             "definition": {
@@ -1850,9 +1904,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 222,
+              "line": 229,
               "column": 11,
-              "endLine": 222,
+              "endLine": 229,
               "endColumn": 47
             },
             "definition": {
@@ -1870,9 +1924,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 227,
+              "line": 233,
               "column": 25,
-              "endLine": 242,
+              "endLine": 247,
               "endColumn": 4
             },
             "definition": {
@@ -1950,45 +2004,45 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 244,
-              "column": 20,
-              "endLine": 244,
-              "endColumn": 56
+              "line": 249,
+              "column": 35,
+              "endLine": 249,
+              "endColumn": 71
             },
             "definition": {
               "file": "workflows/explore.ts",
-              "line": 272,
+              "line": 285,
               "column": 1,
-              "endLine": 281,
+              "endLine": 294,
               "endColumn": 2
             }
           },
           {
             "id": "s26",
             "kind": "call",
-            "label": "postPrLink()",
+            "label": "publishOnGitHub()",
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 245,
-              "column": 26,
-              "endLine": 245,
-              "endColumn": 68
+              "line": 250,
+              "column": 10,
+              "endLine": 250,
+              "endColumn": 52
             },
             "definition": {
-              "file": "src/workflows/durable/lib/phase-notes.ts",
-              "line": 80,
+              "file": "workflows/explore.ts",
+              "line": 266,
               "column": 1,
-              "endLine": 88,
+              "endLine": 277,
               "endColumn": 2
             }
           }
         ]
       },
       "stats": {
-        "nodes": 56,
-        "edges": 76,
-        "steps": 33,
+        "nodes": 58,
+        "edges": 78,
+        "steps": 35,
         "opaque": 0,
         "opaqueNames": 0
       }

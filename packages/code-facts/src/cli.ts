@@ -143,9 +143,11 @@ passes; it reads no quote and judges no claim):
                       trim neighbours, then drop them, then split the unit into
                       overlapping passes — each step marks the unit \`truncated\`
                       and names itself in degraded[]
-  --max-units <n>     units per document, i.e. model calls (default 150). Past
-                      it the lowest-priority units are dropped — named in
-                      degraded[], their obligations moved to the \`pr\` unit
+  --max-units <n>     units per document, i.e. model calls (default 150),
+                      counted before AND after passes and family splits (the
+                      pr unit included). Past it the lowest-priority units are
+                      dropped — named in degraded[], their obligations moved
+                      to the \`pr\` unit
   --family-split-lines <n>
                       a unit owning more changed lines than this (default 40)
                       is surveyed once PER FAMILY — one unit per asked family,
@@ -216,9 +218,14 @@ transcript's FIRST LINE and nothing else):
   --lifecycle-scripts allow the tree's own postinstall to run. OFF by default:
                       this runs against a PR HEAD, so that is the author's code
                       executing on the operator's machine
-  --typecheck         run the repo's own tsc --noEmit for per-line diagnostics
+  --typecheck         run tsc --noEmit over the tree for per-line diagnostics
                       (NOT a CI re-run — CI reports pass/fail, this reports
-                      something a hypothesis can be anchored to)
+                      something a hypothesis can be anchored to). Runs the
+                      compiler this package ships unless --trust-tree
+  --trust-tree        the head was pushed by someone with write access to the
+                      base repository: let --typecheck run the tree's own
+                      node_modules/typescript. Never for a fork; ignored while
+                      LASTLIGHT_FACTS_UNTRUSTED_TREE=1
   --coverage          run a coverage command so the \`tests\` family has an input.
                       The one step that runs a test suite; opt-in for that reason
   --coverage-cmd <s>  explicit coverage command (beats package.json detection)
@@ -324,6 +331,7 @@ const BOOLEAN_FLAGS = new Set([
   "no-install",
   "lifecycle-scripts",
   "typecheck",
+  "trust-tree",
   "coverage",
   "repair",
   // `discharge --ledger` takes no value. Declaring it keeps `--ledger` from
@@ -448,6 +456,7 @@ export function runCli(
       install: flags["no-install"] !== true,
       lifecycleScripts: flags["lifecycle-scripts"] === true,
       typecheck: flags.typecheck === true,
+      trustTree: flags["trust-tree"] === true,
       coverage: flags.coverage === true,
       coverageCommand: stringFlag(flags["coverage-cmd"]),
       installTimeoutMs: numberFlag(flags["install-timeout"]),

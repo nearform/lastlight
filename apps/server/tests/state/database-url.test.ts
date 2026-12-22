@@ -69,6 +69,12 @@ describe("redactDbUrl", () => {
     );
   });
 
+  it("masks the client-key passphrase (sslpassword) too", () => {
+    expect(redactDbUrl("postgres://host/db?sslkey=/k.pem&sslpassword=hunter2&sslmode=verify-full")).toBe(
+      "postgres://host/db?sslkey=/k.pem&sslpassword=***&sslmode=verify-full",
+    );
+  });
+
   it("leaves non-secret forms visible — they are the whole point of /config", () => {
     expect(redactDbUrl("file:/app/data/lastlight.db")).toBe("file:/app/data/lastlight.db");
     expect(redactDbUrl(":memory:")).toBe(":memory:");

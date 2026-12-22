@@ -13,15 +13,16 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		(in production). Each workflow phase runs inside its own isolated sandbox so the
 		agent cannot touch your host filesystem, credentials, or git identity. The
 		sandbox backend is selected by <code>LASTLIGHT_SANDBOX</code>:
-		<code>gondolin</code> (default — QEMU micro-VM via agentic-pi, uses HVF on macOS
-		and KVM on Linux, no Docker needed), <code>docker</code> (sibling Docker container
-		per phase), or <code>none</code> (in-process, dev only).
+		<code>docker</code> (default — a sibling Docker container per phase; the production
+		backend), <code>gondolin</code> (QEMU micro-VM via agentic-pi, uses HVF on macOS and
+		KVM on Linux, no Docker needed), or <code>none</code> (in-process). gondolin and none
+		run agent tooling on the host: local development and evals only.
 	</p>
 
 	<ul>
 		<li><strong>Node.js 20+</strong> — for local development (<code>npm run dev</code>).</li>
-		<li><strong>Docker</strong> — required only when <code>LASTLIGHT_SANDBOX=docker</code> or for the bundled docker-compose deploy. The default gondolin sandbox does not need it.</li>
-		<li><strong>KVM (Linux) or HVF (macOS)</strong> — required by gondolin for nested virtualisation. Bare-metal Linux and Apple Silicon Macs both have it; most managed container hosts do not.</li>
+		<li><strong>Docker</strong> — required by the default docker sandbox backend and the docker-compose deploy. The harness refuses to boot when the Docker daemon or the sandbox image is missing.</li>
+		<li><strong>KVM (Linux) or HVF (macOS)</strong> — only for local development with <code>LASTLIGHT_SANDBOX=gondolin</code>. Bare-metal Linux and Apple Silicon Macs both have it; most managed container hosts do not.</li>
 		<li><strong>Git</strong> — for cloning the repo you want to deploy.</li>
 	</ul>
 

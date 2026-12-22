@@ -12,14 +12,13 @@ export interface RunSecretsResult {
 
 /** Inputs for one run's Secrets. `promptText` present ⇒ a prompt Secret is
  *  created (a `runAgent` run); absent ⇒ creds only (a `runCommand` run). The
- *  three tokens, when set, ride the creds Secret so the pod's `envFrom` exposes
- *  them to the main container and the init containers (skills-init /
- *  agent-context-init / the post-run artifact upload). */
+ *  two tokens, when set, ride the creds Secret so the pod's `envFrom` exposes
+ *  them to the main container and the init containers (skills-init / the
+ *  post-run artifact upload). */
 export interface CreateSecretsInput {
   podLabel: Rfc1123Label;
   env: Record<string, string>;
   skillToken?: string;
-  agentContextToken?: string;
   artifactToken?: string;
   promptText?: string;
 }
@@ -42,14 +41,14 @@ export class RunSecrets {
   /**
    * Create this run's Secrets and return their names. Per-run creds travel in
    * the pod's OWN Secret, never inline on the pod spec (inline env is `kubectl
-   * get pod -o yaml`-visible — issue #223); the skill/agent-context/artifact
-   * tokens ride the same map so the init containers (skills-init /
-   * agent-context-init) and the post-run upload authenticate via the same
+   * get pod -o yaml`-visible — issue #223); the skill/artifact
+   * tokens ride the same map so the skills-init container and the post-run
+   * upload authenticate via the same
    * `envFrom`. The prompt travels a second Secret mounted read-only and piped to
    * the agent's stdin.
    */
   async create(input: CreateSecretsInput): Promise<RunSecretsResult> {
-    const { podLabel, env, skillToken, agentContextToken, artifactToken, promptText } = input;
+    const { podLabel, env, skillToken, artifactToken, promptText } = input;
     const credsSecret = secretNameFor(podLabel, "creds");
     const credsBody = buildSecretManifest({
       name: credsSecret,
@@ -57,7 +56,6 @@ export class RunSecrets {
       data: {
         ...env,
         ...(skillToken && { LASTLIGHT_SKILL_TOKEN: skillToken }),
-        ...(agentContextToken && { LASTLIGHT_AGENT_CONTEXT_TOKEN: agentContextToken }),
         ...(artifactToken && { LASTLIGHT_ARTIFACT_TOKEN: artifactToken }),
       },
       labels: { "lastlight.io/pod": podLabel.value },

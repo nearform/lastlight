@@ -5,13 +5,31 @@
  * `models.triage`). The `TRIAGE_COMPLETE` marker check is its `parse`: a turn
  * that succeeds without signing off fails the run.
  *
+ * Anyone who can open an issue starts this run, so the turn's GitHub token
+ * only reads. It decides; the harness acts: the final message's
+ * `issue-actions` block (labels, close/reopen) and its text (the comment) go
+ * to the run's own issue through `ISSUE_ACTIONS_EFFECT`, step `apply`.
+ *
  * No park point, so a step rename never needs a version bump (decision 21).
  */
 
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { issueIsWork, reporterRetriage, slackRepoTarget, modelFor, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import {
+  issueIsWork,
+  reporterRetriage,
+  slackRepoTarget,
+  modelFor,
+  variantFor,
+  issueRunLimited,
+  ISSUE_ACTIONS_EFFECT,
+  parseIssueActions,
+  hasIssueActions,
+  issueActionsArgs,
+  type DurableConfigView,
+  type IssueActionsResult,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `triage` turn's model; empty = the executor's default (`models.default`). */
@@ -63,18 +81,33 @@ export function parseTriageReport(output: string): TriageReport {
   return report;
 }
 
+/** The final message less the marker line: what is posted on the issue. */
+function triageCommentText(output: string): string {
+  return output
+    .split("\n")
+    .filter((l) => !l.includes(MARKER))
+    .join("\n");
+}
+
 export async function run(ctx: WorkflowContext<IssueTriageOptions>, opts: IssueTriageOptions = ctx.options): Promise<WorkflowOutcome> {
   const triage = await ctx.agent("triage", {
     skills: ["issue-triage"],
     context: ["owner", "repo", "issueNumber", "issueLabels", "contextSnapshot"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
-    access: "issues-write",
+    // The issue is anyone's: the token only reads, and the harness applies
+    // what the turn decided (below).
+    access: "read",
     parse: parseTriageReport,
   });
   if (!triage.success) return { success: false, summary: triage.error || `triage failed (${triage.stopReason ?? "unknown"})` };
   if (!triage.value) return { success: false, summary: triage.parseError ?? `missing completion marker "${MARKER}"` };
   const { triaged, labelled, commented } = triage.value;
+  const { text, actions } = parseIssueActions(triageCommentText(triage.output));
+  if (typeof ctx.vars.issueNumber === "number" && ctx.vars.issueNumber > 0 && (text || hasIssueActions(actions))) {
+    const applied = (await ctx.effect("apply", ISSUE_ACTIONS_EFFECT, issueActionsArgs(actions, text))) as unknown as IssueActionsResult;
+    if (!applied.ok) return { success: false, summary: `Could not apply the triage to the issue: ${applied.error}` };
+  }
   return {
     success: true,
     summary: `Triaged: ${triaged ?? "?"} triaged, ${labelled ?? "?"} labelled, ${commented ?? "?"} commented`,
@@ -87,7 +120,7 @@ export const definition = defineWorkflow({
   description:
     "Triage a GitHub issue: read it, classify it, label it, and act on stale or incomplete reports. One agent invocation, no PR.",
   options,
-  policy: { gitAccess: "issues-write", workspace: "per-run" },
+  policy: { gitAccess: "read", workspace: "per-run" },
   // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "triage",
@@ -111,8 +144,10 @@ export const definition = defineWorkflow({
     deflect: ["triage this issue", "triage <repo>#<n>", "label this issue"],
   },
   on: [
+    // Anyone can open, reopen or comment on an issue: each event path is
+    // capped per author and per repo (`triageLimits`).
     { event: "issue.opened", guard: issueIsWork },
-    { event: "issue.reopened" },
+    { event: "issue.reopened", guard: issueRunLimited },
     // A reporter's (or maintainer's) answer before a build re-opens triage.
     { event: "comment.created", guard: reporterRetriage },
     {

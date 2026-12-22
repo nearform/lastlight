@@ -163,8 +163,8 @@ describe("buildJiraEnvelopeFields", () => {
     expect(f.jira.comments.map((x) => x.body)).toEqual(
       Array.from({ length: 10 }, (_, i) => `comment ${i + 2}`),
     );
-    expect(f.jira.comments.at(-1)).toEqual({ id: "11", author: "Last Light", fromBot: true, body: "comment 11" });
-    expect(f.jira.comments[0]).toEqual({ id: "2", author: "Alice", fromBot: false, body: "comment 2" });
+    expect(f.jira.comments.at(-1)).toEqual({ id: "11", author: "Last Light", accountId: "bot-1", fromBot: true, body: "comment 11" });
+    expect(f.jira.comments[0]).toEqual({ id: "2", author: "Alice", accountId: ALICE, fromBot: false, body: "comment 2" });
   });
 
   it("puts a reply in the triggering comment's thread: its own for a top-level comment, its root's for a reply", () => {

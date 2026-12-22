@@ -9,9 +9,10 @@
  *   (REQUEST_CHANGES) → fix → re-review (APPROVED) → pr → PR in FakeGitHub.
  *
  * On the durable `build` port (the YAML twin went with #435 Phase 3). The
- * restart also edits the autonomy stage's gates (`post_reviewer` on): the
- * run's gates were frozen at dispatch, so it does not park again at the
- * review. While the run is parked, the label is re-delivered: the build gate
+ * restart also LOOSENS the autonomy stage's gates (`post_architect` off): a
+ * setting that only loosened leaves a parked run on what it stored, so it
+ * still waits for its approval and is admitted on resume (a TIGHTENED setting
+ * would cancel it: `tests/workflows/run-settings.test.ts`). While the run is parked, the label is re-delivered: the build gate
  * finds the live row and skips it as `run-in-flight`.
  *
  * A second scenario, `build-blocked`: guardrails says BLOCKED, the run stops
@@ -26,8 +27,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
-import { BOT_NAME, startHarness, type Harness } from "./harness.js";
-import { issueLabeled } from "./payloads.js";
+import { BOT_NAME, defaultHelperReply, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
+import { issueComment, issueLabeled } from "./payloads.js";
 import { BRANCH, DIR, FILES, ISSUE, LABELS, registerBuildScripts, usage } from "./build-fixtures.js";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { definition, GUARDRAILS_BLOCKED, GUARDRAILS_MESSAGES } from "#workflows/build.js";
@@ -35,6 +36,10 @@ import { twins } from "./twins.js";
 
 /** The architect gate is the one under test; the reviewer gate would park the fix loop a second time. */
 const AUTONOMY = { repos: ["acme/widgets"], stages: { build: { gates: { post_architect: true, post_reviewer: false } } } };
+
+/** A `build` comment classifies BUILD; the rest as the harness's default. */
+const helperLlm: HelperLlmResponder = (req) =>
+  !/INJECTION:/.test(req.system) && /\bbuild\b/.test(req.user) ? "INTENT: BUILD\nREPO: NONE\nISSUE: NONE\nREASON: NONE" : defaultHelperReply(req);
 
 for (const twin of twins("build", definition)) {
 /** `GET /admin/api/workflow-runs/:id/graph`, as far as the scenario reads it. */
@@ -56,6 +61,7 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
       files: FILES,
       github: { issues: [ISSUE], existingLabels: LABELS },
       config: { ...twin.options.config, autonomy: AUTONOMY },
+      helperLlm,
     });
     scripts.push(...registerBuildScripts(h));
   });
@@ -89,8 +95,21 @@ describe(`e2e: build (${twin.engine}: post_architect gate, restart, fix cycle)`,
     await h.waitForRun((runs) => (h.issueGates.length > gatesBefore ? runs[0] : undefined), { label: "the re-delivered label to cross the build gate" });
     expect(h.issueGates.at(-1)).toMatchObject({ decision: "skip", reason: expect.stringMatching(/^run-in-flight/) });
 
-    // Config now gates the reviewer too; the parked run's gates are frozen.
-    await h.restartServer({ config: { autonomy: { stages: { build: { gates: { post_reviewer: true } } } } } });
+    // A maintainer's `build` comment on the issue meets it too (#633): answered, and no second
+    // build, which would delete this one's checkout while it waits at the gate.
+    const busy = "A build is already in progress on this issue: follow it above. I can start another once it's done.";
+    await h.deliverWebhook(
+      "issue_comment",
+      issueComment({ owner: h.owner, repo: h.repo }, ISSUE, { body: `@${BOT_NAME} build this` }),
+    );
+    await h.waitForRun((runs) => (h.github.commentsOn(ISSUE.number).some((c) => c.includes(busy)) ? runs[0] : undefined), {
+      label: "the busy reply to the second build request",
+    });
+    expect((await h.runs()).filter((r) => r.workflowName === "build").map((r) => r.id)).toEqual([parked.id]);
+
+    // Config now drops the architect gate: a loosening, so the parked run keeps
+    // its stored gates and is not cancelled when it resumes.
+    await h.restartServer({ config: { autonomy: { stages: { build: { gates: { post_architect: false } } } } } });
     // Boot recovery leaves a paused run paused.
     expect((await h.db.runs.getRun(parked.id))?.status).toBe("paused");
 

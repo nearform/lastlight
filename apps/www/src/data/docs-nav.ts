@@ -25,6 +25,7 @@ export const docsNav: DocsNavSection[] = [
 			{ slug: 'local-dev', label: 'Run it locally' },
 			{ slug: 'production', label: 'Production deploy' },
 			{ slug: 'slack', label: 'Slack integration' },
+			{ slug: 'jira', label: 'Jira integration' },
 		],
 	},
 	{

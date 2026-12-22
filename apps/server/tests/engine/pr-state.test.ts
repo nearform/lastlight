@@ -23,6 +23,7 @@ import { harvestFixMarkers, readHarvestedMarkers } from "#src/engine/fix-harvest
 import { resolveFixDisposition } from "#src/engine/pr-decisions.js";
 import { REQUIRES_HUMAN_LABEL } from "#src/cron/dependabot-discovery.js";
 import { defaultFixConfig } from "#src/config/config.js";
+import { GitHubClient } from "#src/engine/github/github.js";
 
 const BOT = "last-light[bot]";
 const TRIGGER = "cliftonc/lastlight#190";
@@ -52,6 +53,7 @@ function liveState(over: Partial<PrState> = {}): PrState {
     botReviewAtHead: null,
     lastBotReview: null,
     pathsSinceLastBotReview: null,
+    lockfileDeltaCheck: null,
     prDiffUnchangedSinceLastReview: null,
     ciReport: null,
     closes: [],
@@ -619,6 +621,65 @@ describe("harvestFixMarkers", () => {
  * posted a review, and the head has moved past it — so it fires there and
  * nowhere else.
  */
+/**
+ * Only a review the harness recorded posting is "ours" to the dispatch gate:
+ * a bot-account review another token holder submitted, or a dismissed one, is
+ * neither the per-head dedup's review nor the re-review baseline.
+ */
+describe("resolvePrState — only recorded bot reviews count", () => {
+  function client(reviews: Array<{ id: number; state: string; commit_id: string }>) {
+    const c = GitHubClient.withToken("t", "http://mock");
+    (c as unknown as { staticOctokit: unknown }).staticOctokit = {
+      paginate: async () => reviews.map((r) => ({ ...r, user: { login: BOT, type: "Bot" }, body: "b", submitted_at: "2026-12-20T00:00:00Z" })),
+      rest: { pulls: { listReviews: () => undefined } },
+    };
+    Object.assign(c, {
+      getPullRequest: async () => ({
+        title: "t",
+        body: "",
+        draft: false,
+        labels: [],
+        head: { ref: "feature", sha: "newhead", repo: { full_name: "cliftonc/lastlight" } },
+        base: { ref: "main", repo: { full_name: "cliftonc/lastlight" } },
+      }),
+      getChecksSummary: async () => ({ state: "passing", settledCount: 1, pendingCount: 0 }),
+      getBaseChecksState: async () => "passing",
+      getCommitAuthorName: async () => "octocat",
+      getChangedPathsBetween: async () => ["src/a.ts"],
+      getPrDiffFingerprint: async () => null,
+    });
+    return c;
+  }
+  function db(recorded: number[]) {
+    return {
+      runs: { activeForTrigger: () => null, latestSucceededForTriggers: () => ({}), latestForTrigger: () => null },
+      executions: { costForTriggerWorkflows: () => 0, phaseSucceededInRun: () => false },
+      activity: {
+        list: async (q: { action?: string }) => ({
+          activity: q.action === "review.post" ? recorded.map((id, i) => ({ id: String(i), outcome: "ok", detail: { reviewId: id, runId: "r" } })) : [],
+        }),
+      },
+    } as unknown as StateDb;
+  }
+
+  it("an unrecorded bot review on the head is neither the head review nor the baseline", async () => {
+    const state = await resolvePrState("cliftonc", "lastlight", 190, { github: client([{ id: 7, state: "COMMENTED", commit_id: "newhead" }]), db: db([]), botLogin: BOT });
+    expect(state.botReviewAtHead).toBeNull();
+    expect(state.lastBotReview).toBeNull();
+  });
+
+  it("the recorded review is the baseline; a rogue or dismissed one on top is skipped", async () => {
+    const github = client([
+      { id: 5, state: "COMMENTED", commit_id: "oldhead" },
+      { id: 6, state: "DISMISSED", commit_id: "midhead" },
+      { id: 7, state: "APPROVED", commit_id: "newhead" },
+    ]);
+    const state = await resolvePrState("cliftonc", "lastlight", 190, { github, db: db([5, 6]), botLogin: BOT });
+    expect(state.botReviewAtHead).toBeNull();
+    expect(state.lastBotReview).toMatchObject({ state: "COMMENTED", sha: "oldhead" });
+  });
+});
+
 describe("resolvePrState — the review-delta compare", () => {
   const emptyDb = {
     runs: {
@@ -699,6 +760,47 @@ describe("resolvePrState — the review-delta compare", () => {
     const state = await resolve(github);
     expect(github.getChangedPathsBetween).not.toHaveBeenCalled();
     expect(state.botReviewAtHead).toEqual({ state: "APPROVED" });
+  });
+
+  // The lockfile check runs only where it can change a decision: an APPROVE
+  // that a lockfile delta might carry. Its reads go to the reviewed SHA and the
+  // head, and a failed read is a failed check, never a pass.
+  describe("the lockfile check", () => {
+    const lock = (v: string) =>
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: { "": {}, "node_modules/a": { version: v, resolved: `https://registry.npmjs.org/a/-/a-${v}.tgz` } },
+      });
+
+    it("records a failed check when a version moved with no package.json change", async () => {
+      const github = githubStub({ latest: { state: "APPROVED", sha: "oldhead" }, paths: ["package-lock.json"] });
+      const reads: string[] = [];
+      github.getFileAtRef = vi.fn(async (_o: string, _r: string, path: string, ref: string) => {
+        reads.push(`${path}@${ref}`);
+        return { status: "ok", content: lock(ref === "oldhead" ? "1.0.0" : "1.0.1") };
+      });
+      const state = await resolve(github);
+      expect(reads).toEqual(["package-lock.json@oldhead", "package-lock.json@newhead"]);
+      expect(state.lockfileDeltaCheck).toMatchObject({ ok: false });
+    });
+
+    it("records a failed check when the read throws", async () => {
+      const github = githubStub({ latest: { state: "APPROVED", sha: "oldhead" }, paths: ["pnpm-lock.yaml"] });
+      github.getFileAtRef = vi.fn(async () => {
+        throw new Error("502");
+      });
+      const state = await resolve(github);
+      expect(state.lockfileDeltaCheck).toEqual({ ok: false, reason: "lockfile read failed" });
+      expect(state.readErrors.join()).toMatch(/verifyLockfileDelta/);
+    });
+
+    it("does not run for a non-APPROVE verdict, which carries over regardless", async () => {
+      const github = githubStub({ latest: { state: "CHANGES_REQUESTED", sha: "oldhead" }, paths: ["pnpm-lock.yaml"] });
+      github.getFileAtRef = vi.fn();
+      const state = await resolve(github);
+      expect(github.getFileAtRef).not.toHaveBeenCalled();
+      expect(state.lockfileDeltaCheck).toBeNull();
+    });
   });
 
   // Never throws, and degrades to the value that cannot cause a skip — the same

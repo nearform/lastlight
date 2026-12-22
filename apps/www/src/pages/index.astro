@@ -41,7 +41,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 	<!-- What it does -->
 	<section class="features" id="features">
 		<h2>Everything the line runs</h2>
-		<p class="section-desc">Issue triage, PR review, security scans, on-request builds, a weekly Slack digest, Slack chat. Every job on the line is a durable workflow whose prompts, skills and config you can override.</p>
+		<p class="section-desc">Issue triage, PR review, security scans, on-request builds, a weekly Slack digest, Slack chat, work from Jira tickets. Every job on the line is a durable workflow whose prompts, skills and config you can override.</p>
 		<div class="feature-grid">
 			<div class="feature-card">
 				<div class="feature-icon">
@@ -69,7 +69,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 					<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
 				</div>
 				<h3>Build on Request</h3>
-				<p>@mention the bot on an issue and it runs the full Guardrails → Architect → Executor → Reviewer line with fix-feedback loops, then opens a PR. <a href="/docs/workflows/build">See how it works.</a></p>
+				<p>@mention the bot on an issue or a <a href="/docs/jira">Jira ticket</a> and it runs the full Guardrails → Architect → Executor → Reviewer line with fix-feedback loops, then opens a PR. <a href="/docs/workflows/build">See how it works.</a></p>
 			</div>
 			<div class="feature-card">
 				<div class="feature-icon">
@@ -83,7 +83,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 					<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><path d="M21 12c0 4.97-4.03 9-9 9s-9-4.03-9-9 4.03-9 9-9c1.66 0 3.22.45 4.56 1.24"/></svg>
 				</div>
 				<h3>Approval Gates</h3>
-				<p>Workflows can pause at human-in-the-loop checkpoints. Approve or reject from a GitHub comment, a Slack thread or button, or the dashboard, and the run resumes exactly where it stopped.</p>
+				<p>Workflows can pause at human-in-the-loop checkpoints. Approve or reject from a GitHub comment, a Slack thread or button, a Jira ticket, or the dashboard, and the run resumes exactly where it stopped.</p>
 			</div>
 			<div class="feature-card">
 				<div class="feature-icon">
@@ -233,7 +233,7 @@ const description = "A self-hosted, MIT-licensed AI software factory for your Gi
 		<p class="section-desc">
 			Built on <a href="https://github.com/nearform/lastlight/tree/main/packages/agentic-pi" target="_blank" rel="noopener">agentic-pi</a>,
 			it runs on any model the <a href="https://github.com/earendil-works/pi" target="_blank" rel="noopener">pi coding agent</a> supports: Claude, GPT, Gemini, Llama, and more (default <code>anthropic/claude-sonnet-5-5</code>) — through the vendor, or through your own LLM gateway.
-			Each workflow phase runs in its own sandbox, and five backends sit behind one interface: a gondolin micro-VM by default, or Docker, smolvm, Kubernetes, or none.
+			Each workflow phase runs in its own sandbox, and five backends sit behind one interface: a Docker container by default, or Kubernetes, smolvm, and for local development a gondolin micro-VM or none.
 			Authenticates as its own GitHub App, so every action is clearly from the bot, not you.
 		</p>
 		<div class="architecture">
@@ -318,7 +318,7 @@ OPENAI_API_KEY=sk-...
 OPENROUTER_API_KEY=sk-or-v1-...`} />
 			<p>The default model is <code>anthropic/claude-sonnet-5-5</code>. Override it, globally or per-phase, via <code>LASTLIGHT_MODEL</code> / <code>LASTLIGHT_MODELS</code>.</p>
 			<p>Running your models through a gateway — for central spend accounting, key custody, rate limiting or audit — or self-hosting them? Point any provider at your own endpoint with a <code>providers:</code> block in your overlay <code>config.yaml</code>; the setup wizard offers it as a provider choice, and the sandbox firewall follows the URL for you. See <a href="/docs/configuration#provider-endpoints">Configuration</a>.</p>
-			<p>No API key? You can pay with a subscription you already have instead. <code>lastlight oauth login</code> signs you in with Claude Pro/Max, ChatGPT Plus/Pro, or GitHub Copilot. All three work on the default gondolin sandbox, where the model call runs host-side against your credential store. The one exception is Codex on the Docker and smolvm backends: the call happens inside the guest there, and Codex has no in-guest token route.</p>
+			<p>No API key? You can pay with a subscription you already have instead. <code>lastlight oauth login</code> signs you in with Claude Pro/Max, ChatGPT Plus/Pro, or GitHub Copilot. Claude and Copilot work on every sandbox backend. Codex works only on the in-process backends (gondolin, none — local development), where the model call runs host-side against your credential store: on the Docker (default) and smolvm backends the call happens inside the guest, and Codex has no in-guest token route.</p>
 		</div>
 
 		<div class="step-block">
@@ -351,7 +351,7 @@ npm install`} />
 			<p>Fill in your GitHub App credentials in <code>.env</code>:</p>
 			<CodeBlock lang="bash" code={`GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
-WEBHOOK_SECRET=your-secret-here`} />
+WEBHOOK_SECRET=   # openssl rand -hex 32; the same value goes in the App's webhook settings`} />
 			<p>Then add your repos to <code>agent-context/rules.md</code>:</p>
 			<CodeBlock lang="markdown" code={`## Managed Repositories
 - yourname/your-repo

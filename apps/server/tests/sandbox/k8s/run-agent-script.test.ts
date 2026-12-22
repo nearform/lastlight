@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildRunAgentScript } from "#src/sandbox/k8s/run-agent-script.js";
+import { PROMPT_FILE } from "#src/sandbox/k8s/pod.js";
 import { CGROUP_USAGE_SCRIPT } from "#src/sandbox/resource-usage.js";
 
 /** Minimal valid input — every flag off, no skills. Individual tests spread
@@ -15,8 +20,7 @@ const base = {
 };
 
 describe("buildRunAgentScript", () => {
-  it("never copies AGENTS.md itself — the agent-context init-fetch channel " +
-    "(init-agent-context.ts, nearform#240) writes it into the workspace root", () => {
+  it("never writes AGENTS.md — the agent context travels in the stdin frame", () => {
     const script = buildRunAgentScript(base);
     expect(script).not.toContain("AGENTS.md");
     expect(script).not.toContain("/lastlight/AGENTS.md");
@@ -172,5 +176,40 @@ describe("buildRunAgentScript", () => {
       expect(script).not.toMatch(/--web-search-provider\s+(?!"\$5")\S/);
       expect(script).toMatch(/\$2\/internal\/sandbox-artifacts/);
     });
+  });
+});
+
+describe("buildRunAgentScript — the prompt file (it carries the stdin secrets frame)", () => {
+  it("is unlinked before agentic-pi reads it, and agentic-pi still gets every byte on stdin", () => {
+    const dir = mkdtempSync(join(tmpdir(), "k8s-prompt-"));
+    try {
+      const prompt = join(dir, "prompt");
+      const frame = '{"env":{"MCP_TOKEN":"secret"}}\nREVIEW THIS PR\n';
+      writeFileSync(prompt, frame);
+      // A stand-in agentic-pi: record stdin, then whether the prompt file still exists.
+      const bin = join(dir, "bin");
+      execFileSync("mkdir", [bin]);
+      writeFileSync(
+        join(bin, "agentic-pi"),
+        `#!/bin/sh\ncat > "${dir}/stdin"\nif [ -e "${prompt}" ]; then echo present; else echo gone; fi > "${dir}/seen"\n`,
+      );
+      chmodSync(join(bin, "agentic-pi"), 0o755);
+      // Only the agent line: the rest (upload, cgroup read) is not about the prompt.
+      const script = buildRunAgentScript(base);
+      const agentLine = script.slice(0, script.indexOf("rc=$?") + "rc=$?".length).split(PROMPT_FILE).join(prompt);
+      execFileSync("sh", ["-c", `${agentLine}\nexit $rc`, "sh", "m", "", "", "", ""], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+      expect(readFileSync(join(dir, "stdin"), "utf-8")).toBe(frame);
+      expect(readFileSync(join(dir, "seen"), "utf-8").trim()).toBe("gone");
+      expect(existsSync(prompt)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns agentic-pi's own exit code through the pipe", () => {
+    const script = buildRunAgentScript(base);
+    expect(script).toMatch(/\| agentic-pi run [^\n]*; rc=\$\?/);
   });
 });

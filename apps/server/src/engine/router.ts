@@ -479,10 +479,15 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
   const { event: envelope, deps, defs } = scope;
 
   // Reply-gate short-circuit: if a paused socratic explore run is waiting for
-  // any free-form message on this issue, feed the comment body through without
-  // requiring an @mention or maintainer check, so plain replies resume the
-  // conversation naturally.
-  if (deps.db && envelope.issueNumber) {
+  // a free-form message on this issue, feed the comment body through without
+  // requiring an @mention, so plain replies resume the conversation
+  // naturally. Only the issue's author or a maintainer answers it, as only a
+  // maintainer could start the run; anyone else's comment routes as usual and
+  // leaves the gate waiting.
+  const mayAnswerGate =
+    MAINTAINER_ROLES.has(envelope.authorAssociation || "") ||
+    (!!envelope.issueAuthor && envelope.sender.toLowerCase() === envelope.issueAuthor.toLowerCase());
+  if (deps.db && envelope.issueNumber && mayAnswerGate) {
     const triggerId = `${envelope.repo}#${envelope.issueNumber}`;
     const pendingReply = await deps.db.approvals.getPendingReplyGateByTrigger(triggerId);
     if (pendingReply) {
@@ -596,7 +601,9 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
       isPullRequest: !!envelope.prNumber,
       ...depSignals,
     }),
-    screenForInjection(envelope.body),
+    // The title is the issue/PR author's text and reaches the classifier, so
+    // the screener reads it too.
+    screenForInjection(envelope.title ? `${envelope.title}\n\n${envelope.body}` : envelope.body),
   ]);
   const { intent } = classification;
   log.info("Comment classified", {
@@ -756,8 +763,30 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
   }
   // Only an answer may skip the mention (the connector lets such a comment
   // through only while a run waits); anything else needs one.
-  if (isComment && !botMatchers(getBotName()).mention.test(comment)) {
+  const bot = botMatchers(getBotName());
+  if (isComment && !bot.mention.test(comment)) {
     return { action: "ignore", reason: "comment doesn't mention the bot" };
+  }
+  // The harness's own gate commands, as on GitHub: `@<bot> approve` /
+  // `@<bot> reject [reason]` (the connector writes Jira's account mention as
+  // `@<handle>`), typed and matched exactly, anywhere on the ticket, ahead of
+  // screening and classification. Nothing else is ever taken as a decision.
+  // A Jira comment is rich text, so formatting around the words (`*approve*`,
+  // a command copied in code formatting) is markup, not part of the command:
+  // matched with emphasis and code markers dropped, `_` only at a word's edge
+  // (a snake_case word in a reason keeps its underscores).
+  const plain = isComment ? comment.replace(/[*`~]+/g, "").replace(/(^|\s)_+|_+(?=[\s.,!?]|$)/g, "$1") : "";
+  const approveMatch = isComment ? plain.match(bot.command("approve\\b")) : null;
+  const rejectMatch = isComment ? plain.match(bot.command("reject\\b(.*)")) : null;
+  if (approveMatch || rejectMatch) {
+    return one("approval-response", {
+      repo: gate.repo,
+      sender: envelope.sender,
+      source: envelope.source,
+      triggerId,
+      decision: approveMatch ? "approved" : "rejected",
+      reason: rejectMatch ? rejectMatch[1]!.trim() || undefined : undefined,
+    });
   }
   // The ticket as the reader sees it. The run gets no Jira tools, so this is all
   // it knows of the ticket; all of it is screened along with the comment.

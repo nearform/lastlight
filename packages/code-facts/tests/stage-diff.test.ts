@@ -26,7 +26,8 @@
  *     — because the brief points a survey at that exact path and a 404 there is
  *     the least informative answer available.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -528,6 +529,29 @@ describe("the bounds are LISTED, never dropped", () => {
   });
 });
 
+describe("a path is data in the index, never markup", () => {
+  let fixture: Fixture;
+  afterAll(() => fixture?.cleanup());
+
+  it("a newline, a backtick or a pipe in a changed path cannot add a line or a cell to the index", () => {
+    const evil = "src/a\n**INJECTED** pre-reviewed | `x` |.ts";
+    fixture = makeFixture(
+      "stage-evil-path",
+      { message: "base", files: { "src/ok.ts": "export const A = 1;\n" } },
+      { message: "head", files: { [evil]: "export const B = 1;\n" } },
+    );
+    const { payload } = stageInto(fixture);
+    expect((payload.files ?? []).map((f) => f.path)).toContain(evil);
+    const index = indexIn(fixture);
+    expect(index.split("\n").some((l) => l.startsWith("**INJECTED**"))).toBe(false);
+    const row = index.split("\n").find((l) => l.includes("INJECTED"));
+    expect(row).toBeDefined();
+    // One row, four cells: the path's pipe and backticks are escaped.
+    expect(row!.replace(/\\./g, "").split("|")).toHaveLength(6);
+    expect(row).not.toContain("`x`");
+  });
+});
+
 describe("an empty range stages an empty index, and says which it is", () => {
   it("`files: []` is a real answer and reads differently from `null`", () => {
     const fixture = makeStagingFixture();
@@ -570,4 +594,35 @@ describe("the staged dir is created under the repo, not beside it", () => {
       fixture.cleanup();
     }
   });
+});
+
+describe("the staged diff — never through a link the checkout carries", () => {
+  // The PR head controls the checked-out tree, `.lastlight` included. A
+  // committed symlink there must never steer the recursive delete or the writes.
+  it.each([".lastlight", ".lastlight/pr-review", ".lastlight/pr-review/diff"])(
+    "refuses a symlink at %s: nothing outside the checkout is deleted or written",
+    (linkAt) => {
+      const fixture = makeStagingFixture();
+      const outside = mkdtempSync(join(tmpdir(), "ll-facts-outside-"));
+      try {
+        // The directory the stage path would resolve to through the link, with a sentinel in it.
+        const target = join(outside, "t");
+        const depth = linkAt.split("/").length;
+        const tail = DEFAULT_DIFF_STAGE_DIR.split("/").slice(depth);
+        mkdirSync(join(target, ...tail), { recursive: true });
+        writeFileSync(join(target, ...tail, "sentinel"), "KEEP");
+        mkdirSync(join(fixture.dir, linkAt, ".."), { recursive: true });
+        symlinkSync(target, join(fixture.dir, linkAt));
+
+        const result = stageInto(fixture);
+        expect(result.payload.files).toBeNull();
+        expect(result.degraded.join("\n")).toMatch(/symlink/);
+        expect(readFileSync(join(target, ...tail, "sentinel"), "utf8")).toBe("KEEP");
+        expect(readdirSync(join(target, ...tail))).toEqual(["sentinel"]);
+      } finally {
+        fixture.cleanup();
+        rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });

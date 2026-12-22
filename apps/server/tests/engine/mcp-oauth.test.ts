@@ -408,12 +408,120 @@ describe("McpOAuthService — sign-in", () => {
     expect(fake.tokenGrants).toEqual(["authorization_code", "refresh_token"]);
   });
 
+  it("a sign-in whose starting session has ended cannot complete, on the callback or the paste path", async () => {
+    const svc = service();
+    const alive = { now: true };
+    const start = await svc.startLogin("tracker", { baseUrl: "x", sessionAlive: () => alive.now });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    alive.now = false; // revoke-all, or the session expired
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fake.tokenGrants).toEqual([]);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+
+    const paste = await svc.startLogin("tracker", { baseUrl: "x", paste: true, sessionAlive: () => false });
+    if (paste.signedIn) throw new Error("expected a browser step");
+    const landed = await authorize(paste.authorizationUrl);
+    await expect(svc.completeFromRedirectUrl("tracker", landed.toString())).rejects.toMatchObject({ status: 400 });
+    expect(fake.tokenGrants).toEqual([]);
+  });
+
+  it("a changed oauth block (scope, client, metadata URL) leaves the server signed out", async () => {
+    servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
+    const svc = service();
+    await signIn(svc);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(true);
+    servers.tracker = { url: fake.url, oauth: { scope: "read" } };
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+    expect(await svc.accessToken("tracker", { url: fake.url, oauth: { scope: "read" } }, { minValiditySeconds: 60 })).toBeUndefined();
+    // A new sign-in goes through the browser: the old refresh token is not reused.
+    const again = await svc.startLogin("tracker", { baseUrl: "x" });
+    expect(again.signedIn).toBe(false);
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    // Logout forgets every grant of the server, whatever oauth block it was made under.
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toEqual([]);
+  });
+
+  it("a grant made under an older oauth block is neither used nor refreshed, and is deleted when the config loads", async () => {
+    servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
+    const svc = service();
+    await signIn(svc);
+    const map = JSON.parse(readFileSync(storePath(), "utf8"));
+    for (const entry of Object.values(map) as McpOAuthState[]) entry.tokensExpireAt = Date.now() - 1000;
+    writeFileSync(storePath(), JSON.stringify(map));
+    servers.tracker = { url: fake.url, oauth: { scope: "read" } };
+    // A caller still holding the old block (a run frozen before the change) gets nothing, and no refresh runs.
+    expect(await svc.accessToken("tracker", { url: fake.url, oauth: { scope: "read write" } }, { minValiditySeconds: 60 })).toBeUndefined();
+    expect(fake.tokenGrants).toEqual(["authorization_code"]);
+    expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toHaveLength(1);
+    // The next config load (a new service over the live block) deletes the stale grant.
+    service();
+    expect(Object.keys(McpAuthStore.inStateDir(dir).load())).toEqual([]);
+  });
+
+  it("a sign-in started under another oauth block cannot complete", async () => {
+    servers.tracker = { url: fake.url, oauth: { scope: "read write" } };
+    const svc = service();
+    const start = await svc.startLogin("tracker", { baseUrl: "x" });
+    if (start.signedIn) throw new Error("expected a browser step");
+    const back = await authorize(start.authorizationUrl);
+    servers.tracker = { url: fake.url, oauth: { scope: "read" } };
+    await expect(
+      svc.completeFromCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fake.tokenGrants).toEqual([]);
+  });
+
   it("logout forgets the server's tokens", async () => {
     const svc = service();
     await signIn(svc);
     expect(await svc.logout("tracker")).toBe(true);
     expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
     expect(await svc.accessToken("tracker", { url: fake.url, oauth: {} }, { minValiditySeconds: 60 })).toBeUndefined();
+  });
+
+  it("logout asks the authorization server to revoke the refresh and access tokens", async () => {
+    await fake.close();
+    fake = await startFakeMcp({ name: "tracker", oauth: true, revocation: "ok" });
+    servers.tracker = { url: fake.url, oauth: {} };
+    const svc = service();
+    await signIn(svc);
+    const map = JSON.parse(readFileSync(storePath(), "utf8"));
+    const { access_token, refresh_token } = map[mcpAuthKey("tracker", fake.url)].tokens;
+    const clientId = map[mcpAuthKey("tracker", fake.url)].clientInformation.client_id;
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(fake.revocations).toEqual([
+      { token: refresh_token, hint: "refresh_token", clientId },
+      { token: access_token, hint: "access_token", clientId },
+    ]);
+    // The access token a turn may have copied no longer works at the server.
+    const res = await fetch(fake.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("a failed revocation does not stop the logout", async () => {
+    await fake.close();
+    fake = await startFakeMcp({ name: "tracker", oauth: true, revocation: "fail" });
+    servers.tracker = { url: fake.url, oauth: {} };
+    const svc = service();
+    await signIn(svc);
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(fake.revocations).toHaveLength(2);
+    expect(svc.list().find((s) => s.name === "tracker")?.signedIn).toBe(false);
+  });
+
+  it("logout sends no revocation when the authorization server advertises no endpoint", async () => {
+    const svc = service();
+    await signIn(svc);
+    expect(await svc.logout("tracker")).toBe(true);
+    expect(fake.revocations).toEqual([]);
   });
 
   it("refuses a sign-in whose ${VAR} client secret the harness env doesn't set, naming the var only", async () => {

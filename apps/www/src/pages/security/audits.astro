@@ -1,0 +1,193 @@
+---
+// Last Light — Security audits: one entry per full audit, newest first.
+// Publish only high-level results: counts by severity and by area. Never a specific
+// defect, file path or attack path; the full report and baseline stay private.
+import BaseLayout from '../../layouts/BaseLayout.astro';
+
+const title = 'Security audits — Last Light';
+const description = 'How we audit Last Light for security defects, what the latest full audit found at a high level, what we fixed, and how often we repeat it.';
+
+const repo = 'https://github.com/nearform/lastlight';
+const skillUrl = 'https://github.com/cloudflare/security-audit-skill';
+const advisoryUrl = `${repo}/security/advisories/new`;
+
+const audit = {
+	date: 'December 2026',
+	version: 'v0.55.0',
+	commit: 'cf1a750a',
+	units: 126,
+	files: 818,
+	agents: 246,
+	findings: { high: 13, medium: 52, low: 58, critical: 0 },
+	refuted: 19,
+	primitives: 4,
+	ownerFacts: 69,
+	packages: 1398,
+	advisories: 1,
+};
+const total = audit.findings.critical + audit.findings.high + audit.findings.medium + audit.findings.low;
+
+// Release that carries the fixes. Confirm on release day.
+const fixedIn = 'v0.56.0';
+
+// Re-audits after each round of fixes. Rounds 3 and 4 re-read only the units the fixes changed.
+const rounds = [
+	{ run: 'Full audit', scope: '126 of 126 units', critical: 0, high: 13, medium: 52, low: 58 },
+	{ run: 'Full re-audit after the first fixes', scope: '132 of 132 units', critical: 0, high: 10, medium: 39, low: 29 },
+	{ run: 'Re-audit of changed code', scope: '68 of 134 units', critical: 0, high: 2, medium: 18, low: 22 },
+	{ run: 'Re-audit of changed code', scope: '54 of 135 units', critical: 1, high: 1, medium: 11, low: 19 },
+];
+
+const passes = [
+	['Unit review', 'The code is split into 126 units of about a dozen files. One reviewer agent reads each unit end to end, tracing input to the operations it reaches and checking each security control against its peers.'],
+	['Second check', 'A separate agent tries to refute every finding against the code, and re-rates its severity from who controls the input, what they gain and how far the damage reaches.'],
+	['Cross-unit passes', 'Agents that can read the whole repository answer the open questions the unit reviewers left, check 26 security properties our own docs promise, and look for defects that only show across two parts of the code.'],
+	['Lifecycle and entry points', 'One agent per kind of stored credential or session checks that ended, expired or revoked state is really refused. Another set maps every route and webhook and flags any that lacks a check its peers have.'],
+	['Dependencies', `Every locked package (${audit.packages.toLocaleString('en')}) is checked against the OSV advisory database, and each advisory gets a reachability decision. The parsers we feed untrusted input (YAML, HTML, Markdown) were read at the source.`],
+	['History, variants and chains', 'Past security fixes in our git history are used as seeds to find the same mistake elsewhere. Each confirmed finding of medium severity or above starts a search for its siblings, and an agent tries to join weaker findings into a single attack.'],
+];
+
+const areas = [
+	{ area: 'Sandbox to host boundary', what: 'How the harness reads and writes files in a workspace the agent controls, and what the local VM backend runs outside the VM.', weight: 'Most of the high findings', status: 'Fixed' },
+	{ area: 'Admin dashboard and API sign-in', what: 'Defaults for who may sign in, token lifetime and revocation, and password guessing.', weight: 'High and medium', status: 'Fixed' },
+	{ area: 'Sandbox network and isolation', what: 'Egress filtering edge cases, isolation between concurrent sandboxes, and resource limits on the Kubernetes backend.', weight: 'Medium', status: 'Fixed' },
+	{ area: 'Review integrity', what: 'Whether a pull request author can carry an approval onto code the reviewer has not read.', weight: 'Medium', status: 'Fixed' },
+	{ area: 'Untrusted text and token scope', what: 'Issue, PR and ticket text reaching prompts outside the untrusted-content markers, and the GitHub permissions given to phases that run untrusted code.', weight: 'Medium and low', status: 'Fixed' },
+	{ area: 'Webhooks, release pipeline and CLI', what: 'Request size, replay and concurrency limits, keeping publish and deploy credentials away from dependency install scripts, and terminal output from remote text.', weight: 'Medium and low', status: 'Fixed' },
+	{ area: 'Durable workflows and limits', what: 'Saving and restoring an agent workspace between steps, per-author and per-repository limits on model calls, and fairness of shared capacity.', weight: 'Found by the re-audits, including the one critical', status: 'Fixed' },
+];
+---
+
+<BaseLayout title={title} description={description}>
+
+	<section class="page-header">
+		<p class="crumb"><a href="/security">Security</a> / Audits</p>
+		<h1>Security <span class="accent">audits</span></h1>
+		<p class="subtitle">We run a full, automated security audit of the Last Light codebase on a fixed schedule, fix what it finds, and publish the results here at a high level. We never publish the details of a defect, but we do publish what we looked at, how much we found and what we fixed.</p>
+	</section>
+
+	<section class="cadence">
+		<div class="cadence-card">
+			<h2>How often</h2>
+			<p>A <strong>full audit every quarter</strong>, and before any release that changes a security boundary: authentication, the sandbox or how credentials are handled. Between audits, each audit's private baseline lets us review individual changes against what is already known.</p>
+		</div>
+	</section>
+
+	<section>
+		<h2>Latest audit: {audit.date}</h2>
+		<p class="section-desc">Audited at <code>{audit.version}</code> (commit <code>{audit.commit}</code>): the server, the admin dashboard, the CLI, the sandbox images, the workflow engine, the coding-agent harness and our CI workflows. {audit.files} files in {audit.units} units. The marketing site and the eval harness were out of scope.</p>
+
+		<div class="stats">
+			<div class="stat"><span class="stat-num">{total}</span><span class="stat-label">findings after the second check</span></div>
+			<div class="stat"><span class="stat-num">{audit.findings.critical}</span><span class="stat-label">critical</span></div>
+			<div class="stat hot"><span class="stat-num">{audit.findings.high}</span><span class="stat-label">high</span></div>
+			<div class="stat"><span class="stat-num">{audit.findings.medium}</span><span class="stat-label">medium</span></div>
+			<div class="stat"><span class="stat-num">{audit.findings.low}</span><span class="stat-label">low</span></div>
+		</div>
+		<p class="section-note">A further {audit.refuted} candidates were refuted by the second check. {audit.primitives} were weaknesses that need a second defect to do harm, and no chain between them was found. The dependency check found {audit.advisories} advisory in {audit.packages.toLocaleString('en')} packages, in a transitive dependency. {audit.ownerFacts} questions depend on deployment settings or third-party behaviour that the code cannot show, and we check those by hand.</p>
+	</section>
+
+	<section>
+		<h2>How we did it</h2>
+		<p class="section-desc">We used Cloudflare's open-source <a href={skillUrl}>security-audit skill</a> with Claude Opus 5.5. The audit ran {audit.agents} agent sessions in a disposable container, against a clean clone with no secrets. Every reviewer could only read files: no shell, no writes, no network. It ran no Last Light code and touched no deployed system.</p>
+		<ol class="passes">
+			{passes.map(([name, body], i) => (
+				<li>
+					<span class="pass-num">{String(i + 1).padStart(2, '0')}</span>
+					<div><h3>{name}</h3><p>{body}</p></div>
+				</li>
+			))}
+		</ol>
+		<p class="section-note">Every finding is a model reading the code, checked by a second model. We read each one against the code before fixing it. Automated audits miss things, and two runs find different defects, which is why we repeat them.</p>
+	</section>
+
+	<section>
+		<h2>What we found, and what we fixed</h2>
+		<p class="section-desc">Findings grouped by area, across the first audit and the re-audits below. All of them are fixed in <code>{fixedIn}</code>, except a few that only matter when one server is shared by unrelated operators, which Last Light does not support: every App installation on a server belongs to one operator. We document those as out of scope in our threat model.</p>
+		<div class="table-wrap">
+			<table class="areas">
+				<thead><tr><th>Area</th><th>What it covers</th><th>Severity</th><th>Status</th></tr></thead>
+				<tbody>
+					{areas.map((a) => (
+						<tr>
+							<td class="area-name">{a.area}</td>
+							<td>{a.what}</td>
+							<td>{a.weight}</td>
+							<td><span class={`status ${a.status.toLowerCase()}`}>{a.status}</span></td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	</section>
+
+	<section>
+		<h2>Re-auditing the fixes</h2>
+		<p class="section-desc">Security fixes are new code, and new code has new defects. After each round of fixes we audited again, then fixed what that found, four rounds in all. Later rounds re-read only the parts of the code the fixes changed, against the earlier results. Each round found fewer defects. Most of what the later rounds found was in code the earlier rounds had not reached, or in edges of the new controls. All of them are fixed in <code>{fixedIn}</code>, including the critical and high findings from the last round, so no critical or high finding is open. The only findings not fixed are the out-of-scope items described above.</p>
+		<div class="table-wrap">
+			<table class="areas rounds">
+				<thead><tr><th>Round</th><th>Scope</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Total</th><th>Status</th></tr></thead>
+				<tbody>
+					{rounds.map((r, i) => (
+						<tr>
+							<td class="area-name">{i + 1}. {r.run}</td>
+							<td>{r.scope}</td>
+							<td>{r.critical}</td>
+							<td>{r.high}</td>
+							<td>{r.medium}</td>
+							<td>{r.low}</td>
+							<td>{r.critical + r.high + r.medium + r.low}</td>
+							<td><span class="status fixed">Fixed in {fixedIn}</span></td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+		<p class="section-note">After the last round, a separate review of the final set of changes looked for defects the fixes themselves introduced. The fixes and a regression test for each ship in <code>{fixedIn}</code>.</p>
+	</section>
+
+	<section id="contact">
+		<h2>Found something?</h2>
+		<p class="section-desc">Please report security issues privately through a <a href={advisoryUrl}>GitHub security advisory</a>, not a public issue. See the <a href="/security">security overview</a> for how Last Light contains its agent.</p>
+	</section>
+
+</BaseLayout>
+
+<style>
+	section { max-width: 1200px; margin: 0 auto; padding: 2rem 2rem; }
+	section h2 { font-size: 1.4rem; margin-bottom: 0.75rem; letter-spacing: -0.01em; }
+	.accent { color: var(--gold); }
+	.page-header { padding: 4rem 2rem 1rem; }
+	.page-header h1 { font-size: clamp(1.8rem, 4vw, 2.5rem); margin-bottom: 1rem; letter-spacing: -0.02em; }
+	.page-header .subtitle { font-size: 1.1rem; color: var(--text-muted); line-height: 1.65; }
+	.crumb { font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem; }
+	.section-desc { color: var(--text-muted); margin-bottom: 1rem; line-height: 1.65; font-size: 0.92rem; }
+	.section-note { background: var(--bg-card); border-left: 3px solid var(--teal); padding: 0.75rem 1rem; border-radius: 0 8px 8px 0; font-size: 0.85rem; color: var(--text-muted); margin-top: 1rem; line-height: 1.6; }
+
+	.rounds td:not(.area-name) { font-variant-numeric: tabular-nums; }
+
+	.cadence-card { background: var(--bg-card); border: 1px solid var(--border); border-left: 3px solid var(--gold); border-radius: 0 10px 10px 0; padding: 1.25rem 1.5rem; }
+	.cadence-card h2 { font-size: 1.1rem; margin-bottom: 0.4rem; }
+	.cadence-card p { color: var(--text-muted); line-height: 1.65; font-size: 0.95rem; }
+
+	.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.75rem; }
+	.stat { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; gap: 0.25rem; }
+	.stat.hot { border-color: var(--gold); }
+	.stat-num { font-size: 1.8rem; font-weight: 700; color: var(--text-bright); font-variant-numeric: tabular-nums; }
+	.stat-label { font-size: 0.8rem; color: var(--text-muted); }
+
+	.passes { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 0.75rem; }
+	.passes li { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.25rem; display: flex; gap: 0.9rem; }
+	.pass-num { font-family: var(--mono); color: var(--gold); font-size: 0.85rem; padding-top: 0.15rem; }
+	.passes h3 { font-size: 1rem; margin-bottom: 0.3rem; }
+	.passes p { font-size: 0.88rem; color: var(--text-muted); line-height: 1.6; }
+
+	.table-wrap { overflow-x: auto; }
+	.areas { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+	.areas th { text-align: start; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); border-bottom: 1px solid var(--border-bright); padding: 0.5rem 0.75rem; }
+	.areas td { border-bottom: 1px solid var(--border); padding: 0.75rem; vertical-align: top; line-height: 1.55; color: var(--text-muted); }
+	.areas td.area-name { color: var(--text-bright); font-weight: 600; white-space: nowrap; }
+	.status { font-size: 0.78rem; padding: 0.15rem 0.55rem; border-radius: 999px; white-space: nowrap; border: 1px solid var(--border-bright); }
+	.status.fixing { background: var(--fill-orange); border-color: var(--orange); }
+	.status.fixed { background: var(--fill-teal); border-color: var(--teal); }
+</style>

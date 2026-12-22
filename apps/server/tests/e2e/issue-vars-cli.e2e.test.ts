@@ -30,7 +30,8 @@ describe("e2e: issue vars on a CLI dispatch", () => {
     });
     triage = registerScript("triage", [
       {
-        text: `Read #${ISSUE.number}.\n\nTRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=0 commented=0`,
+        // Nothing to say on the issue: the final message is only the sign-off.
+        text: `TRIAGE_COMPLETE: repo=${h.fullName} triaged=1 labelled=0 commented=0`,
         usage: { input: 900, output: 30 },
         expect: (ctx) => {
           prompt = ctx.prompt;
@@ -57,7 +58,7 @@ describe("e2e: issue vars on a CLI dispatch", () => {
     // body inside the untrusted markers. The scripted turn calls no tool, so
     // all of it came from the dispatch's read.
     expect(prompt).toContain(`Branch: lastlight/${ISSUE.number}-login-redirect-loops-on-expired-session`);
-    expect(prompt).toContain(`Issue title: ${ISSUE.title}`);
+    expect(prompt).toContain(`Issue title:\n${UNTRUSTED_OPEN} source="github-issue-title">>>\n${ISSUE.title}`);
     expect(prompt).toContain(`${UNTRUSTED_OPEN} source="github-issue-body">>>\n${ISSUE.body}`);
     // `issueLabels`.
     expect(prompt).toContain("needs-triage");

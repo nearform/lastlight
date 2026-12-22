@@ -19,6 +19,7 @@ import {
   type GitHubAuthEnv,
 } from "./auth.js";
 import { buildGitHubTools } from "./tools.js";
+import { MERGE_TARGETS_ENV, parseMergeTargets } from "./merge-targets.js";
 import { PROFILE_TOOLS, isGitAccessProfile, type GitAccessProfile } from "./profiles.js";
 
 export { isGitAccessProfile, type GitAccessProfile } from "./profiles.js";
@@ -82,7 +83,8 @@ export function loadGitHubExtension(
     );
   }
 
-  const { auth, reason, message } = buildAuthFromEnv(opts.env ?? process.env);
+  const envSource: GitHubAuthEnv = opts.env ?? process.env;
+  const { auth, reason, message } = buildAuthFromEnv(envSource);
   if (!auth) {
     return {
       customTools: [],
@@ -95,7 +97,11 @@ export function loadGitHubExtension(
   }
 
   const allowed = new Set(PROFILE_TOOLS[profileName]);
-  const allTools = buildGitHubTools(auth, { baseUrl: opts.baseUrl, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
+  const allTools = buildGitHubTools(auth, {
+    baseUrl: opts.baseUrl,
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    mergeTargets: parseMergeTargets(envSource[MERGE_TARGETS_ENV]),
+  });
   const profileTools = allTools.filter((t) => allowed.has(t.name));
 
   return {

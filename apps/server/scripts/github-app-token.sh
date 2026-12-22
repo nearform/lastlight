@@ -70,9 +70,17 @@ if [[ -z "$token" || "$token" == "null" ]]; then
   exit 1
 fi
 
-# Cache token with expiry
-printf '{"token":"%s","expires_at":"%s","generated_at":"%s"}\n' \
-  "$token" "$expires_at" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$CACHE_FILE"
-chmod 600 "$CACHE_FILE"
+# Cache token with expiry. The file is created 0600 (umask 077 in a subshell,
+# so nothing else this script writes changes) in the cache's own directory,
+# then renamed over the cache: the token is never on disk under a looser mode,
+# and an existing cache with loose permissions is replaced, not reused.
+tmp_cache=$(umask 077 && mktemp "${CACHE_FILE}.XXXXXX")
+(
+  umask 077
+  printf '{"token":"%s","expires_at":"%s","generated_at":"%s"}\n' \
+    "$token" "$expires_at" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp_cache"
+)
+chmod 600 "$tmp_cache"
+mv -f "$tmp_cache" "$CACHE_FILE"
 
 echo "$token"

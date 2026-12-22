@@ -92,27 +92,7 @@ export async function screenForInjection(
   }
 }
 
-/** Markers used to delimit untrusted user content inside agent prompts. */
-export const UNTRUSTED_OPEN = "<<<USER_CONTENT_UNTRUSTED";
-export const UNTRUSTED_CLOSE = "<<<END_USER_CONTENT_UNTRUSTED>>>";
-
-/**
- * Wrap a piece of user-provided content with the untrusted-content delimiters
- * referenced in `agent-context/security.md`. Strips any pre-existing markers
- * from the body so a hostile message can't trick the agent into thinking its
- * payload is outside the wrapper.
- */
-export function wrapUntrusted(
-  body: string,
-  meta: { source: string; author?: string } = { source: "unknown" },
-): string {
-  const sanitized = body
-    .replaceAll(UNTRUSTED_OPEN, "<<<UCU")
-    .replaceAll(UNTRUSTED_CLOSE, "END_UCU>>>");
-  const attrs = [`source="${meta.source}"`];
-  if (meta.author) attrs.push(`author="${meta.author}"`);
-  return `${UNTRUSTED_OPEN} ${attrs.join(" ")}>>>\n${sanitized}\n${UNTRUSTED_CLOSE}`;
-}
+export { UNTRUSTED_OPEN, UNTRUSTED_CLOSE, wrapUntrusted, untrustedAttr } from "./untrusted.js";
 
 /** Prefix flagged content with a one-line warning the agent can spot. */
 export function flagPrefix(reason?: string): string {

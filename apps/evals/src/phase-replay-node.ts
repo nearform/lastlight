@@ -7,8 +7,11 @@
  * Fidelity rules, inherited from `micro-survey.ts` (each learned by getting it
  * wrong there):
  *
- *  - Copy the TASK dir, not the checkout: the composed `AGENTS.md` is a sibling
- *    of the repo, and Pi loads the first one walking UP from cwd.
+ *  - The persona goes in as core's run does: as TEXT (`run({ agentContext })`),
+ *    composed from core's agent-context, placed where a workspace-root
+ *    `AGENTS.md` would sit. A fixture kept before that change still carries the
+ *    written `AGENTS.md` beside the repo; Pi's walk loads it and nothing is
+ *    passed ({@link replayAgentContext}).
  *  - Stage skills FRESH from core (or an override), never the fixture's frozen
  *    bundle — iterating on them is the point.
  *  - `noSkills: true` — what core does on every backend.
@@ -26,9 +29,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { AgenticShim } from "lastlight-core/evals";
+import { AgenticShim, configureWorkflowAssets, loadAgentContext, renderPrompt } from "lastlight-core/evals";
 import { readHypothesisSet } from "lastlight-code-facts";
-import { renderTemplate } from "lastlight-workflow-engine";
 
 import { gradeInternalRecall } from "./grade.js";
 import { readSessionLog } from "./metrics.js";
@@ -53,7 +55,7 @@ export interface Fixture {
   dir: string;
   instanceId: string;
   arm: string;
-  /** `<dir>/sandboxes/<task>` — copied whole, so `AGENTS.md` comes with it. */
+  /** `<dir>/sandboxes/<task>` — copied whole (with an older fixture's `AGENTS.md`). */
   taskDir: string;
   repoDirName: string;
   checkout: string;
@@ -160,7 +162,7 @@ export function promptContext(inst: Instance | undefined, stored: Record<string,
 }
 
 export function renderPhasePrompt(path: string, ctx: Record<string, unknown>): { text: string; unrendered: boolean } {
-  const text = renderTemplate(readFileSync(path, "utf8"), ctx as never);
+  const text = renderPrompt(readFileSync(path, "utf8"), ctx);
   return { text, unrendered: /\{\{|\}\}/.test(text) };
 }
 
@@ -223,6 +225,36 @@ export interface AgentOutcome {
   outputTokens: number;
 }
 
+/** The agent context agentic-pi takes as text (`run({ agentContext })`). */
+export interface ReplayAgentContext {
+  path: string;
+  content: string;
+}
+
+let composedPersona: string | undefined;
+/** Core's agent context off the built-in layers of {@link serverRoot}, composed once. */
+function composePersona(): string {
+  if (composedPersona === undefined) {
+    configureWorkflowAssets({ builtInRoot: serverRoot });
+    composedPersona = loadAgentContext();
+  }
+  return composedPersona;
+}
+
+/**
+ * The persona for a replay whose agent runs with `cwd` (the checkout), as core
+ * hands it over: text at `<workspace root>/AGENTS.md`, the parent of the
+ * checkout. A fixture kept before the persona moved off disk still has that
+ * file; Pi's own walk loads it, so nothing is passed and the replay runs on the
+ * exact bytes the fixture captured.
+ */
+export function replayAgentContext(cwd: string, compose: () => string = composePersona): ReplayAgentContext | undefined {
+  const path = join(dirname(resolve(cwd)), "AGENTS.md");
+  if (existsSync(path)) return undefined;
+  const content = compose();
+  return content ? { path, content } : undefined;
+}
+
 type AgenticRun = (o: Record<string, unknown>) => Promise<{
   ok?: boolean;
   error?: string;
@@ -243,6 +275,8 @@ export async function runPhaseAgent(opts: {
   sessionsDir: string;
   /** The phase label stamped on the session, as core stamps it. */
   phase: string;
+  /** The persona; default {@link replayAgentContext} of `cwd`, `null` for none. */
+  agentContext?: ReplayAgentContext | null;
 }): Promise<AgentOutcome> {
   runFn ??= ((await import("agentic-pi")) as unknown as { run: AgenticRun }).run;
   // No phase deadline: agentic-pi's in-process `run()` takes no abort signal,
@@ -250,6 +284,7 @@ export async function runPhaseAgent(opts: {
   // agent phase either — `timeout_seconds` bounds commands there, not agents.
   // So the replay records the wall clock rather than pretending to enforce one.
   const started = Date.now();
+  const agentContext = opts.agentContext === undefined ? replayAgentContext(opts.cwd) : opts.agentContext ?? undefined;
   // Core's own shim, fed exactly as the orchestrator feeds it — so the session
   // on disk is the stream-json envelope a real run writes, and the dashboard's
   // live viewer follows it unchanged.
@@ -266,6 +301,7 @@ export async function runPhaseAgent(opts: {
       model: opts.model,
       prompt: opts.prompt,
       cwd: opts.cwd,
+      ...(agentContext ? { agentContext } : {}),
       ...(opts.skillDirs.length ? { skillPaths: opts.skillDirs } : {}),
       noSkills: true,
       sandbox: "none",

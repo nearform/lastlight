@@ -7,8 +7,10 @@ import { defineConfig, configDefaults } from "vitest/config";
  * `sortGatedFirst`, `isGated`, `timeAgo`, and `LabelChip` called as the plain
  * function it is), so this package needs no jsdom and no testing-library: the
  * `node` environment plus esbuild's JSX transform is the whole setup. A test
- * that needed to RENDER would need jsdom + @testing-library/react added here
- * first; don't reach for them to test something that could be a function.
+ * that needs to RENDER opts into jsdom per file (`// @vitest-environment
+ * jsdom`); `artifactMarkdownEditor.test.ts` is the one that does, because what
+ * it checks is what reaches the live DOM. Don't reach for a DOM to test
+ * something that could be a function.
  */
 export default defineConfig({
   test: {

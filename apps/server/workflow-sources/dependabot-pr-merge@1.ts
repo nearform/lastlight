@@ -3,9 +3,15 @@
  *
  * One agent step, `assess`: `prompts/dependabot-pr-merge.md` on the
  * `code-review` and `dependency-impact` skills, model `models.review`, a
- * `repo-write` token (for `github_enable_auto_merge`) and no checkout. The
- * `ASSESSMENT_COMPLETE` marker is the step's `parse`, and the failure note is
- * posted through `ctx.notify` when the turn fails or never signs off.
+ * `read` token and no checkout. The turn reads text an upstream publisher
+ * wrote, so it holds no write token and no merge tool: it decides a verdict
+ * and impact tier, says whether the branch needs regenerating, and drafts its
+ * comments. The `ASSESSMENT_COMPLETE` marker is the step's `parse`, and the
+ * failure note is posted through `ctx.notify` when the turn fails or never
+ * signs off. Then the app effect `act` (`DEPENDENCY_PR_ACTIONS_EFFECT`) labels
+ * the PR, posts the comments, asks the bot to rebase, and enables auto-merge
+ * or merges only when the dispatch-time `mayMerge`, the TRIVIAL verdict and
+ * `dependencies.autoMergeMaxImpact` all allow it.
  *
  * It is PR-scoped (`policy.prScoped`). The PR gate (run lock, per-head-SHA
  * dedup, escalation) is crossed at dispatch, before the run exists, by
@@ -20,7 +26,17 @@
 import { z } from "zod";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import type { WorkflowContext, WorkflowOutcome } from "lastlight-workflow-engine/durable";
-import { modelFor, PR_HARVEST_HOOK, variantFor, type DurableConfigView } from "lastlight-core/workflows";
+import {
+  DEPENDENCY_PR_ACTIONS_EFFECT,
+  dependencyPrArgs,
+  modelFor,
+  parseDependencyComments,
+  parseIssueActions,
+  PR_HARVEST_HOOK,
+  variantFor,
+  type DependencyPrResult,
+  type DurableConfigView,
+} from "lastlight-core/workflows";
 
 export const options = z.object({
   /** The `assess` turn's model; empty = the executor's default. */
@@ -54,6 +70,8 @@ export interface Assessment {
   verdict?: "TRIVIAL" | "FUNCTIONAL";
   impact?: "none" | "low" | "medium" | "high";
   action?: string;
+  /** Ask the PR's bot to regenerate its branch. */
+  branch?: "rebase" | "recreate";
 }
 
 /**
@@ -70,6 +88,7 @@ export function parseAssessment(output: string): Assessment {
     else if (key === "verdict" && (value === "TRIVIAL" || value === "FUNCTIONAL")) out.verdict = value;
     else if (key === "impact" && (value === "none" || value === "low" || value === "medium" || value === "high")) out.impact = value;
     else if (key === "action") out.action = value;
+    else if (key === "branch" && (value === "rebase" || value === "recreate")) out.branch = value;
   }
   return out;
 }
@@ -83,7 +102,9 @@ export async function run(
     skills: ["code-review", "dependency-impact"],
     model: opts.model || undefined,
     variant: opts.variant || undefined,
-    access: "repo-write",
+    // Upstream release notes and package content reach this turn: it only
+    // reads, and the harness applies what it decided (below).
+    access: "read",
     // The YAML `onPhaseEnd` harvest: a PR-scoped run drains the PR journal
     // (a note the agent wrote is read back by the next dispatch's snapshot).
     turnHook: PR_HARVEST_HOOK,
@@ -98,8 +119,26 @@ export async function run(
         : assess.parseError ?? `missing completion marker "${MARKER}"`,
     };
   }
-  const { verdict, impact, action } = assess.value;
-  return { success: true, summary: `Assessed: ${verdict ?? "?"} (impact ${impact ?? "?"}), action ${action ?? "?"}` };
+  const { verdict, impact, branch } = assess.value;
+  const { comment, auditComment } = parseDependencyComments(assess.output);
+  const { actions } = parseIssueActions(assess.output);
+  const acted = (await ctx.effect(
+    "act",
+    DEPENDENCY_PR_ACTIONS_EFFECT,
+    dependencyPrArgs({
+      ...(verdict ? { verdict } : {}),
+      ...(impact ? { impact } : {}),
+      ...(branch ? { branch } : {}),
+      addLabels: actions.addLabels,
+      comment,
+      auditComment,
+    }),
+  )) as unknown as DependencyPrResult;
+  if (!acted.ok) {
+    await ctx.notify("failure-note", FAILURE_NOTE);
+    return { success: false, summary: `Could not act on the dependency PR: ${acted.error}` };
+  }
+  return { success: true, summary: `Assessed: ${verdict ?? "?"} (impact ${impact ?? "?"}), merge ${acted.merge}` };
 }
 
 export const definition = defineWorkflow({
@@ -108,7 +147,7 @@ export const definition = defineWorkflow({
   description:
     "Assess an already-GREEN dependency-update PR and, when the change is trivial, enable GitHub auto-merge (squash). Always runs against a single PR. When a bump is merely behind its base or has a lockfile conflict it asks the bot that opened the PR to rebase or recreate its own branch; it never pushes or rebases itself. The companion to dependabot-ci-fix, which repairs a RED bump instead.",
   options,
-  policy: { gitAccess: "repo-write", workspace: "per-target-reuse", prScoped: true },
+  policy: { gitAccess: "read", workspace: "per-target-reuse", prScoped: true },
   // What the classifier and router read for this workflow (`catalog.ts`).
   classification: {
     intent: "dependabot-pr-merge",

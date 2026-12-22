@@ -8,22 +8,28 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
-import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
+import { workflowTest as baseWorkflowTest, type WorkflowTestOptions } from "../support/step-names.js";
 import * as repoHealth from "#workflows/repo-health.js";
 import * as securityReview from "#workflows/security-review.js";
 import * as securityFeedback from "#workflows/security-feedback.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { SECURITY_SCAN_ANCHOR_EFFECT } from "#src/workflows/durable/lib/security-scan-anchor.js";
 
 const vars = { owner: "acme", repo: "widget", taskId: "widget-run-x" };
 
+const SHA = "c".repeat(40);
+/** The harness's anchor read, answering `result`. */
+const anchorServices = (result: unknown = { ok: true }) => ({ effects: { [SECURITY_SCAN_ANCHOR_EFFECT]: (async () => result) as never } });
+
 const PORTS = [
-  { name: "repo-health", port: repoHealth, phase: "report", access: "read" },
-  { name: "security-review", port: securityReview, phase: "scan", access: "issues-write" },
-  { name: "security-feedback", port: securityFeedback, phase: "feedback", access: "repo-write" },
+  { name: "repo-health", port: repoHealth, phase: "report", access: "read", before: [] as string[], services: undefined },
+  { name: "security-review", port: securityReview, phase: "scan", access: "issues-write", before: ["anchor"], services: anchorServices() },
+  { name: "security-feedback", port: securityFeedback, phase: "feedback", access: "repo-write", before: [] as string[], services: undefined },
 ] as const;
 
-describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
+describe.each(PORTS)("$name port", ({ name, port, phase, access, before, services: svc }) => {
   const { definition } = port;
+  const workflowTest = (def: typeof definition, opts: WorkflowTestOptions) => baseWorkflowTest(def, svc ? { ...opts, services: svc as never } : opts);
 
   it("runs one turn on its skill with its token and succeeds with it", async () => {
     let seen: unknown;
@@ -39,7 +45,7 @@ describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
     });
     const r = await t.run();
     expect(r.outcome?.success).toBe(true);
-    expect(t.executed()).toEqual([phase]);
+    expect(t.executed()).toEqual([...before, phase]);
     expect(t.notifications).toEqual([]);
     expect(t.calls[0].config).toMatchObject({ model: "m/x", variant: "high", skillPaths: [`/skills/${name}`] });
     expect(t.calls[0].text).toContain(`**${name}** skill`);
@@ -90,12 +96,34 @@ describe.each(PORTS)("$name port", ({ name, port, phase, access }) => {
 
 });
 
+describe("security-review port: the prior-scan anchor", () => {
+  it("hands the turn the anchor the harness read, and nothing when the read failed", async () => {
+    const t = baseWorkflowTest(securityReview.definition, {
+      vars,
+      agents: { scan: "done" },
+      services: anchorServices({ ok: true, priorScanSha: SHA, priorScanTs: "2026-12-12T00:00:00Z", priorScanIssueNumber: 8 }) as never,
+    });
+    await t.run();
+    expect(t.calls[0].text).toContain(`priorScanSha: ${SHA}`);
+    expect(t.calls[0].text).toContain("priorScanTs: 2026-12-12T00:00:00Z");
+    expect(t.calls[0].text).toContain("priorScanIssueNumber: 8");
+
+    const failed = baseWorkflowTest(securityReview.definition, { vars, agents: { scan: "done" }, services: anchorServices({ ok: false, error: "boom" }) as never });
+    expect((await failed.run()).outcome?.success).toBe(true);
+    expect(failed.calls[0].text).not.toContain("priorScan");
+  });
+});
+
 describe.each([
-  { name: "security-review", port: securityReview, phase: "scan" },
-  { name: "security-feedback", port: securityFeedback, phase: "feedback" },
-] as const)("$name port: the bot's handle", ({ port, phase }) => {
+  { name: "security-review", port: securityReview, phase: "scan", services: anchorServices() },
+  { name: "security-feedback", port: securityFeedback, phase: "feedback", services: undefined },
+] as const)("$name port: the bot's handle", ({ port, phase, services: svc }) => {
   it("gives the agent this deployment's handle, which its skill writes into commands", async () => {
-    const t = workflowTest(port.definition, { vars: { ...vars, botMention: "@nearform-lastlight" }, agents: { [phase]: "done" } });
+    const t = baseWorkflowTest(port.definition, {
+      vars: { ...vars, botMention: "@nearform-lastlight" },
+      agents: { [phase]: "done" },
+      ...(svc ? { services: svc as never } : {}),
+    });
     await t.run();
     expect(t.calls[0].text).toContain("botMention: @nearform-lastlight");
   });

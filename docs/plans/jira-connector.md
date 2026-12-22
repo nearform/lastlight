@@ -91,9 +91,10 @@ jira:
 
 A ticket's repo is resolved in this order:
 
-1. an explicit `owner/repo` in the comment (the classifier already extracts it for Slack);
-2. the ticket's component, via `projects.PROJ.components`;
-3. the project default, `projects.PROJ.repo`.
+1. the ticket's first mapped component, via `projects.PROJ.components`;
+2. the project default, `projects.PROJ.repo`.
+
+(An explicit `owner/repo` in the comment was proposed as an override ahead of both. It is not currently implemented: a ticket's runs always use its mapped repo. It could be added later, but it would let anyone on the allowlist aim a ticket's runs at any managed repo, so the scoping needs care; it waits for a specific use case.)
 
 The repo must also pass the existing `requireManagedRepo` / `isManagedRepo` gate. A ticket in an unmapped project is logged and dropped.
 
@@ -213,11 +214,11 @@ The router's `jira` branch (`routeJiraTicket`, built in 1c) is modelled on the S
 - **Pending gates are checked first, before classification.**
   - A pending reply gate is looked up with `getPendingReplyGateByTrigger(triggerId)`, as the Slack branch does. A match routes the comment as the gate's answer.
   - Otherwise an `approve` / `reject` comment is looked up with `getPendingByTrigger(triggerId)` and routed to the approval handler **with the `workflowRunId`**.
-- In 1c there were no gates to check: only `answer` and the shared reply process (§10a) were reachable. The reply gate arrived in 2b; approvals arrive in phase 3.
+- In 1c there were no gates to check: only `answer` and the shared reply process (§10a) were reachable. The reply gate arrived in 2b; approvals in phase 3.
   - **As built (2b):** a pending reply gate routes a comment as its answer only when the comment is in the waiting run's thread (or the run has no thread yet). Otherwise a comment without a mention is ignored.
 - If no gate is pending, the event goes to the workflows whose `on:` triggers name it (#435 Phase 6 retired the `routes.jira.*` table this section first described):
   - `ticket.labeled` runs `answer` (`{ event: "ticket.labeled" }`).
-  - `ticket.comment` goes through `classifyComment`. `chat`, `question` and `status` go to the shared reply process (§10a) through `issue-comment`, as on a GitHub issue (read-only on GitHub on a Jira run); Jira has no chat mode. `explore` (2b) goes to `explore`, through its `intent: explore, in: ["jira"]` trigger and the `oneExplorationPerTicket` guard. Build / approve / reject arrive with phase 3.
+  - `ticket.comment` goes through `classifyComment`. `chat`, `question` and `status` go to the shared reply process (§10a) through `issue-comment`, as on a GitHub issue (read-only on GitHub on a Jira run); Jira has no chat mode. `explore` (2b) goes to `explore`, through its `intent: explore, in: ["jira"]` trigger and the `oneExplorationPerTicket` guard. `build` (phase 3) goes to `build` through its `intent: build, in: ["jira"]` trigger and the `oneBuildPerTicket` guard; a typed `approve` / `reject` is matched before classification (§6).
 - **Hold gate** (`holdRoute`): extend it to Jira. A `hold` label on the *ticket* stops Jira-started work, just as the hold label on a GitHub issue does.
 - **Disabled-workflow reply** (the admin kill switch in `dispatch`): Jira gets the reply, the same as Slack.
 - **Ack reaction** (`ackGithubEvent`): this stays GitHub-only. Jira has no reactions API worth using.
@@ -253,9 +254,10 @@ This is the core engineering work. Much of what this section first listed is alr
 **Gates from Jira** (the reply gate lands in 2b with `explore`, which is the only workflow with one; approvals in phase 3 with `build`).
 
 - `routeJiraTicket` checks a pending reply gate first (`getPendingReplyGateByTrigger`), then matches `approve` / `reject` before classification and routes them to `approval-response` with the `jira:` trigger id, as GitHub does.
+  - **Decided (phase 3): typed commands only, anywhere on the ticket.** As on GitHub, `approve` / `reject [reason]` is the bot's mention directly followed by the verb (Jira's account mention or a typed `@<botName>`), matched exactly, in any comment on the ticket, not only the build's thread. There is at most one pending approval per ticket. Anything else is routed as if no gate were waiting (an `explore` request starts an exploration, a question gets a reply), and the classifier is never asked whether a comment is an approval, so "looks good, go ahead" doesn't approve a plan. (Slack's classified APPROVE intent exists because a Slack message carries no bot mention; Jira follows GitHub.)
 - `handleApprovalResponse` finds a Jira gate by that trigger id. `getPendingByTrigger` is narrowed to `approve` gates: today only the order of the router's checks keeps an `approve` from resolving a pending reply gate.
 - A comment without a mention passes through when the ticket has a pending reply gate (§4). The connector has no database handle, so it gains a gate lookup.
-- The dispatcher's approval activity row records the actor type `jira`.
+- The approval records who answered (`responded_by`, the commenter), and its activity-log row records it as made from Jira (`actorType: jira`, with the approver's name as `actorLogin`), where today a non-Slack decision is labelled `github`. The approver is the Jira display name, as for who starts a Jira run (1c): not unique, and not matched to a dashboard user. Recording the account id instead would change every Jira record, so it is a follow-up, not phase 3.
 
 **Phase 2b: `explore` from Jira**, with the Jira checklist (§7) and its reply gate. `explore-publish.md` gets a Jira arm (no GitHub issue; the spec goes to the ticket). **`build` from Jira is phase 3**, with its approvals and §8's ticket sync: `handleBuild` accepts a ticket (its ack, actor type, and the trigger id passed through), and the route that lets a ticket start a build turns on only once the sync is in.
 
@@ -284,8 +286,10 @@ This is the core engineering work. Much of what this section first listed is alr
 - **PR lifecycle.**
   - `GitHubWebhookConnector` drops bot-authored PRs (its self-review filter on `pull_request` events, `src/connectors/github-webhook.ts`), and every PR Last Light opens is bot-authored. So it gains an optional `onPullRequestLifecycle(payload)` callback that fires for `pull_request` `opened` / `closed` **before** that filter.
   - `JiraSync` finds the ticket from the `<!-- lastlight:jira KEY -->` marker in the PR body, or from the `lastlight/jira-…` branch prefix if the marker is missing.
+  - **Only the bot's own PRs** (decided in review of phase 3): authored by the App's bot login, from a branch in the repo itself, not a fork. The marker and branch name a ticket but prove nothing about who opened the PR, and anyone who can open one on a managed repo could write them; followed regardless, a PR would get Jira writes (a link with its own title, a transition, the closed comment) past `allowedAccountIds`. Every PR Last Light opens is the bot's.
   - **Opened:** add a remote link to the PR, and move the ticket to `transitions.prOpened`.
-  - **Merged:** move the ticket to `transitions.merged`.
+  - **Merged:** move the ticket to `transitions.merged`. No comment: Jira emails watchers about the status change.
+  - **Closed without merging (decided in phase 3):** one comment in the build's thread ("PR #N was closed without merging"; the thread from the ticket's latest build run, as explore's guard finds its thread), so the ticket isn't left looking "In Review" for a PR that no longer exists. No transition: which status it goes back to is the team's call. An optional `transitions.closed` can be added if a team asks.
 - **Transitions.** They are configured by *target status name*. `getTransitions` finds a transition from the ticket's current status to that name. If none exists, log at `warn` and skip.
 - **What stays GitHub-only.** PR review, pr-fix and review comments stay on GitHub. Jira only hears about these milestones.
 
@@ -414,19 +418,21 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
   - **Why this shape:** Jira is modelled on GitHub rather than Slack, without copying it. A ticket, like an issue, is a subject whose comments notify watchers, while Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials). Earlier drafts leaned on Slack only because Slack was the first surface with no issue number.
 - **2. Runs without an issue number (§6), on the durable engine.** Two PRs:
   - **2a. The ticket as a subject.** Subject vars, prompts, ticket-keyed names, the ticket as the run's context (§6). Turns on no new Jira flow. ✅ **#575 (merged).**
-  - **2b. `explore` from Jira**, with the Jira checklist (§7) and its reply gate: a comment without a mention reaching a pending gate, and where the exploration talks (§6). Its publish step posts the spec to the ticket instead of creating a GitHub issue. It runs read-only on GitHub (§6). Also in 2b, beyond Jira: answers to a reply gate are screened for prompt injection on every surface (§6). ⬜
+  - **2b. `explore` from Jira**, with the Jira checklist (§7) and its reply gate: a comment without a mention reaching a pending gate, and where the exploration talks (§6). Its publish step posts the spec to the ticket instead of creating a GitHub issue. It runs read-only on GitHub (§6). Also in 2b, beyond Jira: answers to a reply gate are screened for prompt injection on every surface (§6). ✅ **#596 (merged).**
 
   The checklist and the gates were first PRs of their own, ahead of the flows. They moved into the flows that use them: nothing on Jira can reach a gate or show a checklist until `explore` or `build` can run, and the questions they raise (threading, which comments answer) are questions about those flows. `explore` comes first because it opens no PR, so it needs nothing from phase 3.
 
   §10's switch to the subject/requester model is not in phase 2: every flow phase 2 turns on has the ticket as both subject and requester. It changes Slack builds and reviews (and a future "review PR #12" from a ticket), so it follows #435's YAML delete, with the characterisation tests moved onto the durable path (they drive `buildRunDelivery`, which nothing else calls, and the YAML `resumeSimpleRun`).
-- **3. `build` from Jira, with the ticket lifecycle (§8).** A build from a ticket opens a PR, and the ticket should follow it, so the two ship together:
-  - `build` from a ticket: the route, and `handleBuild` accepting a ticket (its ack, the `jira` actor type, the trigger id passed through);
-  - its approvals: `approve` / `reject` on the ticket, the `jira` actor type on approval rows, `getPendingByTrigger` narrowed to `approve` gates, and an approval prompt that says how to answer it from a ticket;
-  - §8's sync: the ticket's transitions on run start, PR opened and PR merged, and a remote link to the PR.
+- **3. `build` from Jira, with the ticket lifecycle (§8). One PR.** A build from a ticket opens a PR, and the ticket should follow it, so the two ship together. About 300 lines of product code: the Jira client calls (`getTransitions`, `transition`, `addRemoteLink`, an upsert by `globalId`), the bridge's `onStart` hook, the ticket marker and the `jira-` branch already exist.
+  - **`build` from a ticket:** its `on:` gains `{ intent: "build", in: ["jira"] }`. A ticket has no issue number, so its build takes the dispatcher's generic path, as `explore` from Jira does, not `handleBuild` (which needs one and adds a GitHub issue fetch, a 🚀 / "Starting…" ack and a `build-cycle` record a ticket doesn't need). **No extra acknowledgement:** the checklist comment, which appears as the build starts and emails watchers, is the ack (decided), as for an exploration.
+  - **One build per ticket at a time, by a guard (decided).** Nothing existing provides it: the PR run lock covers only PR-scoped workflows, the build gate's in-flight check only autonomy-stage builds, and the dispatcher's generic "already running" check (`db.executions.isRunning`) never matches a durable run. And `build`'s `per-target-recreate` workspace means a second run deletes the first one's checkout. So `build`'s Jira trigger gets the one-per-ticket guard `explore`'s has, generalised to "one active run of this workflow per ticket" and shared by both: a second request gets a reply pointing at the running build's thread. (GitHub issues have the same gap today, two `@bot build` comments on one issue; that is a separate fix, outside phase 3.)
+  - **Its approvals:** `approve` / `reject` as typed commands anywhere on the ticket (§6, decided), `getPendingByTrigger` narrowed to `approve` gates, and the approval's activity-log row recorded as made from Jira (`actorType: jira`, with the approver's name; §6). The gate message's "`{{botMention}} approve`" already works on Jira (the connector takes a typed `@<botName>` as a mention).
+  - **§8's sync:** the ticket's transitions on run start, PR opened and PR merged, a remote link to the run and to the PR, and a comment when the PR is closed without merging.
 
-  It may land as more than one PR, but the route that lets a ticket start a build turns on only with the sync, so no Jira build goes out without it. ⬜
+  One PR rather than two (a "route off" PR, then the sync with the route): the route, the approvals and the sync land together, so no Jira build goes out without the sync and nothing needs switching on later.
+  - **As built:** `explore`'s guard became a factory (`onePerTicket`) naming each workflow's guard (`oneExplorationPerTicket`, unchanged and still public, and `oneBuildPerTicket`); `JiraSync` (`src/engine/jira/sync.ts`) is fed by the durable boot's `ticketSync` hook (after the checklist starts, so the build's thread exists) and the GitHub connector's `onPullRequestLifecycle` (beside the board hook, above the filters). The `jira-build` e2e scenario runs it end to end against FakeJira's board workflow. ⬜
 - **4. Jira triage.** `ticket.labeled` goes to a triage variant (taking the event in `answer`'s place) whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. On the durable engine the variant is a port, and applying the verdict is an app effect (`ctx.effect`), as `pr-review` posts its review. Until this phase lands, `answer` takes `ticket.labeled`: it assesses the ticket and replies. ⬜
-- **5. Docs (§9).** ⬜
+- **5. Docs (§9).** The spec, the dev guide and the CLI guide were kept current phase by phase; this phase adds the site's `/docs/jira` setup page (and Jira on the configuration, CLI and home pages). ⬜
 - **6. Automation fallback (§2).** For sites where nobody can run `sync`: accept `X-Lastlight-Secret`, define the body an Automation rule sends and teach the connector to read it, and document the rule setup. Verify on the test board. ⬜
 
 ## Acceptance criteria
@@ -512,6 +518,6 @@ Tests check mechanism, not prompt wording.
 
 - Should closing the ticket in Jira cancel an active run? (Proposed: no in v1, just log it.)
 - Should Jira priority or issue type feed triage? (Proposed: pass them into the triage context, nothing more.)
-- How should the bot be mentioned: a real Jira user mention (an ADF mention node with the bot's accountId), a plain-text prefix, or both? (Proposed: accept both.)
+- ~~How should the bot be mentioned: a real Jira user mention (an ADF mention node with the bot's accountId), a plain-text prefix, or both?~~ Answered: both are accepted inbound, and the bot's own messages name it with a real mention of its Jira account (#639).
 - Is one Jira site per instance enough? (Proposed: yes for v1. The `site` is already in the trigger id, so more than one can come later.)
 - What should a build with no issue or ticket behind it do? A Slack `build owner/repo: …` with no issue number runs today, with only the Slack message as its spec and nothing a PR can reference afterwards. (Proposed, not for phase 2: ask whether to create an issue first.) Related: such builds share the trigger id `owner/repo`, so two at once on the same repo are deduplicated against each other.

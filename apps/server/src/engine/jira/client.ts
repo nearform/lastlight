@@ -8,7 +8,7 @@
 
 import { logger } from "../../logging/logger.js";
 import type { JiraConfig } from "../../config/config.js";
-import type { AdfDoc } from "./adf.js";
+import { hasMention, restrictMentions, type AdfDoc } from "./adf.js";
 
 const log = logger("jira");
 
@@ -180,6 +180,29 @@ export class JiraClient {
     return this.json<JiraMyself>("GET", "/rest/api/3/myself");
   }
 
+  private selfId: Promise<string | undefined> | null = null;
+
+  /**
+   * This client's own account id, looked up once; undefined when the lookup
+   * fails, which is asked again next time.
+   */
+  selfAccountId(): Promise<string | undefined> {
+    return (this.selfId ??= this.myself()
+      .then((me) => me.accountId || undefined)
+      .catch((err: unknown) => {
+        log.warn("Couldn't look up the Jira account's own id", { err });
+        this.selfId = null;
+        return undefined;
+      }));
+  }
+
+  /** `body` with mentions of anyone but this account made plain text (#639); no lookup without a mention. */
+  private async ownMentionsOnly(body: AdfDoc): Promise<AdfDoc> {
+    if (!hasMention(body)) return body;
+    const self = await this.selfAccountId();
+    return restrictMentions(body, new Set(self ? [self] : []));
+  }
+
   async getIssue(key: string): Promise<JiraIssue> {
     const raw = await this.json<RawIssue>(
       "GET",
@@ -241,7 +264,8 @@ export class JiraClient {
    * verified on a live site), so if Jira ever answers it with a 400 the comment
    * is posted top-level instead, rather than lost.
    */
-  async addComment(key: string, body: AdfDoc, opts: { parentId?: string } = {}): Promise<string> {
+  async addComment(key: string, adf: AdfDoc, opts: { parentId?: string } = {}): Promise<string> {
+    const body = await this.ownMentionsOnly(adf);
     const path = `/rest/api/3/issue/${encodeURIComponent(key)}/comment`;
     if (opts.parentId) {
       try {
@@ -261,7 +285,8 @@ export class JiraClient {
    * December 2026). If Jira refuses that for this account (a 400 or 403), the
    * edit is made normally instead: noisier, but nothing is lost.
    */
-  async updateComment(key: string, commentId: string, body: AdfDoc, opts: { notifyUsers?: boolean } = {}): Promise<void> {
+  async updateComment(key: string, commentId: string, adf: AdfDoc, opts: { notifyUsers?: boolean } = {}): Promise<void> {
+    const body = await this.ownMentionsOnly(adf);
     const path = `/rest/api/3/issue/${encodeURIComponent(key)}/comment/${encodeURIComponent(commentId)}`;
     if (opts.notifyUsers === false) {
       try {

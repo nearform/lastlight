@@ -31,6 +31,7 @@ import {
   repoConfigBaseFromRuntime,
   repoConfigPolicy,
   resolveRepoConfig,
+  sanitizeRepoConfigLayer,
   type RepoConfigBase,
   type RepoConfigSources,
   type RepoConfigWarning,
@@ -383,6 +384,13 @@ export interface RestoredRepoConfig {
   /** The layer as the original dispatch resolved it, minus anything unrecoverable. */
   repoConfig: RunRepoConfig;
   /**
+   * True when the run recorded repo assets but the operator's policy no longer
+   * allows them (`repoConfig.enabled` or `allowAssets` turned off): the caller
+   * must not reuse anything composed from them either (the agent-context
+   * snapshot).
+   */
+  assetsRevoked?: boolean;
+  /**
    * Set when the repo's ASSET layer could not be restored (see
    * {@link restoreRepoRunConfig}). The run still proceeds — on the operator's
    * prompts/skills/agent-context — and the caller is expected to record this
@@ -433,11 +441,96 @@ export function operatorFix(): FixConfig {
 export function operatorDependencies(): DependenciesConfig {
   return getRuntimeConfig()?.dependencies ?? defaultDependenciesConfig();
 }
-function operatorReview(): ReviewConfig {
+export function operatorReview(): ReviewConfig {
   return getRuntimeConfig()?.review ?? defaultReviewConfig();
 }
 function operatorGate(): GateConfig {
   return getGateConfig();
+}
+
+/** Every policy leaf a repo could have won, so the re-clamp drops only by direction. */
+const POLICY_BLOCK_KEYS = ["fix", "dependencies", "review"];
+
+/**
+ * The `fix:` / `dependencies:` / `review:` leaves a run recorded (the ones the
+ * repo won at dispatch), re-clamped against the operator's blocks NOW with
+ * the same sanitizers dispatch used (`sanitizeRepoConfigLayer`): a leaf the
+ * operator has since made looser than allowed is dropped, so the operator's
+ * current, tighter value applies; a leaf still within bounds is kept. So a
+ * ceiling lowered while a run waited still binds it, and a ceiling raised
+ * changes nothing.
+ */
+export function clampRepoPolicyLeaves(
+  applied: { fix?: Record<string, unknown>; dependencies?: Record<string, unknown>; review?: Record<string, unknown> },
+  operator: { fix: FixConfig; dependencies: DependenciesConfig; review: ReviewConfig },
+): { fix: Partial<FixConfig>; dependencies: Partial<DependenciesConfig>; review: Partial<ReviewConfig> } {
+  const raw: Record<string, unknown> = {};
+  if (applied.fix) raw.fix = applied.fix;
+  if (applied.dependencies) raw.dependencies = applied.dependencies;
+  if (applied.review) raw.review = applied.review;
+  if (Object.keys(raw).length === 0) return { fix: {}, dependencies: {}, review: {} };
+  const base: RepoConfigBase = { value: { ...operator } as unknown as Record<string, unknown>, sources: {} };
+  const { layer } = sanitizeRepoConfigLayer(raw, { ...repoConfigPolicy(), allowKeys: POLICY_BLOCK_KEYS }, base);
+  return {
+    fix: (layer.fix ?? {}) as Partial<FixConfig>,
+    dependencies: (layer.dependencies ?? {}) as Partial<DependenciesConfig>,
+    review: (layer.review ?? {}) as Partial<ReviewConfig>,
+  };
+}
+
+/** Whether `key` (or a leaf under it) is in the policy's `allowKeys`. */
+function keyAllowed(key: string, allowKeys: readonly string[]): boolean {
+  return allowKeys.some((a) => a === key || a.startsWith(`${key}.`) || key.startsWith(`${a}.`));
+}
+
+/**
+ * The leaves a run recorded (`applied`, the ones the repo won at dispatch),
+ * re-checked against the operator's `repoConfig` policy NOW: nothing when the
+ * policy is disabled; otherwise the model, variant, approval, autonomy-gate,
+ * disabled, notification and sandbox leaves go back through the same
+ * sanitizer dispatch used (`allowKeys`, `allowedModels`), and a block whose
+ * key is no longer allowed is dropped. The fix / dependencies / review / gate
+ * leaves that survive are re-clamped against the operator's blocks by the
+ * caller, and the services keep the bounds frozen with them.
+ *
+ * So an operator who narrows or disables repo config while a run is queued,
+ * parked or retried takes the repo's authority away from that run too.
+ */
+export function appliedUnderCurrentPolicy(
+  applied: RepoConfigRunRecord["applied"],
+  policy: RepoConfigPolicy = repoConfigPolicy(),
+): RepoConfigRunRecord["applied"] {
+  if (!policy.enabled) return {};
+  const raw: Record<string, unknown> = {};
+  if (applied.models) raw.models = applied.models;
+  if (applied.variants) raw.variants = applied.variants;
+  if (applied.approval) raw.approval = applied.approval;
+  if (applied.autonomyGates) raw.autonomy = { gates: applied.autonomyGates };
+  if (applied.disabled) raw.disabled = applied.disabled;
+  if (applied.notifications && "slack.channel" in applied.notifications) {
+    raw.notifications = { slack: { channel: applied.notifications["slack.channel"] } };
+  }
+  if (applied.sandbox) raw.sandbox = applied.sandbox;
+  const { layer } = sanitizeRepoConfigLayer(raw, policy, { value: {}, sources: {} });
+  const slack = (layer.notifications as { slack?: Record<string, unknown> } | undefined)?.slack;
+  const allowed = (key: string) => keyAllowed(key, policy.allowKeys);
+  const out: RepoConfigRunRecord["applied"] = {
+    models: layer.models as Record<string, string> | undefined,
+    variants: layer.variants as Record<string, string> | undefined,
+    approval: layer.approval as Record<string, boolean> | undefined,
+    autonomyGates: (layer.autonomy as { gates?: Record<string, boolean> } | undefined)?.gates,
+    disabled: layer.disabled as Partial<Record<keyof DisabledConfig, string[]>> | undefined,
+    notifications: slack && "channel" in slack ? { "slack.channel": slack.channel } : undefined,
+    sandbox: typeof layer.sandbox === "string" ? layer.sandbox : undefined,
+    fix: allowed("fix") ? applied.fix : undefined,
+    dependencies: allowed("dependencies") ? applied.dependencies : undefined,
+    review: allowed("review") ? applied.review : undefined,
+    gate: allowed("gate") ? applied.gate : undefined,
+    services: allowed("services") ? applied.services : undefined,
+    serviceBounds: allowed("services") ? applied.serviceBounds : undefined,
+  };
+  for (const key of Object.keys(out) as Array<keyof typeof out>) if (out[key] === undefined) delete out[key];
+  return out;
 }
 
 /**
@@ -499,7 +592,9 @@ export async function restoreRepoRunConfig(
   record: RepoConfigRunRecord,
   options: RestoreRepoRunConfigOptions = {},
 ): Promise<RestoredRepoConfig> {
-  const applied = record.applied ?? {};
+  // Only what the operator's policy still allows NOW (`appliedUnderCurrentPolicy`).
+  const policy = repoConfigPolicy();
+  const applied = appliedUnderCurrentPolicy(record.applied ?? {}, policy);
   // Re-applying the repo's leaves is idempotent when `options.models` is the
   // run's own persisted EFFECTIVE map (it already contains them); it matters for
   // an older row that only has the operator's maps to offer.
@@ -516,16 +611,19 @@ export async function restoreRepoRunConfig(
     ...(options.disabled ?? {}),
     ...(applied.disabled ?? {}),
   };
-  // Same reasoning as `approval` above: the repo's leaves are already CLAMPED
-  // (only ever more conservative), so re-applying them over the operator's
-  // current block reproduces the original effective policy — and a budget the
-  // operator has since tightened still binds the resumed run.
-  const fix: FixConfig = { ...(options.fix ?? operatorFix()), ...(applied.fix ?? {}) };
-  const dependencies: DependenciesConfig = {
-    ...(options.dependencies ?? operatorDependencies()),
-    ...(applied.dependencies ?? {}),
+  // The repo's leaves, RE-CLAMPED against the operator's current blocks
+  // (`clampRepoPolicyLeaves`): a leaf still within bounds reproduces the
+  // original effective policy, and a budget the operator has since tightened
+  // below it binds the resumed run instead.
+  const operatorBlocks = {
+    fix: options.fix ?? operatorFix(),
+    dependencies: options.dependencies ?? operatorDependencies(),
+    review: options.review ?? operatorReview(),
   };
-  const review: ReviewConfig = { ...(options.review ?? operatorReview()), ...(applied.review ?? {}) };
+  const clamped = clampRepoPolicyLeaves(applied, operatorBlocks);
+  const fix: FixConfig = { ...operatorBlocks.fix, ...clamped.fix };
+  const dependencies: DependenciesConfig = { ...operatorBlocks.dependencies, ...clamped.dependencies };
+  const review: ReviewConfig = { ...operatorBlocks.review, ...clamped.review };
   // Re-clamped against the operator's CURRENT ceiling, so a ceiling lowered
   // while the run was paused still binds it — the same rule `fix` follows.
   const gate: GateConfig = effectiveGate(
@@ -555,7 +653,12 @@ export async function restoreRepoRunConfig(
 
   let assetRoot: string | undefined;
   let warning: RepoConfigWarning | undefined;
-  if (record.assets.length > 0) {
+  // The repo's prompts, skills and agent context only while the operator
+  // still lets a repo ship them.
+  const assetsRevoked = record.assets.length > 0 && !(policy.enabled && policy.allowAssets);
+  if (assetsRevoked) {
+    repoConfigLog.info("Repo assets are no longer allowed; the run continues on the operator's", { repo: record.repo });
+  } else if (record.assets.length > 0) {
     const layer = await repoLayerForTree(record.repo, record.treeSha, options.resolveLayer);
     assetRoot = layer?.root;
     if (!assetRoot) {
@@ -605,9 +708,9 @@ export async function restoreRepoRunConfig(
         disabled: disabledSources,
         approval: sourcesOf(approval, applied.approval),
         autonomy: Object.fromEntries(Object.keys(autonomyGates).map((gate) => [`gates.${gate}`, "repo" as const])),
-        fix: sourcesOf(fix as unknown as Record<string, unknown>, applied.fix),
-        dependencies: sourcesOf(dependencies as unknown as Record<string, unknown>, applied.dependencies),
-        review: sourcesOf(review as unknown as Record<string, unknown>, applied.review),
+        fix: sourcesOf(fix as unknown as Record<string, unknown>, clamped.fix),
+        dependencies: sourcesOf(dependencies as unknown as Record<string, unknown>, clamped.dependencies),
+        review: sourcesOf(review as unknown as Record<string, unknown>, clamped.review),
         gate: sourcesOf(gate as unknown as Record<string, unknown>, applied.gate),
         notifications: {
           "slack.channel":
@@ -619,5 +722,6 @@ export async function restoreRepoRunConfig(
       warnings: warning ? [...record.warnings, warning] : record.warnings,
     },
     warning,
+    ...(assetsRevoked ? { assetsRevoked } : {}),
   };
 }

@@ -32,7 +32,8 @@ function agentReplying(output: string, success = true): AgentPort & { configs: E
 
 describe("runDurableWorkflow", () => {
   it("runs a built-in port to completion and reports each turn with its model, bracketed by the hooks", async () => {
-    const agent = agentReplying("labelled it\nTRIAGE_COMPLETE repo=acme/widgets triaged=1 labelled=1 commented=0");
+    // Only the sign-off: nothing for the harness to apply (no GitHub here).
+    const agent = agentReplying("TRIAGE_COMPLETE repo=acme/widgets triaged=1 labelled=1 commented=0");
     const events: string[] = [];
     const wf = await runDurableWorkflow({
       workflow: "issue-triage",

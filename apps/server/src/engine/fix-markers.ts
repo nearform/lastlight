@@ -161,6 +161,13 @@ const MAX_FIELD_CHARS = 160;
 export const MAX_ATTEMPT_LINE_CHARS = 200;
 /** Longest `cause=` clause inside a rendered attempt line. */
 const MAX_RENDERED_CAUSE_CHARS = 110;
+/**
+ * Longest marker body read off a line: every key's field at its clamp, with
+ * room for the key names and spacing. The body is cut to this before any scan,
+ * so the field split and the trailing strip are linear in a bounded string
+ * whatever the agent wrote on the line.
+ */
+export const MAX_MARKER_BODY_CHARS = 4096;
 /** How many `unreproducible=` check names are kept. */
 const MAX_UNREPRODUCIBLE = 6;
 /** How many rendered attempt lines {@link boundAttemptLines} keeps. */
@@ -195,9 +202,17 @@ export function lastMarkerLine(output: string, tag: string): string | null {
     const idx = lines[i].indexOf(needle);
     if (idx < 0) continue;
     // Strip a trailing code fence / emphasis run so a fenced marker parses.
-    return lines[i].slice(idx + needle.length).replace(/[`*_\s]+$/, "").trim();
+    const body = lines[i].slice(idx + needle.length, idx + needle.length + MAX_MARKER_BODY_CHARS);
+    return stripTrailingFence(body).trim();
   }
   return null;
+}
+
+/** `text` without its trailing run of backticks, `*`, `_` and whitespace (one backwards pass). */
+function stripTrailingFence(text: string): string {
+  let end = text.length;
+  while (end > 0 && /[`*_\s]/.test(text[end - 1])) end--;
+  return text.slice(0, end);
 }
 
 /**

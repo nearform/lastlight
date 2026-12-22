@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { noopLogger } from "lastlight-workflow-engine";
 import {
+  adminPasswordProblem,
   ADMIN_SECRET_FILE,
   resolveAdminSecret,
   SecretConfigError,
@@ -93,10 +94,32 @@ describe("webhookSecretProblem", () => {
     [true, "   ", "refused"],
     [true, "CHANGE_ME", "refused"],
     [true, "change-me", "refused"],
+    [true, "your-secret-here", "refused"],
+    [true, "your-webhook-secret", "refused"],
+    [true, "your-secret", "refused"],
+    [true, "generate-a-strong-secret-here", "refused"],
+    [true, "...", "refused"],
     [true, "e2e-webhook-secret", null],
   ] as const)("app=%s secret=%j", (githubAppConfigured, webhookSecret, expected) => {
     const problem = webhookSecretProblem({ githubAppConfigured, webhookSecret });
     if (expected === null) expect(problem).toBeNull();
     else expect(problem).toEqual(expect.any(String));
+  });
+});
+
+describe("adminPasswordProblem", () => {
+  it.each([[undefined], [""]])("unset (%j) is fine: no password login", (value) => {
+    expect(adminPasswordProblem(value)).toBeNull();
+  });
+
+  it.each([["CHANGE_ME"], ["changeme"], ["ChangeMe-please-now-ok"], ["your-password-goes-here"], ["..."], ["a".repeat(15)]])(
+    "refuses %j",
+    (value) => {
+      expect(adminPasswordProblem(value)).toEqual(expect.any(String));
+    },
+  );
+
+  it("accepts a 16-character password", () => {
+    expect(adminPasswordProblem("0123456789abcdef")).toBeNull();
   });
 });

@@ -61,23 +61,6 @@ describe("RunSecrets.create", () => {
     expect(prompt.stringData).toEqual({ prompt: "REVIEW THIS PR" });
   });
 
-  it("carries the agent-context token in the creds Secret so the init can bearer-auth", async () => {
-    const { core, secretsCreated } = fakeCore();
-    const runSecrets = new RunSecrets(core, "ns");
-
-    await runSecrets.create({
-      podLabel,
-      env: { GITHUB_TOKEN: "ghs_x" },
-      promptText: "hi",
-      agentContextToken: "ctx-tok",
-    });
-
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    expect(creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN).toBe("ctx-tok");
-    const prompt = secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt"));
-    expect(prompt.stringData).toEqual({ prompt: "hi" });
-  });
-
   it("best-effort deletes the creds Secret and rethrows if the prompt Secret create fails", async () => {
     // Restores the pre-refactor guarantee: the creds Secret is created first,
     // has no ownerReference yet, no parent Pod, and the reclaim sweep never

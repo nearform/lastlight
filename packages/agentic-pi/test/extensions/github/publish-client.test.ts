@@ -158,3 +158,55 @@ describe("getBranchTip", () => {
     }
   });
 });
+
+describe("publishSignedCommit — path validation", () => {
+  const badPaths = ["../x", "a/../b", "a/./b", "./a", "a//b", "a/", "/etc/passwd", "a\\b", "", "a/..", ".."];
+  for (const bad of badPaths) {
+    for (const side of ["addition", "deletion"] as const) {
+      test(`refuses ${side} path ${JSON.stringify(bad)} before any request`, async () => {
+        const fake = await graphqlServer(OK_COMMIT);
+        try {
+          const client = new GitHubClient(staticAuth, { baseUrl: fake.url });
+          await assert.rejects(
+            client.publishSignedCommit({
+              owner: "o",
+              repo: "r",
+              branch: "b",
+              expectedHeadOid: "deadbeef",
+              headline: "h",
+              additions: side === "addition" ? [{ path: bad, contents: "eA==", status: "A" }] : [],
+              deletions: side === "deletion" ? [{ path: bad }] : [],
+            }),
+            /path/,
+          );
+          assert.equal(fake.bodies.length, 0);
+        } finally {
+          await fake.close();
+        }
+      });
+    }
+  }
+
+  test("accepts nested relative paths and dotfiles", async () => {
+    const fake = await graphqlServer(OK_COMMIT);
+    try {
+      const client = new GitHubClient(staticAuth, { baseUrl: fake.url });
+      await client.publishSignedCommit({
+        owner: "o",
+        repo: "r",
+        branch: "b",
+        expectedHeadOid: "deadbeef",
+        headline: "h",
+        additions: [
+          { path: "src/a/b.ts", contents: "eA==", status: "A" },
+          { path: ".github/workflows/ci.yml", contents: "eA==", status: "M" },
+          { path: "a..b/c...d", contents: "eA==", status: "A" },
+        ],
+        deletions: [{ path: ".env.example" }],
+      });
+      assert.equal(fake.bodies.length, 1);
+    } finally {
+      await fake.close();
+    }
+  });
+});

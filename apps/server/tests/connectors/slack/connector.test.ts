@@ -92,7 +92,8 @@ describe("SlackConnector webhook receiver", () => {
     );
     // Stub the Web API client so nothing hits the network during processing.
     (conn as any).web = {
-      users: { info: async () => ({ user: { name: "alice" } }) },
+      auth: { test: async () => ({ user_id: "UBOT", team_id: "T1" }) },
+      users: { info: async () => ({ user: { name: "alice", team_id: "T1" } }) },
       assistant: { threads: { setStatus: async () => {} } },
       reactions: { add: async () => {} },
       chat: { postMessage: async () => ({ ts: "x" }), update: async () => {} },
@@ -106,6 +107,13 @@ describe("SlackConnector webhook receiver", () => {
     const res = await post(body);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ challenge: "abc123" });
+  });
+
+  it("answers 413 to a correctly signed body over the cap, on both routes", async () => {
+    const body = JSON.stringify({ type: "url_verification", challenge: "x".repeat(1024 * 1024) });
+    expect((await post(body)).status).toBe(413);
+    const res = await app.request("/webhooks/slack/interactions", { method: "POST", headers: headers(body), body });
+    expect(res.status).toBe(413);
   });
 
   it("rejects a request with a bad signature", async () => {
@@ -122,7 +130,7 @@ describe("SlackConnector webhook receiver", () => {
     const body = JSON.stringify({
       type: "event_callback",
       event_id: "Ev1",
-      event: { type: "message", channel: "D1", channel_type: "im", user: "U1", ts: "1.1", text: "hello" },
+      event: { type: "message", channel: "D1", channel_type: "im", user: "U1", team: "T1", ts: "1.1", text: "hello" },
     });
     const res = await post(body);
     expect(res.status).toBe(200);
@@ -140,7 +148,7 @@ describe("SlackConnector webhook receiver", () => {
     const body = JSON.stringify({
       type: "event_callback",
       event_id: "Ev-dup",
-      event: { type: "message", channel: "D1", channel_type: "im", user: "U1", ts: "2.2", text: "once" },
+      event: { type: "message", channel: "D1", channel_type: "im", user: "U1", team: "T1", ts: "2.2", text: "once" },
     });
 
     expect((await post(body)).status).toBe(200);
@@ -183,13 +191,13 @@ describe("SlackConnector webhook receiver", () => {
     const deliver = (event: Record<string, unknown>) =>
       post(JSON.stringify({ type: "event_callback", event_id: `EvC${++n}`, event }));
 
-    const mention = { type: "app_mention", channel: "G1", user: "U1", ts: "10.1", text: "<@UBOT> any open issues?" };
+    const mention = { type: "app_mention", channel: "G1", user: "U1", team: "T1", ts: "10.1", text: "<@UBOT> any open issues?" };
     // Slack sends a channel mention TWICE once message.* is subscribed.
     const mentionAsMessage = { ...mention, type: "message", channel_type: "group" };
-    const reply = { type: "message", channel: "G1", channel_type: "group", user: "U1", ts: "10.2", thread_ts: "10.1", text: "Ok, thanks!" };
+    const reply = { type: "message", channel: "G1", channel_type: "group", user: "U1", team: "T1", ts: "10.2", thread_ts: "10.1", text: "Ok, thanks!" };
 
     beforeEach(() => {
-      (conn as any).web.auth = { test: async () => ({ user_id: "UBOT" }) };
+      (conn as any).web.auth = { test: async () => ({ user_id: "UBOT", team_id: "T1" }) };
     });
 
     it("start() resolves the bot's user id from auth.test", async () => {
@@ -236,6 +244,8 @@ describe("SlackConnector webhook receiver", () => {
 
     it("ignores every channel message when the bot id could not be resolved", async () => {
       (conn as any).web.auth = { test: async () => { throw new Error("invalid_auth"); } };
+      // No home team either, so the workspace comes from the configured team id.
+      (conn as any).slackConfig.allowedWorkspace = "T1";
       await conn.start();
       await deliver(mention);
       await settle();
@@ -341,7 +351,8 @@ describe("SlackConnector webhook receiver", () => {
   const approvePayload = (overrides: Record<string, unknown> = {}) => ({
     type: "block_actions",
     trigger_id: "trig-1",
-    user: { id: "U1" },
+    team: { id: "T1" },
+    user: { id: "U1", team_id: "T1" },
     channel: { id: "C1" },
     message: {
       ts: "100.1",
@@ -379,6 +390,22 @@ describe("SlackConnector webhook receiver", () => {
     expect(actions[0].workflowRunId).toBe("run-xyz");
   });
 
+  it("escapes the clicker's name in the rewritten approval message", async () => {
+    const updates: any[] = [];
+    (conn as any).web.users.info = async () => ({ user: { real_name: "<!channel> <@U9>", team_id: "T1" } });
+    (conn as any).web.chat.update = async (p: any) => { updates.push(p); };
+    conn.onApprovalAction(async () => {});
+    await postInteraction(approvePayload({ trigger_id: "t-esc" }));
+    await settle();
+    expect(updates).toHaveLength(1);
+    const context = updates[0].blocks.at(-1).elements[0].text as string;
+    for (const text of [updates[0].text as string, context]) {
+      expect(text).not.toContain("<!channel>");
+      expect(text).not.toContain("<@U9>");
+      expect(text).toContain("&lt;!channel&gt;");
+    }
+  });
+
   it("routes a reject click with the rejected decision", async () => {
     const actions: any[] = [];
     conn.onApprovalAction(async (a) => { actions.push(a); });
@@ -400,6 +427,103 @@ describe("SlackConnector webhook receiver", () => {
     expect(res.status).toBe(401);
   });
 
+  describe("the workspace an event comes from", () => {
+    const external = { team: "TEXT", user_team: "TEXT" };
+    const dm = (id: string, extra: Record<string, unknown>) =>
+      post(JSON.stringify({
+        type: "event_callback",
+        event_id: id,
+        event: { type: "message", channel: "D1", channel_type: "im", user: "UEXT", ts: `${id}.1`, text: "hi", ...extra },
+      }));
+    const externalClick = (trigger: string) =>
+      approvePayload({ trigger_id: trigger, team: { id: "TEXT" }, user: { id: "UEXT", team_id: "TEXT" } });
+
+    it("refuses a message and an approval click from a user of another workspace (Slack Connect)", async () => {
+      const actions: any[] = [];
+      conn.onApprovalAction(async (a) => { actions.push(a); });
+      await dm("EvX1", external);
+      // `user_team` names the sender's own workspace even when `team` is ours.
+      await dm("EvX2", { team: "T1", user_team: "TEXT" });
+      await postInteraction(externalClick("tx1"));
+      await settle();
+      await settle();
+      expect(events).toHaveLength(0);
+      expect(actions).toHaveLength(0);
+    });
+
+    it("admits another workspace's user only when SLACK_ALLOWED_USERS names them, or the workspace is `*`", async () => {
+      const actions: any[] = [];
+      conn.onApprovalAction(async (a) => { actions.push(a); });
+      (conn as any).config.allowedUsers = ["UEXT"];
+      await dm("EvX3", external);
+      await postInteraction(externalClick("tx2"));
+      await settle();
+      await settle();
+      expect(events).toHaveLength(1);
+      expect(actions).toHaveLength(1);
+
+      (conn as any).config.allowedUsers = [];
+      (conn as any).slackConfig.allowedWorkspace = "*";
+      await dm("EvX4", external);
+      await settle();
+      await settle();
+      expect(events).toHaveLength(2);
+    });
+
+    it("judges a sender without `user_team` by their own team from users.info, never by the event's `team` (messages, mentions, clicks, reactions)", async () => {
+      // The sender's home team as Slack reports it for the user.
+      (conn as any).web.users.info = async ({ user }: { user: string }) =>
+        ({ user: { name: user, team_id: user === "UEXT" ? "TEXT" : "T1" } });
+      const actions: any[] = [];
+      conn.onApprovalAction(async (a) => { actions.push(a); });
+      const reactions: any[] = [];
+      conn.onReactionAction((e) => { reactions.push(e); });
+      const reaction = (id: string, user: string | undefined) =>
+        post(JSON.stringify({
+          type: "event_callback",
+          event_id: id,
+          team_id: "T1",
+          event: { type: "reaction_added", ...(user ? { user } : {}), reaction: "+1", item: { type: "message", channel: "C1", ts: "1.1" }, event_ts: "2.2" },
+        }));
+
+      // `team` names our workspace; the sender is not from it.
+      await dm("EvY1", { team: "T1" });
+      await post(JSON.stringify({
+        type: "event_callback",
+        event_id: "EvY2",
+        event: { type: "app_mention", channel: "C1", user: "UEXT", team: "T1", ts: "EvY2.1", text: "<@UBOT> build" },
+      }));
+      await postInteraction(approvePayload({ trigger_id: "ty1", team: { id: "T1" }, user: { id: "UEXT" } }));
+      await reaction("EvY3", "UEXT");
+      await reaction("EvY4", undefined);
+      await settle();
+      await settle();
+      expect(events).toHaveLength(0);
+      expect(actions).toHaveLength(0);
+      expect(reactions).toHaveLength(0);
+
+      // A sender of our own workspace, the same way, still gets through.
+      await post(JSON.stringify({
+        type: "event_callback",
+        event_id: "EvY5",
+        event: { type: "message", channel: "D1", channel_type: "im", user: "U1", team: "T1", ts: "EvY5.1", text: "hi" },
+      }));
+      await reaction("EvY6", "U1");
+      await settle();
+      await settle();
+      expect(events).toHaveLength(1);
+      expect(reactions).toHaveLength(1);
+    });
+
+    it("refuses everyone when the home workspace is unknown and no team id is configured", async () => {
+      (conn as any).web.auth = { test: async () => { throw new Error("invalid_auth"); } };
+      await dm("EvX5", { team: "T1" });
+      await settle();
+      await settle();
+      expect(events).toHaveLength(0);
+    });
+  });
+
   it("dedupes a retried interaction (same trigger_id) — routes once", async () => {
     const actions: any[] = [];
     conn.onApprovalAction(async (a) => { actions.push(a); });
@@ -411,55 +535,18 @@ describe("SlackConnector webhook receiver", () => {
   });
 });
 
-// Slack → user identity matching (issue #205). resolveUsername prefers the
-// matched GitHub login so a Slack-initiated run attributes to the same person.
-describe("SlackConnector user identity matching", () => {
-  let db: StateDb;
-  let store: StateDb;
-  let conn: SlackConnector;
-
-  function makeConn(profileEmail?: string): SlackConnector {
-    const sm = new SessionManager(db.client);
-    const c = new SlackConnector(
-      { botToken: "xoxb-test", mode: "socket", appToken: "xapp-test", botIdentifier: "", users: store.users } as never,
-      sm,
+// A Slack actor is its Slack username: never matched to a GitHub login by the
+// profile email.
+describe("SlackConnector actor resolution", () => {
+  it("resolves a Slack user to their Slack username", async () => {
+    const db = await makeTestDb();
+    const conn = new SlackConnector(
+      { botToken: "xoxb-test", mode: "socket", appToken: "xapp-test", botIdentifier: "" } as never,
+      new SessionManager(db.client),
     );
-    (c as any).web = {
-      users: {
-        info: async () => ({ user: { name: "slackname", real_name: "Real Name", profile: profileEmail ? { email: profileEmail } : {} } }),
-      },
+    (conn as any).web = {
+      users: { info: async () => ({ user: { name: "slackname", real_name: "Real Name", profile: { email: "dev@corp.com" } } }) },
     };
-    return c;
-  }
-
-  beforeEach(async () => {
-    db = await makeTestDb();
-    store = await makeTestDb();
-  });
-
-  it("returns the GitHub login when the Slack email matches a users row + links the slack id", async () => {
-    await store.users.getOrCreateUserByGithub({ githubId: 5, login: "ghdev", email: "dev@corp.com" });
-    conn = makeConn("dev@corp.com");
-    const resolved = await (conn as any).resolveUsername("U555");
-    expect(resolved).toBe("ghdev");
-    expect((await store.users.findBySlackUserId("U555"))?.login).toBe("ghdev");
-  });
-
-  it("fast-paths an already-linked slack id without needing the email again", async () => {
-    const u = await store.users.getOrCreateUserByGithub({ githubId: 6, login: "linked", email: "l@corp.com" });
-    await store.users.linkSlackUser(u.id, "U666");
-    conn = makeConn(undefined); // no email scope
-    expect(await (conn as any).resolveUsername("U666")).toBe("linked");
-  });
-
-  it("falls back to the Slack username when there's no match", async () => {
-    conn = makeConn("stranger@corp.com");
-    expect(await (conn as any).resolveUsername("U000")).toBe("slackname");
-  });
-
-  it("falls back to the Slack username when the email scope is missing", async () => {
-    await store.users.getOrCreateUserByGithub({ githubId: 7, login: "hidden", email: "h@corp.com" });
-    conn = makeConn(undefined); // users:read.email not granted → no email
-    expect(await (conn as any).resolveUsername("U111")).toBe("slackname");
+    expect(await (conn as any).resolveUsername("U555")).toBe("slackname");
   });
 });

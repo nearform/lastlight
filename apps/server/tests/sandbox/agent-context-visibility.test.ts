@@ -6,24 +6,24 @@ import { tmpdir } from "os";
 import { sandboxFor, type SandboxFactoryOpts } from "#src/sandbox/sandbox.js";
 
 /**
- * `AGENTS.md` must stay VISIBLE to the agent on the `gondolin` backend — the
- * shipped production default, and the one that mounts ONLY `cwd` into the guest.
+ * The agent context must stay VISIBLE to the agent, on every backend — including
+ * `gondolin`, which mounts ONLY `cwd` into the guest.
  *
- * `deliverAgentContext` writes the persona to `hostWorkspaceDir` (the workspace
- * ROOT), while the agent's cwd is the checkout one level below. That looks like
- * it should be invisible on gondolin — and for a SKILL it would be, which is why
- * `stageSkills` copies the bundle under `cwd` (see `skill-staging.test.ts`). It
- * is not, because pi loads context files itself, host-side, by walking UP from
- * `cwd` and inlining them into the system prompt; the agent never reads the file
- * with a tool, so the mount boundary never applies to it. The pi half of that is
- * pinned by `packages/agentic-pi/test/context-file-walk.test.ts`.
+ * The harness no longer writes `AGENTS.md`: it hands the persona to agentic-pi
+ * as text with a notional path, `sandboxPathFor("AGENTS.md")` (the workspace
+ * root), and agentic-pi slots it into pi's context-file walk where a file at
+ * that path would have been found (`withAgentContext`). That walk runs UP from
+ * `cwd` and the text is inlined into the system prompt, so the mount boundary
+ * never applies to it — contrast `stageSkills`, whose SKILL.md the agent reads
+ * with a tool (see `skill-staging.test.ts`). The pi half is pinned by
+ * `packages/agentic-pi/test/context-file-walk.test.ts`.
  *
- * This file pins the half that lives here: the write target is on the walk. If a
- * future change ever moved the agent's cwd out from under `hostWorkspaceDir`, or
- * moved the write somewhere off that chain, every backend would silently lose
- * `security.md` / `rules.md` — no error, no log line, no failing run.
+ * This file pins the half that lives here: the notional path is on the walk —
+ * its directory an ANCESTOR of the agent's cwd, and above the checkout. Off the
+ * walk, agentic-pi would append the persona after the repo's own files instead
+ * of before them, a silent change in what the model reads.
  */
-describe("AGENTS.md placement stays on pi's context-file walk", () => {
+describe("the agent context's notional path stays on pi's context-file walk", () => {
   function opts(): SandboxFactoryOpts {
     return {
       taskId: "t1",
@@ -53,12 +53,13 @@ describe("AGENTS.md placement stays on pi's context-file walk", () => {
       expect(hostAgentCwd).toBe(agentCwd);
       expect(existsSync(hostWorkspaceDir)).toBe(true);
 
-      // The persona's directory is one pi will visit.
+      // The persona's notional path is the workspace root's AGENTS.md…
+      expect(sb.sandboxPathFor("AGENTS.md")).toBe(join(hostWorkspaceDir, "AGENTS.md"));
+      // …in a directory pi will visit.
       expect(ancestorWalk(hostAgentCwd)).toContain(hostWorkspaceDir);
 
       // …and it is genuinely ABOVE the checkout, never inside it: that is what
-      // keeps a repo-write phase's `git add -A` from committing the bot's own
-      // persona file.
+      // places the persona ahead of the repo's own AGENTS.md, as it always was.
       const rel = relative(hostWorkspaceDir, hostAgentCwd);
       expect(rel).not.toBe("");
       expect(rel.startsWith("..")).toBe(false);
@@ -66,11 +67,11 @@ describe("AGENTS.md placement stays on pi's context-file walk", () => {
     });
   }
 
-  it("gondolin: the persona sits OUTSIDE the guest mount, unlike the skill bundle", async () => {
+  it("gondolin: the persona's path sits OUTSIDE the guest mount, unlike the skill bundle", async () => {
     // Not a defect — the contrast IS the mechanism. The skill bundle has to be
     // under `cwd` because the agent `read`s SKILL.md through the sandboxed tool
     // (gondolin's `toGuestPath` throws "path escapes workspace" above `cwd`).
-    // AGENTS.md does not, because it arrives as prompt text.
+    // The persona does not, because it arrives as prompt text.
     const sb = sandboxFor("gondolin", opts());
     const { hostWorkspaceDir, agentCwd } = await sb.provision();
 

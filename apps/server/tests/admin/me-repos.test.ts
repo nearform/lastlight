@@ -24,7 +24,7 @@ import { createAdminRoutes, type AdminConfig } from "#src/admin/routes.js";
 import type { StateDb } from "#src/state/db.js";
 import type { SessionSource } from "#src/admin/sessions.js";
 import { makeTestDb } from "../helpers/state-db.js";
-import { createToken } from "#src/admin/auth.js";
+import { testToken, GITHUB_OAUTH_TEST_CONFIG } from "../helpers/admin-token.js";
 import { resetRuntimeConfigForTests } from "#src/config/config.js";
 
 const SECRET = "test-secret";
@@ -77,8 +77,8 @@ describe("GET /me/repos", () => {
   });
 
   it("returns the sentinel for a password login, which carries no GitHub login", async () => {
-    build({ adminPassword: "hunter2" });
-    const token = createToken(SECRET, "password");
+    build({ adminPassword: "hunter2", ...GITHUB_OAUTH_TEST_CONFIG });
+    const token = testToken(SECRET, "password");
     const { status, body } = await get("/me/repos", token);
     expect(status).toBe(200);
     expect(body.repos).toBeNull();
@@ -89,8 +89,8 @@ describe("GET /me/repos", () => {
     // `teamVisibility.enabled` defaults to false (it needs the App's org
     // `Members: read` re-consent), so an existing deployment sees exactly
     // today's behaviour until an operator turns it on.
-    build({ adminPassword: "hunter2" });
-    const token = createToken(SECRET, "github", "alice");
+    build({ adminPassword: "hunter2", ...GITHUB_OAUTH_TEST_CONFIG });
+    const token = testToken(SECRET, "github", "alice");
     const { status, body } = await get("/me/repos", token);
     expect(status).toBe(200);
     expect(body.repos).toBeNull();
@@ -98,7 +98,7 @@ describe("GET /me/repos", () => {
   });
 
   it("is behind auth like every other admin route", async () => {
-    build({ adminPassword: "hunter2" });
+    build({ adminPassword: "hunter2", ...GITHUB_OAUTH_TEST_CONFIG });
     const { status } = await get("/me/repos");
     expect(status).toBe(401);
   });
@@ -159,8 +159,8 @@ describe("POST /me/repos/resync", () => {
   }
 
   it("rejects a session with no GitHub identity", async () => {
-    build({ adminPassword: "hunter2" });
-    const res = await resync(createToken(SECRET, "password"));
+    build({ adminPassword: "hunter2", ...GITHUB_OAUTH_TEST_CONFIG });
+    const res = await resync(testToken(SECRET, "password"));
     expect(res.status).toBe(400);
   });
 
@@ -169,14 +169,14 @@ describe("POST /me/repos/resync", () => {
     // belongs to (including secret ones). A password-only session has no
     // identity to check an override against, so honouring the param would let
     // any authenticated caller enumerate anyone's membership.
-    build({ adminPassword: "hunter2" });
-    const res = await resync(createToken(SECRET, "password"), "?login=alice");
+    build({ adminPassword: "hunter2", ...GITHUB_OAUTH_TEST_CONFIG });
+    const res = await resync(testToken(SECRET, "password"), "?login=alice");
     expect(res.status).toBe(400);
   });
 
   it("resyncs the session's own login, not the query param's", async () => {
-    build({ adminPassword: "hunter2" });
-    const res = await resync(createToken(SECRET, "github", "bob"), "?login=alice");
+    build({ adminPassword: "hunter2", ...GITHUB_OAUTH_TEST_CONFIG });
+    const res = await resync(testToken(SECRET, "github", "bob"), "?login=alice");
     expect(res.status).toBe(200);
     // teamVisibility is off by default, so this is the fail-open sentinel —
     // the point is that it answered for the SESSION rather than for alice.

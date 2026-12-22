@@ -442,7 +442,7 @@ export function renderEscalationComment(
   if (state.priorAttempts.length > 0) {
     lines.push("What each attempt found:");
     lines.push("");
-    for (const line of state.priorAttempts) lines.push(`- \`${line}\``);
+    for (const line of state.priorAttempts) lines.push(`- ${inlineCode(line)}`);
   } else {
     // A crash never spends an attempt and leaves no marker, so an escalation
     // with an empty journal is a real (if rare) state — say so rather than
@@ -621,4 +621,20 @@ function priorIntervention(context: unknown): PrIntervention | null {
   if (!rec || typeof rec !== "object") return null;
   const at = (rec as Record<string, unknown>).at;
   return typeof at === "string" && at ? (rec as unknown as PrIntervention) : null;
+}
+
+/**
+ * `text` as ONE inline code span that the text cannot close: the fence is one
+ * backtick longer than the longest backtick run inside, padded with a space
+ * when the text starts or ends with a backtick (CommonMark). Control
+ * characters (newlines included) become spaces, since a code span is one line
+ * here. Inside the span `@` mentions and link syntax are inert.
+ */
+export function inlineCode(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  const flat = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
+  const longest = Math.max(0, ...[...flat.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  const pad = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
+  return `${fence}${pad}${flat}${pad}${fence}`;
 }

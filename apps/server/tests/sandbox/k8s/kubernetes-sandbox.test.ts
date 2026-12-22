@@ -23,7 +23,6 @@ vi.mock("#src/logging/logger.js", () => {
 });
 
 import { KubernetesSandbox } from "#src/sandbox/k8s/kubernetes-sandbox.js";
-import { configureWorkflowAssets } from "#src/workflows/loader.js";
 import {
   STRICT_POLICY_NAME,
   OPEN_POLICY_NAME,
@@ -32,7 +31,6 @@ import {
 import { EgressEnsurer } from "#src/sandbox/k8s/egress-ensurer.js";
 import { resetOperatorAllowHosts, setOperatorAllowHosts } from "#src/sandbox/egress-allowlist.js";
 import { SkillBundleRegistry } from "#src/sandbox/k8s/skill-bundle.js";
-import { AgentContextRegistry } from "#src/sandbox/k8s/agent-context-registry.js";
 import { createArtifactStore, artifactStore as sharedArtifactStore } from "#src/sandbox/artifact-store.js";
 import { LocalArtifactBackend } from "#src/sandbox/artifact-backend.js";
 
@@ -139,7 +137,7 @@ function fakeApis(opts: FakeOpts = {}) {
       },
       log: {
         log: vi.fn(async (_n: string, _p: string, _c: string, s: PassThrough) => {
-          for (const line of opts.logLines ?? ['{"type":"agent_end"}']) s.write(line + "\n");
+          for (const line of opts.logLines ?? ['{"type":"agent_end","sessionId":"s1"}']) s.write(line + "\n");
           s.end();
           return { abort() {} };
         }),
@@ -222,7 +220,7 @@ describe("KubernetesSandbox", () => {
       (e) => events.push(e),
     );
     expect(created).toHaveLength(1);
-    expect(events).toContainEqual({ type: "agent_end" });
+    expect(events).toContainEqual({ type: "agent_end", sessionId: "s1" });
 
     // Per-run creds arrive via the pod's own Secret, never as inline env
     // (kubectl-visible) on the pod spec.
@@ -422,6 +420,17 @@ describe("KubernetesSandbox", () => {
       expect(await sbx.usage()).toEqual({ cpuSeconds: 4, peakMemoryBytes: 300 });
     });
 
+    it("keeps only a bounded tail of a command's stdout", async () => {
+      const many = Array.from({ length: 600 }, (_, i) => `${String(i).padStart(4, "0")}${"y".repeat(1000)}`);
+      const { apis } = fakeApis({ logLines: [...many, marker(2_000_000, 300)] });
+      const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
+      await sbx.provision();
+      const res = await sbx.runCommand("t1", "true", { cwd: "/w", timeoutSeconds: 30 } as any);
+      expect(res.stdout.length).toBe(256 * 1024);
+      expect(res.stdout.endsWith(`0599${"y".repeat(1000)}\n`)).toBe(true);
+      expect(res.stdout).not.toContain("0000yyy");
+    });
+
     it("counts only a marker that ENDS the stream — an earlier one is the workload's output, passed through", async () => {
       const forged = marker(999_000_000, 1);
       const { apis } = fakeApis({ logLines: ["a", forged, "b", marker(2_000_000, 300)] });
@@ -462,7 +471,7 @@ describe("KubernetesSandbox", () => {
     });
 
     it("keeps the marker out of the agent's event stream", async () => {
-      const { apis } = fakeApis({ logLines: ['{"type":"agent_end"}', marker(1_000_000, 100)] });
+      const { apis } = fakeApis({ logLines: ['{"type":"agent_end","sessionId":"s1"}', marker(1_000_000, 100)] });
       const sbx = new KubernetesSandbox(factoryOpts, cfg(apis));
       await sbx.provision();
       const events: unknown[] = [];
@@ -472,7 +481,7 @@ describe("KubernetesSandbox", () => {
         { model: "anthropic/claude-sonnet-4-6", agentCwd: "/home/agent/workspace", timeoutSeconds: 60, gateTimeoutSeconds: 30 } as any,
         (e) => events.push(e),
       );
-      expect(events).toEqual([{ type: "agent_end" }]);
+      expect(events).toEqual([{ type: "agent_end", sessionId: "s1" }]);
       expect(await sbx.usage()).toEqual({ cpuSeconds: 1, peakMemoryBytes: 100 });
     });
   });
@@ -931,151 +940,50 @@ describe("KubernetesSandbox PVC workspace (pre-clone)", () => {
   });
 });
 
-describe("KubernetesSandbox (agent-context delivery — HTTP init-fetch, nearform#240)", () => {
+describe("KubernetesSandbox (agent-context delivery — the stdin frame)", () => {
   const pre = { owner: "acme", repo: "web", branch: "feature/x", token: "ghs_x" };
-  let ctxRoot: string;
 
-  afterEach(() => {
-    configureWorkflowAssets();
-    if (ctxRoot) rmSync(ctxRoot, { recursive: true, force: true });
-  });
-
-  it("registers the context, wires the init + creds token, keeps the prompt Secret " +
-    "clean, and evicts on dispose", async () => {
-    ctxRoot = mkdtempSync(join(tmpdir(), "ll-agent-ctx-"));
-    mkdirSync(join(ctxRoot, "agent-context"), { recursive: true });
-    writeFileSync(join(ctxRoot, "agent-context", "persona.md"), "BE HELPFUL");
-    configureWorkflowAssets({ builtInRoot: ctxRoot });
-
+  async function runWith(extra: Record<string, unknown>) {
     const { apis, created, secretsCreated } = fakeApis();
-    const agentContextRegistry = new AgentContextRegistry();
     const sbx = new KubernetesSandbox(
-      {
-        taskId: "t1",
-        egress: { unrestricted: false, hosts: [] },
-        env: {},
-        stateDir: "/tmp",
-        timeoutSeconds: 60,
-      } as any,
-      cfg(apis, { agentContextRegistry }),
+      { taskId: "t1", egress: { unrestricted: false, hosts: [] }, env: {}, stateDir: "/tmp", timeoutSeconds: 60 } as any,
+      cfg(apis),
     );
     await sbx.provision(pre as any);
     await sbx.runAgent(
       "t1",
       "hello",
-      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web" } as any,
+      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web", ...extra } as any,
       () => {},
     );
-
-    // The resolved text is served over the route, gated by a per-run token that
-    // rides the creds Secret — NOT stuffed into the prompt Secret as an `agents`
-    // key any more.
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    const token = creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN;
-    expect(token).toBeTruthy();
-    expect(agentContextRegistry.get(token)).toBe("BE HELPFUL");
-
-    const promptSecret = secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt"));
-    expect(promptSecret.stringData.agents).toBeUndefined();
-
-    const pod = created[0];
-    const promptVol = pod.spec.volumes.find((v: any) => v.name === "prompt");
-    expect(promptVol.secret.items).toEqual([{ key: "prompt", path: "prompt" }]);
-
-    // The agent-context init fetches the route and writes AGENTS.md into the
-    // workspace ROOT (never cwd-relative — a pre-cloned run's cwd is
-    // `WORKSPACE_DIR/<repo>`, so a cwd-relative write would land inside the repo
-    // tree and a repo-write phase would commit the bot's AGENTS.md).
-    const initCtx = pod.spec.initContainers.find((c: any) => c.name === "agent-context");
-    expect(initCtx).toBeDefined();
-    const initScript: string = initCtx.command[2];
-    expect(initScript).toContain("/internal/agent-context");
-    expect(initScript).toContain("Authorization: Bearer $LASTLIGHT_AGENT_CONTEXT_TOKEN");
-    expect(initScript).toContain("-o /home/agent/workspace/AGENTS.md");
-    // creds Secret's envFrom is attached so the token env resolves.
-    expect(initCtx.envFrom).toContainEqual({ secretRef: { name: creds.metadata.name } });
-
-    // The runAgent script no longer copies AGENTS.md itself.
-    const script: string = pod.spec.containers[0].command[2];
-    expect(script).not.toContain("AGENTS.md");
-
     await sbx.dispose();
-    expect(agentContextRegistry.get(token)).toBeUndefined();
-  });
-
-  it("adds no agent-context init/token when the resolved context is empty", async () => {
-    ctxRoot = mkdtempSync(join(tmpdir(), "ll-agent-ctx-empty-"));
-    configureWorkflowAssets({ builtInRoot: ctxRoot }); // no agent-context/ subdir at all
-
-    const { apis, created, secretsCreated } = fakeApis();
-    const agentContextRegistry = new AgentContextRegistry();
-    const sbx = new KubernetesSandbox(
-      {
-        taskId: "t1",
-        egress: { unrestricted: false, hosts: [] },
-        env: {},
-        stateDir: "/tmp",
-        timeoutSeconds: 60,
-      } as any,
-      cfg(apis, { agentContextRegistry }),
-    );
-    await sbx.provision(pre as any);
-    await sbx.runAgent(
-      "t1",
-      "hello",
-      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web" } as any,
-      () => {},
-    );
-
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    expect(creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN).toBeUndefined();
     const pod = created[0];
-    expect((pod.spec.initContainers ?? []).some((c: any) => c.name === "agent-context")).toBe(false);
-    const promptSecret = secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt"));
-    expect(promptSecret.stringData.agents).toBeUndefined();
-    const promptVol = pod.spec.volumes.find((v: any) => v.name === "prompt");
-    expect(promptVol.secret.items).toEqual([{ key: "prompt", path: "prompt" }]);
+    return {
+      pod,
+      prompt: secretsCreated.find((s: any) => s.metadata.name.endsWith("-prompt")).stringData.prompt as string,
+      creds: secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds")).stringData as Record<string, string>,
+      script: pod.spec.containers[0].command[2] as string,
+    };
+  }
+
+  it("carries the run's agent context in the prompt file's frame — no init container, no token, no workspace file", async () => {
+    const agentContext = { path: "/home/agent/workspace/AGENTS.md", content: "OPERATOR SECURITY RULES\n\n---\n\nREPO CONVENTIONS" };
+    const { pod, prompt, creds, script } = await runWith({ agentContext });
+
+    const nl = prompt.indexOf("\n");
+    expect(JSON.parse(prompt.slice(0, nl))).toEqual({ agentContext });
+    expect(prompt.slice(nl + 1)).toBe("hello");
+    expect(script).toContain("--stdin-secrets");
+    expect(script).not.toContain("AGENTS.md");
+    expect(Object.keys(creds).some((k) => k.includes("AGENT_CONTEXT"))).toBe(false);
+    // The clone, and the prompt-init copy of the prompt Secret; no agent-context fetch.
+    expect((pod.spec.initContainers ?? []).map((c: any) => c.name)).toEqual(["clone", "prompt-init"]);
   });
 
-  /**
-   * The kubernetes half of issue #180: a run whose target repo contributed
-   * `agent-context/*.md` must serve the SAME composed text the host-shared
-   * backends write to disk. The orchestrator hands it over through
-   * `setAgentContext`; the adapter must use it verbatim rather than re-composing
-   * from the module-level layers, which know nothing about a per-run repo layer.
-   */
-  it("serves the agent context the orchestrator resolved for the run, not the module-level one", async () => {
-    ctxRoot = mkdtempSync(join(tmpdir(), "ll-agent-ctx-run-"));
-    mkdirSync(join(ctxRoot, "agent-context"), { recursive: true });
-    writeFileSync(join(ctxRoot, "agent-context", "security.md"), "OPERATOR SECURITY RULES");
-    configureWorkflowAssets({ builtInRoot: ctxRoot });
-
-    const { apis, secretsCreated } = fakeApis();
-    const agentContextRegistry = new AgentContextRegistry();
-    const sbx = new KubernetesSandbox(
-      {
-        taskId: "t1",
-        egress: { unrestricted: false, hosts: [] },
-        env: {},
-        stateDir: "/tmp",
-        timeoutSeconds: 60,
-      } as any,
-      cfg(apis, { agentContextRegistry }),
-    );
-    // What a per-run resolver produces for a repo that ADDED a file: the
-    // operator's rules plus the repo's own, never the repo replacing them.
-    sbx.setAgentContext("OPERATOR SECURITY RULES\n\n---\n\nREPO CONVENTIONS");
-    await sbx.provision(pre as any);
-    await sbx.runAgent(
-      "t1",
-      "hello",
-      { model: "openai/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace/web" } as any,
-      () => {},
-    );
-
-    const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
-    const token = creds.stringData.LASTLIGHT_AGENT_CONTEXT_TOKEN;
-    expect(agentContextRegistry.get(token)).toBe("OPERATOR SECURITY RULES\n\n---\n\nREPO CONVENTIONS");
+  it("frames the agent context beside the pi secrets in one line", async () => {
+    const agentContext = { path: "/home/agent/workspace/AGENTS.md", content: "RULES" };
+    const { prompt } = await runWith({ agentContext, piSecrets: { DOCS_KEY: "v" } });
+    expect(JSON.parse(prompt.slice(0, prompt.indexOf("\n")))).toEqual({ env: { DOCS_KEY: "v" }, agentContext });
   });
 });
 
@@ -1159,7 +1067,7 @@ describe("KubernetesSandbox (creds + workspace + prompt)", () => {
         ]);
       }
 
-      expect(events).toContainEqual({ type: "agent_end" });
+      expect(events).toContainEqual({ type: "agent_end", sessionId: "s1" });
 
       await sbx.dispose();
       expect(deleted).toContain(pod.metadata.name);
@@ -1359,6 +1267,14 @@ describe("KubernetesSandbox artifact upload", () => {
         cfg(apis, { namespace: "ns-artifacts", artifactStore }),
       );
       await sbx.provision();
+      // The token resolves while the agent pod exists (its exit hook uploads then).
+      const resolvedWhilePodRan: Array<string | undefined> = [];
+      const createPod = apis.core.createNamespacedPod;
+      apis.core.createNamespacedPod = vi.fn(async (arg: any) => {
+        const c = secretsCreated.find((x: any) => x.metadata.name.endsWith("-creds"));
+        resolvedWhilePodRan.push(artifactStore.resolve(c.stringData.LASTLIGHT_ARTIFACT_TOKEN));
+        return createPod(arg);
+      });
 
       await sbx.runAgent(
         "t1",
@@ -1370,7 +1286,9 @@ describe("KubernetesSandbox artifact upload", () => {
       const creds = secretsCreated.find((s: any) => s.metadata.name.endsWith("-creds"));
       const token = creds.stringData.LASTLIGHT_ARTIFACT_TOKEN;
       expect(token).toBeTruthy();
-      expect(artifactStore.resolve(token)).toBe("t1");
+      expect(resolvedWhilePodRan).toEqual(["t1"]);
+      // The turn is over once its pod has ended: the token no longer resolves.
+      expect(artifactStore.resolve(token)).toBeUndefined();
 
       // Script no longer starts with a bare `exec` — a post-run upload step
       // must run after the agent, so the agent's own exit code ($?) can be
@@ -1390,6 +1308,45 @@ describe("KubernetesSandbox artifact upload", () => {
     },
   );
 
+  it("a later turn's token replaces the earlier one in the registry at once, and dispose leaves none", async () => {
+    const { apis, secretsCreated } = fakeApis();
+    const artifactStore = createArtifactStore(new LocalArtifactBackend(() => "/tmp/artifact-test"));
+    const skillRegistry = new SkillBundleRegistry();
+    const src = mkdtempSync(join(tmpdir(), "k8s-turn-skills-"));
+    const skillSrc = join(src, "pr-review");
+    mkdirSync(skillSrc, { recursive: true });
+    writeFileSync(join(skillSrc, "SKILL.md"), "# pr-review");
+    try {
+      const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { namespace: "ns-turns", artifactStore, skillRegistry }));
+      await sbx.provision();
+      const turn = async () => {
+        const dirs = sbx.stageSkills("pr-review", [skillSrc]);
+        await sbx.runAgent(
+          "t1",
+          "hello",
+          { model: "anthropic/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace", skillDirs: dirs } as any,
+          () => {},
+        );
+        const creds = secretsCreated.filter((x: any) => x.metadata.name.endsWith("-creds")).at(-1);
+        return { artifact: creds.stringData.LASTLIGHT_ARTIFACT_TOKEN, skill: creds.stringData.LASTLIGHT_SKILL_TOKEN };
+      };
+      const t1 = await turn();
+      const t2 = await turn();
+      expect(t2.artifact).not.toBe(t1.artifact);
+      expect(t2.skill).not.toBe(t1.skill);
+      expect(artifactStore.resolve(t1.artifact)).toBeUndefined();
+      expect(skillRegistry.get(t1.skill)).toBeUndefined();
+      expect(artifactStore.resolve(t2.artifact)).toBeUndefined();
+      expect(skillRegistry.get(t2.skill)).toBeDefined();
+
+      await sbx.dispose();
+      expect(artifactStore.resolve(t2.artifact)).toBeUndefined();
+      expect(skillRegistry.get(t2.skill)).toBeUndefined();
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+    }
+  });
+
   it("runCommand mints no artifact token: no LASTLIGHT_ARTIFACT_TOKEN in creds", async () => {
     const { apis, secretsCreated } = fakeApis();
     const artifactStore = createArtifactStore(new LocalArtifactBackend(() => "/tmp/artifact-test"));
@@ -1404,6 +1361,27 @@ describe("KubernetesSandbox artifact upload", () => {
     expect(creds.stringData.LASTLIGHT_ARTIFACT_TOKEN).toBeUndefined();
   });
 
+  it("a command pod after an agent turn gets no artifact token, and the turn's token no longer resolves", async () => {
+    const { apis, secretsCreated } = fakeApis();
+    const artifactStore = createArtifactStore(new LocalArtifactBackend(() => "/tmp/artifact-test"));
+    const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { namespace: "ns-artifacts-after", artifactStore }));
+    await sbx.provision();
+    await sbx.runAgent(
+      "t1",
+      "hello",
+      { model: "anthropic/x", timeoutSeconds: 60, gateTimeoutSeconds: 900, sandboxEnv: {}, agentCwd: "/home/agent/workspace" } as any,
+      () => {},
+    );
+    const agentToken = secretsCreated.filter((x: any) => x.metadata.name.endsWith("-creds")).at(-1).stringData
+      .LASTLIGHT_ARTIFACT_TOKEN;
+    expect(agentToken).toBeTruthy();
+    await sbx.runCommand("t1", "true", { cwd: "/w", timeoutSeconds: 30 } as any);
+    const cmdCreds = secretsCreated.filter((x: any) => x.metadata.name.endsWith("-creds")).at(-1);
+    expect(cmdCreds.stringData.LASTLIGHT_ARTIFACT_TOKEN).toBeUndefined();
+    expect(artifactStore.resolve(agentToken)).toBeUndefined();
+    await sbx.dispose();
+  });
+
   it(
     "defaults to the module artifactStore singleton when none is injected — " +
       "the same instance the /internal/sandbox-artifacts route resolves against",
@@ -1415,6 +1393,13 @@ describe("KubernetesSandbox artifact upload", () => {
       // throwaway per-instance store.
       const sbx = new KubernetesSandbox(factoryOpts, cfg(apis, { namespace: "ns-artifacts-default" }));
       await sbx.provision();
+      let resolvedWhilePodRan: string | undefined;
+      const createPod = apis.core.createNamespacedPod;
+      apis.core.createNamespacedPod = vi.fn(async (arg: any) => {
+        const c = secretsCreated.find((x: any) => x.metadata.name.endsWith("-creds"));
+        resolvedWhilePodRan = sharedArtifactStore.resolve(c.stringData.LASTLIGHT_ARTIFACT_TOKEN);
+        return createPod(arg);
+      });
 
       await sbx.runAgent(
         "t1",
@@ -1431,7 +1416,8 @@ describe("KubernetesSandbox artifact upload", () => {
       // this resolves to `undefined` and the test fails. `register` keys on
       // `this.opts.taskId` (the constructor's `factoryOpts.taskId`, "t1"),
       // not the `taskId` arg passed to `runAgent`.
-      expect(sharedArtifactStore.resolve(token)).toBe("t1");
+      expect(resolvedWhilePodRan).toBe("t1");
+      expect(sharedArtifactStore.resolve(token)).toBeUndefined();
 
       await sbx.dispose();
       expect(sharedArtifactStore.resolve(token)).toBeUndefined();

@@ -12,6 +12,7 @@
  * `onEvent` and/or `onWarn` callback if you want to observe live.
  */
 
+import type { AgentContext } from "./agent-context.js";
 import type { RunConfig } from "./args.js";
 import { type ProviderEndpointOverrides, validateProviderOverrides } from "./providers.js";
 import { type CommandPolicy, validateCommandPolicy } from "./command-policy.js";
@@ -267,6 +268,15 @@ export interface RunOptions {
    * unset fails that server, not the run.
    */
   piEnv?: Record<string, string>;
+  /**
+   * The host's agent context (persona + rules), injected into the system
+   * prompt where pi's context-file walk would have found a file at `path`
+   * (default `<parent of cwd>/AGENTS.md`); a file the walk finds in that
+   * directory is replaced. The checkout's own `AGENTS.md` / `CLAUDE.md` still
+   * load. Unset or empty ⇒ nothing is injected. CLI equivalent: the
+   * `--stdin-secrets` frame's `agentContext`.
+   */
+  agentContext?: AgentContext;
 
   // ── Observability hooks ─────────────────────────────────────────
   /**
@@ -492,6 +502,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       : undefined,
     piConfig: options.piConfig ? validatePiRunConfig(options.piConfig, "piConfig") : undefined,
     piEnv: options.piEnv,
+    agentContext: options.agentContext,
   };
 
   const collector = new CollectorSink(options.onEvent);

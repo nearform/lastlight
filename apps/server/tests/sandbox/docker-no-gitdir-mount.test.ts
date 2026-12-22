@@ -69,7 +69,7 @@ describe("DockerSandbox.create — a .git pointer file adds no mount", () => {
   for (const [name, mount] of modes) {
     it(`mounts only the workspace and the package cache (${name} mode)`, async () => {
       const manager = new DockerSandbox({ imageName: "img", env: {} });
-      await manager.create({ taskId: "task-1", worktreePath: workDir, workspaceMount: mount() });
+      await manager.create({ taskId: "task-1", worktreePath: workDir, workspaceMount: mount(), pkgCache: { owner: "acme" } });
       const mounts = mountArgs();
       expect(mounts).toHaveLength(2);
       expect(mounts.some((m) => m.includes("/cache"))).toBe(true);

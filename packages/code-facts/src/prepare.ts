@@ -56,15 +56,33 @@
  * the first thing in `pr-review` that could. Neither of the two reasons above
  * needs the scripts — an `extends` resolves off files on disk — so they are
  * disabled unless a caller asks, and the answer is recorded in `env.json`.
+ *
+ * ── The typecheck runs the vendored compiler unless the tree is trusted ──────
+ *
+ * `--typecheck` used to run `node_modules/typescript/bin/tsc` from the tree,
+ * which a pull request can commit: on a fork head that is the author's code
+ * running under the operator. By default it now runs the compiler this package
+ * ships (`compilerPaths()`, resolved from this module, never from the tree —
+ * the same rule the fact engine follows) against the tree's `tsconfig.json`,
+ * and records in `degraded[]` that the diagnostics are that compiler's, not
+ * the repo's pinned one. The repo's own `tsc` runs only for a caller that says
+ * the tree is trusted (`trustTree`, `--trust-tree`: a head pushed by someone
+ * with write access to the base repository), and never while
+ * `LASTLIGHT_FACTS_UNTRUSTED_TREE=1` is set, which a harness sets for a fork.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isAlias, isMap, isScalar, parseDocument, visit } from "yaml";
 
 import { DEFAULT_REPORT_CANDIDATES } from "./coverage.js";
 import { repoSlug } from "./git.js";
 import { noopLogger, type LoggerPort } from "./log.js";
 import { ProbeEnvSchema, type DegradedEntry, type ProbeEnv } from "./schema.js";
+import { compilerPaths } from "./tsgo.js";
+
+/** Set by a harness for a head that is not the base repository's own branch: forces {@link PrepareOptions.trustTree} off. */
+export const UNTRUSTED_TREE_ENV = "LASTLIGHT_FACTS_UNTRUSTED_TREE";
 
 /** How many `tsc` diagnostics reach `env.json` before the list is truncated. */
 export const MAX_TYPECHECK_DIAGNOSTICS = 100;
@@ -155,7 +173,12 @@ export const PACKAGE_MANAGERS: PackageManagerSpec[] = [
     lockfiles: ["pnpm-lock.yaml"],
     strict: ["install", "--frozen-lockfile"],
     loose: ["install", "--no-frozen-lockfile"],
-    ignoreScripts: ["--ignore-scripts"],
+    // `--ignore-pnpmfile`: pnpm otherwise `require`s the repo's `.pnpmfile.cjs`
+    // (and any `pnpmfile` / `global-pnpmfile` a config names) during resolution.
+    // `manage-package-manager-versions=false`: pnpm otherwise downloads and
+    // runs the pnpm version `packageManager` names, from the registry the
+    // repo's `.npmrc` may point anywhere.
+    ignoreScripts: ["--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false"],
   },
   {
     id: "yarn",
@@ -165,8 +188,11 @@ export const PACKAGE_MANAGERS: PackageManagerSpec[] = [
     // ignores the flag (it has no immutable mode to turn off), which is the
     // behaviour we want on that side too.
     loose: ["install", "--no-immutable"],
-    // Yarn 1 takes `--ignore-scripts`; Berry does not (it is `enableScripts`
-    // config). `envFor` sets `YARN_ENABLE_SCRIPTS=false`, which covers both.
+    // Per flavour — see {@link yarnScriptFlags}. Measured with yarn 1.22.22
+    // and 4.5.3: neither `YARN_ENABLE_SCRIPTS=false` nor
+    // `npm_config_ignore_scripts` stops the ROOT package's own `postinstall`
+    // on either; yarn 1 needs `--ignore-scripts` (which berry rejects) and
+    // berry needs `--mode=skip-build` (which yarn 1 silently ignores).
     ignoreScripts: [],
   },
   {
@@ -226,12 +252,97 @@ export function detectPackageManager(repo: string): PackageManagerId | null {
 }
 
 /**
+ * Yarn's "no scripts" flag depends on which yarn runs. Berry only when the repo
+ * pins `yarn@2+` in `packageManager` (corepack then runs berry); anything else
+ * gets yarn 1's flag. A wrong guess fails closed: berry REJECTS
+ * `--ignore-scripts`, so the install fails and says so, while the opposite
+ * mistake (yarn 1 given `--mode`) would run the scripts.
+ */
+export function yarnScriptFlags(repo: string): string[] {
+  try {
+    const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { packageManager?: unknown };
+    const match = typeof pkg.packageManager === "string" ? /^yarn@(\d+)\./.exec(pkg.packageManager.trim()) : null;
+    if (match && Number(match[1]) >= 2) return ["--mode=skip-build"];
+  } catch {
+    // Unreadable package.json: the classic flag, the fail-closed side.
+  }
+  return ["--ignore-scripts"];
+}
+
+/**
+ * Why the repo's yarn configuration would load its own code into the install,
+ * or `null`. Berry `require`s every `.yarnrc.yml` `plugins:` entry, and no
+ * flag or environment variable turns that off, so such a tree is not installed
+ * with scripts off. (`yarnPath` / yarn 1's `yarn-path` is neutralised by
+ * `YARN_IGNORE_PATH=1` in {@link envFor} instead, so it does not refuse.)
+ */
+export function yarnRepoCodeReason(repo: string): string | null {
+  const rc = join(repo, ".yarnrc.yml");
+  if (!existsSync(rc)) return null;
+  let text: string;
+  try {
+    text = readFileSync(rc, "utf8");
+  } catch {
+    return "its .yarnrc.yml could not be read, so whether it loads plugins is unknown";
+  }
+  return yarnrcPluginsReason(text);
+}
+
+/** The largest `.yarnrc.yml` read; a bigger one is refused unread. */
+const MAX_YARNRC_BYTES = 64 * 1024;
+
+/**
+ * Yarn berry reads `.yarnrc.yml` with js-yaml (failsafe schema, last duplicate
+ * key wins), or with its legacy grammar when the file opens with the
+ * `# yarn lockfile v1` header. So the file is PARSED here, never matched line
+ * by line: a flow mapping, a quoted or escaped key, an explicit `? plugins`
+ * key all declare plugins to yarn. Anything this parse could read differently
+ * from yarn's, or cannot read at all, refuses: the legacy header, a parse
+ * error, a duplicate key, an anchor, alias or merge key, a mapping key that is
+ * not a scalar, a top level that is not a mapping. Only a top-level `plugins` that is an empty list passes.
+ */
+export function yarnrcPluginsReason(text: string): string | null {
+  const unknown = (why: string) =>
+    `its .yarnrc.yml ${why}, so whether yarn loads plugins from it is unknown`;
+  if (Buffer.byteLength(text, "utf8") > MAX_YARNRC_BYTES) return unknown(`is over ${MAX_YARNRC_BYTES} bytes`);
+  if (/^(#.*(\r?\n))*?#\s+yarn\s+lockfile\s+v1\r?\n/i.test(text)) {
+    return unknown("uses yarn's legacy grammar");
+  }
+  const doc = parseDocument(text, { uniqueKeys: true, merge: false });
+  if (doc.errors.length > 0) return unknown("does not parse as YAML");
+  let tricky = false;
+  visit(doc, {
+    Node: (_key, node) => {
+      if (node.anchor || isAlias(node)) tricky = true;
+      if (isMap(node)) {
+        // A collection key (`? [plugins]`) is stringified differently by this
+        // parser and by yarn's js-yaml, which reads it as `plugins`: refuse
+        // any key that is not a plain scalar.
+        for (const pair of node.items) {
+          if (!isScalar(pair.key) || pair.key.value === "<<") tricky = true;
+        }
+      }
+      return tricky ? visit.BREAK : undefined;
+    },
+  });
+  if (tricky) return unknown("uses anchors, aliases, merge keys or a non-scalar key");
+  const contents = doc.contents;
+  if (contents === null || (isScalar(contents) && contents.value === null)) return null;
+  if (!isMap(contents)) return unknown("is not a mapping at the top level");
+  const value: unknown = doc.toJS({ maxAliasCount: 0 });
+  const plugins = (value as Record<string, unknown>).plugins;
+  if (!Object.prototype.hasOwnProperty.call(value, "plugins")) return null;
+  if (Array.isArray(plugins) && plugins.length === 0) return null;
+  return "its .yarnrc.yml declares `plugins:`, which yarn loads as code during the install";
+}
+
+/**
  * The install's environment.
  *
- * `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` cover the two managers
- * whose flag form is missing or version-dependent, so the guarantee does not
- * rest on which yarn a repo pinned. `CI=1` stops interactive prompts from
- * hanging a phase to its timeout.
+ * `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` back up the flags
+ * (they cover dependencies' scripts; the ROOT package's own `postinstall`
+ * needs yarn's flag, see `yarnScriptFlags`). `CI=1` stops interactive prompts
+ * from hanging a phase to its timeout.
  *
  * **`COREPACK_ENABLE_DOWNLOAD_PROMPT=0` was measured, not anticipated.** The
  * first corpus case this ran against — `cal-com-10600`, a yarn 3.4.1 monorepo —
@@ -256,6 +367,17 @@ export function envFor(lifecycleScripts: boolean): NodeJS.ProcessEnv {
   if (!lifecycleScripts) {
     env.npm_config_ignore_scripts = "true";
     env.YARN_ENABLE_SCRIPTS = "false";
+    // Repository config that runs code even with scripts off. npm and pnpm
+    // rank `npm_config_*` above a project `.npmrc`; yarn honours
+    // `YARN_IGNORE_PATH` over a repo's `yarnPath` / `yarn-path` (both majors,
+    // measured); corepack otherwise reads `COREPACK_*` keys from a repo's
+    // `.corepack.env`, which can allow a `packageManager` download URL.
+    env.npm_config_git = "git";
+    env.npm_config_script_shell = "/bin/sh";
+    env.npm_config_node_options = "";
+    env.YARN_IGNORE_PATH = "1";
+    env.COREPACK_ENV_FILE = "0";
+    env.COREPACK_ENABLE_UNSAFE_CUSTOM_URLS = "0";
   }
   return env;
 }
@@ -266,8 +388,17 @@ export interface PrepareOptions {
   install?: boolean;
   /** Let the tree's own `postinstall` etc. run. Off by default — see the header. */
   lifecycleScripts?: boolean;
-  /** Run the repo's `tsc --noEmit` for per-line diagnostics. */
+  /** Run `tsc --noEmit` over the tree for per-line diagnostics. */
   typecheck?: boolean;
+  /**
+   * The tree's head was pushed by someone with write access to the base
+   * repository, so its own `node_modules/typescript` may run. Off by default:
+   * the compiler this package ships runs instead. Ignored while
+   * {@link UNTRUSTED_TREE_ENV} is `1`.
+   */
+  trustTree?: boolean;
+  /** Test seam: the vendored compiler's executable (default: `compilerPaths().executable`). */
+  vendoredCompiler?: () => string | null;
   /** Run a coverage command so the `tests` family has an input. */
   coverage?: boolean;
   /** Explicit coverage command, run through `sh -c`. Beats script detection. */
@@ -331,9 +462,15 @@ export function prepareTree(options: PrepareOptions): ProbeEnv {
     // `workspace: per-target-reuse` and the cross-run refresh is deliberately
     // `git clean -fdx -e node_modules`, so dependencies survive.
     install = "already-present";
+  } else if (!lifecycleScripts && packageManager === "yarn" && yarnRepoCodeReason(repo) !== null) {
+    install = "failed";
+    degraded.push({
+      extractor: "prepare",
+      reason: `the install was REFUSED with lifecycle scripts off: ${yarnRepoCodeReason(repo)} — dependencies are absent, so a package-extending tsconfig will not resolve. NOTHING downstream may read a thin result as "nothing to find"`,
+    });
   } else {
     const spec = PACKAGE_MANAGERS.find((candidate) => candidate.id === packageManager)!;
-    const scriptFlags = lifecycleScripts ? [] : spec.ignoreScripts;
+    const scriptFlags = lifecycleScripts ? [] : spec.id === "yarn" ? yarnScriptFlags(repo) : spec.ignoreScripts;
     const env = envFor(lifecycleScripts);
     const timeoutMs = options.installTimeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
     const at = Date.now();
@@ -373,7 +510,50 @@ export function prepareTree(options: PrepareOptions): ProbeEnv {
   // ── typecheck ──────────────────────────────────────────────────────────────
   let typecheck: ProbeEnv["typecheck"] = "skipped";
   const typecheckDiagnostics: ProbeEnv["typecheckDiagnostics"] = [];
-  if (options.typecheck === true) {
+  const trusted = options.trustTree === true && process.env[UNTRUSTED_TREE_ENV] !== "1";
+  if (options.typecheck === true && !trusted) {
+    // Never a compiler out of the tree: the one this package ships, over the
+    // tree's tsconfig. tsc reads type declarations under node_modules; it
+    // executes nothing from them.
+    const hasConfig = existsSync(join(repo, "tsconfig.json"));
+    const compiler = hasConfig ? (options.vendoredCompiler ?? (() => compilerPaths().executable))() : null;
+    if (!hasConfig || !compiler) {
+      typecheck = "unavailable";
+      degraded.push({
+        extractor: "prepare",
+        reason: !hasConfig
+          ? "no tsconfig.json at the repo root, so no local typecheck was run — this is NOT a clean typecheck"
+          : "the compiler this package ships could not be found, and the tree is not trusted to supply its own, so no local typecheck was run — this is NOT a clean typecheck",
+      });
+    } else {
+      const at = Date.now();
+      const result = exec(compiler, ["--noEmit", "--pretty", "false", "-p", join(repo, "tsconfig.json")], {
+        cwd: repo,
+        timeoutMs: options.typecheckTimeoutMs ?? DEFAULT_TYPECHECK_TIMEOUT_MS,
+        env: envFor(lifecycleScripts),
+      });
+      durations.typecheck = Date.now() - at;
+      degraded.push({
+        extractor: "prepare",
+        reason:
+          "the tree is not trusted to run its own compiler, so the typecheck ran the compiler this package ships — its diagnostics may differ from the repo's pinned typescript",
+      });
+      if (result.timedOut || result.spawnError) {
+        typecheck = "failed";
+        degraded.push({ extractor: "prepare", reason: `the local typecheck ${why(result)}` });
+      } else {
+        const all = parseTscDiagnostics(result.stdout + result.stderr);
+        typecheckDiagnostics.push(...all.slice(0, MAX_TYPECHECK_DIAGNOSTICS));
+        typecheck = all.length > 0 ? "errors" : "clean";
+        if (all.length > MAX_TYPECHECK_DIAGNOSTICS) {
+          degraded.push({
+            extractor: "prepare",
+            reason: `the local typecheck produced ${all.length} diagnostics and only the first ${MAX_TYPECHECK_DIAGNOSTICS} are recorded`,
+          });
+        }
+      }
+    }
+  } else if (options.typecheck === true) {
     const tsc = join(repo, "node_modules", "typescript", "bin", "tsc");
     const hasConfig = existsSync(join(repo, "tsconfig.json"));
     if (!existsSync(tsc) || !hasConfig) {

@@ -32,8 +32,9 @@ const EXPECTED: Record<string, string[]> = {
   ],
   build: [
     "event issue.labeled guard=autonomyStage",
-    "intent build in=issue",
-    "intent build in=slack guard=slackRepoTarget",
+    "intent build in=issue guard=oneBuildPerIssue",
+    "intent build in=slack guard=slackBuildTarget",
+    "intent build in=jira guard=oneBuildPerTicket",
   ],
   demo: ["command demo in=issue|pr", "intent demo in=issue|pr", "intent demo in=slack guard=slackRepoTarget"],
   "dependabot-ci-fix": [
@@ -50,7 +51,7 @@ const EXPECTED: Record<string, string[]> = {
   "issue-comment": ["intent * in=issue tier=fallback", "intent chat|question|status in=jira"],
   "issue-triage": [
     "event issue.opened guard=issueIsWork",
-    "event issue.reopened",
+    "event issue.reopened guard=issueRunLimited",
     "event comment.created guard=reporterRetriage",
     "intent triage in=slack guard=slackRepoTarget",
   ],

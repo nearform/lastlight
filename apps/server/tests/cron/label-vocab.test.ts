@@ -15,6 +15,7 @@ import {
   HOLD_LABEL_COLOR,
 } from "#src/cron/dependabot-discovery.js";
 import { getHoldLabel } from "#src/config/config.js";
+import { DEPENDENCY_LABEL_COLORS } from "#src/workflows/durable/lib/dependency-merge.js";
 
 /**
  * Sync guard: the dependency-PR lifecycle labels live in code
@@ -41,28 +42,19 @@ describe("dependency-PR label vocabulary is in sync with the prompts", () => {
     expect(md).toContain(REQUIRES_HUMAN_LABEL);
   });
 
-  // Issue #252 / 05-impact.md §5.4. The three impact labels are additive — the
-  // trivial/functional pair keeps its meaning — but they carry the same drift
-  // risk, and one more besides: the COLOUR is part of the contract, because
-  // `github_ensure_labels` creates a missing label with whatever hex the prompt
-  // names. Code and prompt disagreeing there produces two vocabularies on the
-  // same repo, which no amount of name-matching would catch.
-  it("dependabot-pr-merge.md carries the three major-impact labels", () => {
-    const md = read("dependabot-pr-merge.md");
-    for (const label of [DEP_MAJOR_LOW_LABEL, DEP_MAJOR_MEDIUM_LABEL, DEP_MAJOR_HIGH_LABEL]) {
-      expect(md).toContain(label);
-    }
-  });
-
-  it("dependabot-pr-merge.md creates each impact label with the colour in code", () => {
-    const md = read("dependabot-pr-merge.md");
+  // Issue #252 / 05-impact.md §5.4. The harness applies the dependency labels
+  // now (the assess turn reads only), creating each missing one with the colour
+  // in code, so the vocabulary and its colours are one table.
+  it("the harness creates every dependency label with the colour in code", () => {
     const pairs: Array<[string, string]> = [
       [DEP_MAJOR_LOW_LABEL, DEP_MAJOR_LOW_COLOR],
       [DEP_MAJOR_MEDIUM_LABEL, DEP_MAJOR_MEDIUM_COLOR],
       [DEP_MAJOR_HIGH_LABEL, DEP_MAJOR_HIGH_COLOR],
+      [HOLD_LABEL, HOLD_LABEL_COLOR],
     ];
-    for (const [label, color] of pairs) {
-      expect(md).toContain(`\`${label}\` — color \`${color}\``);
+    for (const [label, color] of pairs) expect(DEPENDENCY_LABEL_COLORS[label]).toBe(color);
+    for (const label of [DEP_TRIVIAL_LABEL, DEP_FUNCTIONAL_LABEL, REQUIRES_HUMAN_LABEL]) {
+      expect(DEPENDENCY_LABEL_COLORS[label]).toMatch(/^[0-9a-f]{6}$/);
     }
   });
 });
@@ -74,11 +66,6 @@ describe("dependency-PR label vocabulary is in sync with the prompts", () => {
  * that stops nothing — the failure mode with no symptom until it matters.
  */
 describe("the hold label is in sync with the prompt and with config", () => {
-  it("dependabot-pr-merge.md creates it, with the colour in code", () => {
-    const md = read("dependabot-pr-merge.md");
-    expect(md).toContain(`\`${HOLD_LABEL}\` — color \`${HOLD_LABEL_COLOR}\``);
-  });
-
   it("the packaged default is what the code gates on out of the box", () => {
     // `hold.label` in `config/default.yaml` is what `getHoldLabel()` returns,
     // and the constant is what the prompt creates. If those two ever disagree,
@@ -86,20 +73,13 @@ describe("the hold label is in sync with the prompt and with config", () => {
     expect(getHoldLabel()).toBe(HOLD_LABEL);
   });
 
-  it("the prompt tells the agent never to touch it", () => {
-    // A maintainer-only label the merge agent could remove would be a hold the
-    // bot lifts off itself.
-    const md = read("dependabot-pr-merge.md");
-    expect(md).toMatch(/never applied or removed by you/i);
-    expect(md).toMatch(new RegExp(`never \`${HOLD_LABEL}\``));
-  });
-
   it("both dependabot prompts stop claiming requires-human holds anything", () => {
     // It is a NOTIFICATION now — read by nothing. A prompt that still told the
     // agent "the harness reads this label as OURS" would be teaching the model
     // a state machine that no longer exists, and the agent quotes prompts at
     // maintainers in its summaries.
-    for (const name of ["dependabot-pr-merge.md", "dependabot-ci-fix.md"]) {
+    // (dependabot-pr-merge's turn applies no label at all now.)
+    for (const name of ["dependabot-ci-fix.md"]) {
       const md = read(name);
       expect(md).toContain(REQUIRES_HUMAN_LABEL);
       expect(md).not.toMatch(/reads (the label|a label on a PR it has worked) as OURS/);

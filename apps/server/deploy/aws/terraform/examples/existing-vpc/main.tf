@@ -44,8 +44,10 @@ module "lastlight" {
 
   deploy = {
     github = {
-      owner = var.overlay_repo_owner
-      repo  = var.overlay_repo_name
+      owner    = var.overlay_repo_owner
+      repo     = var.overlay_repo_name
+      owner_id = var.overlay_repo_owner_id
+      repo_id  = var.overlay_repo_id
     }
   }
 }

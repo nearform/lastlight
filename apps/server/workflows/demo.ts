@@ -68,7 +68,9 @@ export async function run(ctx: WorkflowContext<DemoOptions>, opts: DemoOptions =
       skills: ["demo", "browser-qa", "building"],
       model: opts.model || undefined,
       variant: opts.variant || undefined,
-      access: "issues-write",
+      // It installs and runs the PR's code: the token only reads. The harness
+      // posts the report.
+      access: "read",
       sandboxImage: "qa",
     }),
   );
@@ -85,7 +87,7 @@ export const definition = defineWorkflow({
   description:
     "Record a short demo VIDEO of a PR or feature and post it. Drives the repo's web UI in a real headless browser, screen-records the session, and composites a titled, size-capped mp4 with ffmpeg. Never modifies code. The demo phase needs the docker backend and the browser-QA image; anywhere else it is SKIPPED and the run completes without a video rather than failing. Delivery is one in-place status comment whose footer becomes the report.",
   options,
-  policy: { gitAccess: "issues-write", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
+  policy: { gitAccess: "read", workspace: "per-run", prepopulateSynthBranch: true, prepopulatePrHeadRef: true },
   // The retired YAML's phase labels, its context phases dropped.
   checklist: { steps: [{ key: "demo", label: "Demo" }] },
   // What the classifier and router read for this workflow (`catalog.ts`).

@@ -7,9 +7,9 @@
       "file": "workflows/issue-triage.ts",
       "span": {
         "file": "workflows/issue-triage.ts",
-        "line": 84,
+        "line": 117,
         "column": 27,
-        "endLine": 131,
+        "endLine": 166,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "issue-triage",
             "span": {
               "file": "workflows/issue-triage.ts",
-              "line": 130,
+              "line": 165,
               "column": 8,
-              "endLine": 130,
+              "endLine": 165,
               "endColumn": 25
             }
           },
@@ -41,9 +41,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/issue-triage.ts",
-              "line": 67,
+              "line": 93,
               "column": 24,
-              "endLine": 74,
+              "endLine": 102,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -54,9 +54,9 @@
             "label": "if",
             "span": {
               "file": "workflows/issue-triage.ts",
-              "line": 75,
+              "line": 103,
               "column": 7,
-              "endLine": 75,
+              "endLine": 103,
               "endColumn": 22
             },
             "subgraph": "s1"
@@ -67,22 +67,70 @@
             "label": "if",
             "span": {
               "file": "workflows/issue-triage.ts",
-              "line": 76,
+              "line": 104,
               "column": 7,
-              "endLine": 76,
+              "endLine": 104,
               "endColumn": 20
             },
             "subgraph": "s1"
           },
           {
             "id": "n5",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/issue-triage.ts",
+              "line": 107,
+              "column": 7,
+              "endLine": 107,
+              "endColumn": 113
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n6",
+            "type": "step",
+            "kind": "step",
+            "label": "apply",
+            "name": {
+              "type": "literal",
+              "text": "apply",
+              "patterns": [
+                "apply"
+              ]
+            },
+            "callee": "ctx.effect",
+            "span": {
+              "file": "workflows/issue-triage.ts",
+              "line": 108,
+              "column": 28,
+              "endLine": 108,
+              "endColumn": 102
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n7",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/issue-triage.ts",
+              "line": 109,
+              "column": 9,
+              "endLine": 109,
+              "endColumn": 20
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n8",
             "type": "return",
             "label": "return",
             "span": {
               "file": "workflows/issue-triage.ts",
-              "line": 130,
+              "line": 165,
               "column": 17,
-              "endLine": 130,
+              "endLine": 165,
               "endColumn": 25
             }
           }
@@ -105,22 +153,51 @@
             "label": "triage.success"
           },
           {
-            "from": "n3",
+            "from": "n4",
             "to": "n5",
+            "kind": "branch",
+            "label": "triage.value"
+          },
+          {
+            "from": "n5",
+            "to": "n6",
+            "kind": "branch",
+            "label": "typeof ctx.vars.issueNumber === \"number\" && ctx.vars.issueNumber > 0 && (text || hasIssueActions(actions))"
+          },
+          {
+            "from": "n6",
+            "to": "n7",
+            "kind": "next"
+          },
+          {
+            "from": "n3",
+            "to": "n8",
             "kind": "branch",
             "label": "!triage.success"
           },
           {
             "from": "n4",
-            "to": "n5",
+            "to": "n8",
             "kind": "branch",
             "label": "!triage.value"
           },
           {
-            "from": "n4",
-            "to": "n5",
+            "from": "n7",
+            "to": "n8",
             "kind": "branch",
-            "label": "triage.value"
+            "label": "!applied.ok"
+          },
+          {
+            "from": "n7",
+            "to": "n8",
+            "kind": "branch",
+            "label": "applied.ok"
+          },
+          {
+            "from": "n5",
+            "to": "n8",
+            "kind": "branch",
+            "label": "!(typeof ctx.vars.issueNumber === \"number\" && ctx.vars.issueNumber > 0 && (text || hasIssueActions(actions)))"
           }
         ],
         "subgraphs": [
@@ -130,25 +207,25 @@
             "label": "run()",
             "span": {
               "file": "workflows/issue-triage.ts",
-              "line": 130,
+              "line": 165,
               "column": 17,
-              "endLine": 130,
+              "endLine": 165,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/issue-triage.ts",
-              "line": 66,
+              "line": 92,
               "column": 1,
-              "endLine": 82,
+              "endLine": 115,
               "endColumn": 2
             }
           }
         ]
       },
       "stats": {
-        "nodes": 5,
-        "edges": 6,
-        "steps": 1,
+        "nodes": 8,
+        "edges": 11,
+        "steps": 2,
         "opaque": 0,
         "opaqueNames": 0
       }

@@ -15,8 +15,8 @@ or editing a skill.
 | Skill | Used by | Purpose |
 |-------|---------|---------|
 | [`chat`](chat/) | chat | Conversational assistant for Slack/Discord threads — answer repo/PR/issue questions, guide to natural-language triggers. |
-| [`issue-triage`](issue-triage/) | `issue-triage.yaml`, chat | Move issues through the canonical triage state machine — categorise, label, dedupe, manage stale, write a problem-statement summary (not a solution design), re-triage on reporter replies. |
-| [`issue-comment`](issue-comment/) | `issue-comment.yaml` | Handle non-build maintainer comments on issues/PRs — close, label, answer briefly, redirect build requests. |
+| [`issue-triage`](issue-triage/) | `issue-triage.yaml`, chat | Move one issue through the canonical triage state machine — categorise, dedupe, write a problem-statement summary (not a solution design), re-triage on reporter replies. Read-only: the harness applies the labels and comment it decides. |
+| [`issue-comment`](issue-comment/) | `issue-comment.yaml` | Handle non-build maintainer comments on issues — close, label (via an `issue-actions` block the harness applies), answer briefly, redirect build requests. |
 | [`pr-review`](pr-review/) | `pr-review.yaml`, chat | Review a PR with precision-first, tiered feedback and post a formal review. A pure code review — no building (CI validates the change). |
 | [`pr-comment`](pr-comment/) | `pr-comment.yaml` | Answer a maintainer's question about an open PR with concrete, code-cited evidence (not a full review). |
 | [`repo-health`](repo-health/) | `repo-health.yaml`, chat | Generate a repository health report — open issues, PR backlog, CI status, action items. |

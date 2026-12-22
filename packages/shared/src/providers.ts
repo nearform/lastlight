@@ -367,10 +367,11 @@ export interface ProviderOverride {
   readonly headers?: Readonly<Record<string, string>>;
   /**
    * Docker backend only: the sandbox never holds this provider's key. Docker
-   * runs get a placeholder key and reach the provider through the
+   * runs get a per-phase gateway token and reach the provider through the
    * model-gateway sidecar, which adds the real key (and a custom provider's
    * `headers`) on the way out, and the provider's host leaves the sandbox
-   * allowlist. Works on a built-in (`anthropic:`, `openai:`, …) as well as on a
+   * allowlist. The server makes this the default for every provider whose key
+   * is set (`sandbox.modelGateway`); `false` here opts one provider out. Works on a built-in (`anthropic:`, `openai:`, …) as well as on a
    * provider of your own: for a built-in the gateway takes each request
    * family's upstream from pi's own model catalogue. Host-side callers (the
    * in-process helpers, gondolin, none) are unchanged.
@@ -808,8 +809,8 @@ export interface OAuthProviderSpec {
    *
    * `null` does NOT mean chat-only. It only bites on the **container** backends
    * (docker / smol), where the model call happens in-guest and cannot read the
-   * host credential store. On the in-process backends (`gondolin`, the default,
-   * and `none`) the orchestrator passes agentic-pi `authFile` and pi's
+   * host credential store. On the in-process backends (`gondolin` and `none`,
+   * local development only) the orchestrator passes agentic-pi `authFile` and pi's
    * AuthStorage resolves every OAuth provider from it, Codex included. See the
    * OAuth block in `apps/server/src/engine/agent-executor.ts`.
    */

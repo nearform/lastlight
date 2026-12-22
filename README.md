@@ -74,7 +74,7 @@ to apply (no rebuild). See [Deployment overlay](#deployment-overlay) for the mod
 > GitHub App already created
 > (see [Create a GitHub App](#1-create-a-github-app) below).
 
-For a Docker-free production install (systemd unit, gondolin sandbox), see [Native deploy](#native-systemd-deploy) below.
+Production runs the docker sandbox backend (the default). The gondolin and none backends run agent tooling on the harness host and are for local development and evals only; the [native deploy](#native-systemd-deploy) below uses gondolin and is not a security boundary for untrusted repositories.
 
 ---
 
@@ -83,7 +83,7 @@ For a Docker-free production install (systemd unit, gondolin sandbox), see [Nati
 ### Prerequisites
 
 - Node.js 22.23.4+ (`engines.node`; the repo pins 22 in `.nvmrc`)
-- Docker Desktop (or compatible) — only needed for `LASTLIGHT_SANDBOX=docker`; gondolin runs without it on macOS/Linux
+- Docker Desktop (or compatible) — needed for the default `docker` sandbox backend; set `LASTLIGHT_SANDBOX=gondolin` to develop without it on macOS/Linux
 - A GitHub App (see [Create a GitHub App](#1-create-a-github-app) below)
 - An API key for whichever provider your chosen `LASTLIGHT_MODEL` uses.
   The wizard surfaces pi-ai's 15+ providers — see `packages/shared/src/providers.ts` for the
@@ -114,8 +114,9 @@ GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY_PATH=./your-app.private-key.pem
 GITHUB_APP_INSTALLATION_ID=789012
 
-# Webhook secret (required for webhook mode)
-WEBHOOK_SECRET=your-secret-here
+# Webhook secret (required for webhook mode): a random value, e.g.
+# `openssl rand -hex 32`, saved in the App's webhook settings too
+WEBHOOK_SECRET=
 
 # Model + provider — the wizard surfaces pi-ai's 15+ providers. The
 # registry lives in packages/shared/src/providers.ts; pick any `provider/model` it lists.
@@ -128,16 +129,16 @@ ANTHROPIC_API_KEY=sk-ant-...
 # ZAI_API_KEY=...        MISTRAL_API_KEY=...    FIREWORKS_API_KEY=...
 # OPENCODE_API_KEY=...   (OpenCode Zen: Claude, GPT, Kimi, GLM, DeepSeek, … at cost)
 
-# Sandbox backend (default: gondolin; alternatives: docker, none)
+# Sandbox backend (default: docker; gondolin or none for local development only)
 # LASTLIGHT_SANDBOX=gondolin
 ```
 
 ### Run
 
-`pnpm --filter lastlight-core dev` runs the harness on your host. Sandbox mode is selected by `LASTLIGHT_SANDBOX`:
+`pnpm --filter lastlight-core dev` runs the harness on your host. Sandbox mode is selected by `LASTLIGHT_SANDBOX`. With the default (`docker`) the harness refuses to boot when Docker is not running or the sandbox image is not built (`pnpm sandbox:build`); set `LASTLIGHT_SANDBOX=gondolin` to develop without Docker:
 
-- **`gondolin`** (default) — agentic-pi spawns a per-phase QEMU micro-VM in-process. Uses HVF on macOS, KVM on Linux. No Docker needed.
-- **`docker`** — agentic-pi runs inside a per-phase sibling Docker container (the `lastlight-sandbox:latest` image). Requires Docker. Useful for prod-like smoke testing.
+- **`docker`** (default, production) — agentic-pi runs inside a per-phase sibling Docker container (the `lastlight-sandbox:latest` image). Requires Docker.
+- **`gondolin`** — agentic-pi spawns a per-phase QEMU micro-VM in-process. Uses HVF on macOS, KVM on Linux. No Docker needed. Local development only: file search, the GitHub tools, host git and command phases run on the host, so it is not a security boundary for untrusted repositories.
 - **`none`** — agent runs in-process on your host with no isolation. Dev only — never in production.
 
 The dev script is explicitly safe with your personal config:
@@ -265,7 +266,7 @@ you only have a Codex subscription.
 
 ## Docker Deployment
 
-The docker-compose stack is useful when you want a single `docker compose up -d` deploy. For gondolin (and a smaller deployment surface area), prefer the [native systemd deploy](#native-systemd-deploy) instead.
+The docker-compose stack is the production deploy: a single `docker compose up -d`, with the docker sandbox backend.
 
 > **Every `docker compose` command in this section runs from `apps/server/`** —
 > that's where `docker-compose.yml` lives. A production install laid out by
@@ -300,7 +301,7 @@ pnpm compose up -d agent
 
 `pnpm compose` is `docker compose -f apps/server/docker-compose.yml --project-directory .`: the compose file lives in `apps/server/` but its paths are relative to the repository root, so a bare `docker compose` from `apps/server/` fails.
 
-Set `LASTLIGHT_SANDBOX=docker` in your `instance/secrets/.env`. (Inside the harness container, gondolin's QEMU path isn't available unless you do the nested-virt setup yourself — the docker-sandbox path is the practical default for Docker deployments.)
+The stack uses the default `docker` sandbox backend; nothing to set. (Inside the harness container gondolin's QEMU path isn't available anyway, and gondolin is for local development only.)
 
 ### Deployment overlay
 
@@ -415,7 +416,7 @@ lastlight triage owner/repo
 
 ## Native (systemd) Deploy
 
-For a Linux production host with KVM available (`/dev/kvm`), the native deploy runs the harness directly under systemd and uses gondolin for sandboxing — no Docker required.
+For a Linux host with KVM available (`/dev/kvm`), the native deploy runs the harness directly under systemd and uses gondolin for sandboxing — no Docker required. gondolin runs agent tooling on the host, so this deploy is for local development and trusted repositories only, not a security boundary for untrusted ones; the boot logs a warning when it sees a production environment. Use the Docker deployment above for production.
 
 See [apps/server/deploy/native/README.md](apps/server/deploy/native/README.md) for the full runbook. The short version:
 
@@ -494,7 +495,7 @@ Legacy `OPENCODE_*` names are still read as fallbacks for the corresponding `LAS
 | `LASTLIGHT_MODELS` | No | Per-task model overrides as JSON, e.g. `{"chat":"openai/gpt-5.1-mini","architect":"openai/gpt-5.5"}`. Legacy: `OPENCODE_MODELS`. |
 | `LASTLIGHT_THINKING` | No | Reasoning-effort default (`off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh`). pi-ai translates per-provider. Legacy: `OPENCODE_VARIANT`. |
 | `LASTLIGHT_THINKINGS` | No | Per-task thinking-level overrides as JSON, e.g. `{"architect":"high","reviewer":"high","triage":"minimal"}`. Legacy: `OPENCODE_VARIANTS`. |
-| `LASTLIGHT_SANDBOX` | No | Workflow sandbox backend: `gondolin` (default) \| `docker` \| `none`. |
+| `LASTLIGHT_SANDBOX` | No | Workflow sandbox backend: `docker` (default; boot refuses without a reachable Docker daemon and the sandbox image) \| `gondolin` \| `none` (both local development and evals only). |
 | `LASTLIGHT_OTEL_ENABLED` | No | Enable OpenTelemetry export (default: `false`). Standard `OTEL_*` env vars alone do not enable telemetry. |
 | `LASTLIGHT_OTEL_SERVICE_NAME` | No | OTEL service name (default: `lastlight`; falls back to `OTEL_SERVICE_NAME`). |
 | `LASTLIGHT_OTEL_INCLUDE_CONTENT` | No | Include prompts/message/tool-result content in telemetry (default: `false`; sensitive, use carefully). |
@@ -522,7 +523,7 @@ By default Last Light exports metadata only: workflow/phase names, repo, sandbox
 
 When `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=true` (default), `agentic-pi` workflow sandboxes emit their own telemetry too. How it reaches the backend depends on the sandbox backend:
 
-- **`docker` (production):** sandboxes export OTLP to an **in-network OTEL collector** (a `otel-collector` compose service on the `sandbox-egress` network, reached by a fixed internal IP). That collector re-exports to your real backend over its own outbound network leg. This means the sandbox only ever dials one fixed internal endpoint — collectors on any port or scheme (e.g. `https://collector:4318`) work without special egress rules, and the backend endpoint and auth headers (`OTEL_EXPORTER_OTLP_HEADERS`) stay host-side and are **never** forwarded into the untrusted sandbox. The collector cannot be redirected by sandbox traffic, so it adds no SSRF/exfil surface.
+- **`docker` (production):** sandboxes export OTLP to an **in-network OTEL collector** (a `otel-collector` compose service on both sandbox networks, reached by a fixed internal IP on the sandbox's own network). That collector re-exports to your real backend over its own outbound network leg. This means the sandbox only ever dials one fixed internal endpoint — collectors on any port or scheme (e.g. `https://collector:4318`) work without special egress rules, and the backend endpoint and auth headers (`OTEL_EXPORTER_OTLP_HEADERS`) stay host-side and are **never** forwarded into the untrusted sandbox. The collector cannot be redirected by sandbox traffic, so it adds no SSRF/exfil surface.
 - **`gondolin` / `none`:** `agentic-pi` runs in the harness process and already inherits the harness OTEL SDK. Allowlisted `OTEL_*` env vars are forwarded into the sandbox shell env directly; `gondolin` adds collector hosts (parsed from `OTEL_EXPORTER_OTLP_ENDPOINT`, signal-specific endpoint env vars, and `LASTLIGHT_OTEL_COLLECTOR_HOSTS`) to its egress allowlist. Private/internal metadata hosts remain blocked.
 
 Set `LASTLIGHT_OTEL_FORWARD_TO_SANDBOX=false` to disable sandbox telemetry entirely and keep collector endpoints/headers in the harness only.

@@ -69,6 +69,13 @@ export const PriorReviewSchema = z.object({
    * or a file the cap dropped, falls back to the unit's `delta`.
    */
   files: z.record(z.string(), z.string()).optional(),
+  /**
+   * Which {@link lineHash} produced `files`. Read only when it is
+   * {@link LINE_HASH_FORMAT}: `files` written by an older hash (no field) are
+   * ignored, so they can never match a current hash and every finding on them
+   * reads as new.
+   */
+  lineHashFormat: z.literal(2).optional(),
 });
 export type PriorReview = z.infer<typeof PriorReviewSchema>;
 
@@ -114,29 +121,54 @@ export function contentShaOf(lines: readonly string[], cores: readonly (readonly
  */
 export const MIN_LINE_SIGNAL = 4;
 /**
- * 6 base64url characters = 36 bits per line. Matching is exact and only
- * WITHIN one file's few thousand lines, so a collision is a ~1e-7 event per
- * lookup; the width is what the run row pays for on every line a review
- * covered (issue #429 — 25% smaller than 8 hex).
+ * The line-hash format {@link PriorReviewSchema}'s `lineHashFormat` must carry
+ * for its `files` to be read. Bump it with any change to {@link lineHash}.
  */
-export const LINE_HASH_CHARS = 6;
+export const LINE_HASH_FORMAT = 2;
+/**
+ * 22 base64url characters = 132 bits of sha256 per line. The text of every
+ * line is the PR author's to choose, so the width is set against a search for
+ * a collision, not against chance: at 132 bits no crafted line can be made to
+ * hash like a recorded one.
+ */
+export const LINE_HASH_CHARS = 22;
 
 export function isTrivialLine(text: string): boolean {
   return text.replace(/\W/g, "").length < MIN_LINE_SIGNAL;
 }
 
-/** A line's identity, position-free: sha1 of its trimmed text, first {@link LINE_HASH_CHARS} base64url chars. */
-export function lineHash(text: string): string {
-  return createHash("sha1").update(text.trim()).digest("base64url").slice(0, LINE_HASH_CHARS);
+/** The nearest non-trivial line's trimmed text in direction `step`, or `""` at the edge of the file. */
+function neighbourText(lines: readonly string[], line: number, step: 1 | -1): string {
+  for (let l = line + step; l >= 1 && l <= lines.length; l += step) {
+    const text = lines[l - 1] ?? "";
+    if (!isTrivialLine(text)) return text.trim();
+  }
+  return "";
+}
+
+/**
+ * A line's identity: sha256 of its path, its trimmed text, and the trimmed
+ * text of the nearest non-trivial line above and below it, first
+ * {@link LINE_HASH_CHARS} base64url chars. Never its line number, so an edit
+ * elsewhere in the file does not make it new; but a copy of a reviewed line
+ * placed among different code, or in another file, is new.
+ *
+ * `lines` is the whole file at head, `line` 1-based.
+ */
+export function lineHash(path: string, lines: readonly string[], line: number): string {
+  return createHash("sha256")
+    .update(`lh${LINE_HASH_FORMAT}\u0000${path}\u0000${neighbourText(lines, line, -1)}\u0000${(lines[line - 1] ?? "").trim()}\u0000${neighbourText(lines, line, 1)}`)
+    .digest("base64url")
+    .slice(0, LINE_HASH_CHARS);
 }
 
 /** The {@link lineHash}es of the non-trivial lines inside `cores`, concatenated. */
-export function lineHashesOf(lines: readonly string[], cores: readonly (readonly [number, number])[]): string {
+export function lineHashesOf(path: string, lines: readonly string[], cores: readonly (readonly [number, number])[]): string {
   const out: string[] = [];
   for (const core of cores) {
     for (let l = core[0]; l <= core[1]; l++) {
       const text = lines[l - 1] ?? "";
-      if (!isTrivialLine(text)) out.push(lineHash(text));
+      if (!isTrivialLine(text)) out.push(lineHash(path, lines, l));
     }
   }
   return out.join("");
@@ -151,6 +183,13 @@ export function hashSet(concatenated: string): Set<string> {
 
 export type AnchorDelta = "new" | "unchanged";
 
+/** A finding's anchored lines at head: the whole file (`null` if unreadable) and the 1-based range `from…to`. */
+export interface AnchorLines {
+  lines: readonly string[] | null;
+  from: number;
+  to: number;
+}
+
 /**
  * Is a finding's anchored code NEW since the prior review? The gate's
  * question, answered per LINE (issue #429): the unit grain decides where a
@@ -161,29 +200,36 @@ export type AnchorDelta = "new" | "unchanged";
  * gate posted 12 and this one withholds all 16 (every one Minor). The other
  * direction holds too: the lines it calls new per push (6 / 22 / 44 / 33 / 11)
  * track git's added lines (6 / 27 / 63 / 50 / 11) less trivial lines and
- * files no unit covers.
+ * files no unit covers. (Measured with the earlier, context-free hash.)
  *
  * `null` = no prior review (a first review: nothing is gated). Otherwise
  * `unchanged` when every non-trivial anchored line hashes into the prior
- * review's lines for that file; `new` when any does not, or when the prior
- * review recorded no lines for the file at all (it never covered it). With no
- * non-trivial line to test, `fallback` decides — the containing unit's delta.
+ * review's lines for that file; `new` when any does not, when the prior
+ * review recorded no lines for the file (it never covered it, or they were
+ * written by an older hash format), or when the file cannot be read at head.
+ * With no non-trivial line to test, `fallback` decides — the containing
+ * unit's delta.
  */
 export function anchorDelta(
   prior: PriorReview | null,
   path: string,
-  anchorTexts: readonly string[],
+  anchor: AnchorLines,
   fallback: UnitDelta | undefined,
 ): AnchorDelta | null {
   if (!prior) return null;
-  const signal = anchorTexts.filter((t) => !isTrivialLine(t));
-  const recorded = prior.files?.[path];
+  if (anchor.lines === null) return "new";
+  const lines = anchor.lines;
+  const signal: number[] = [];
+  for (let l = Math.max(1, anchor.from); l <= Math.min(anchor.to, lines.length); l++) {
+    if (!isTrivialLine(lines[l - 1] ?? "")) signal.push(l);
+  }
+  const recorded = prior.lineHashFormat === LINE_HASH_FORMAT ? prior.files?.[path] : undefined;
   if (signal.length === 0 || recorded === undefined) {
     if (signal.length === 0 && fallback !== undefined) return fallback === "unchanged" ? "unchanged" : "new";
     return "new";
   }
   const before = hashSet(recorded);
-  return signal.every((t) => before.has(lineHash(t))) ? "unchanged" : "new";
+  return signal.every((l) => before.has(lineHash(path, lines, l))) ? "unchanged" : "new";
 }
 
 /** A unit's base key, before collisions are numbered. */

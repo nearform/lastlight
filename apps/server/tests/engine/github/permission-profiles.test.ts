@@ -48,20 +48,20 @@ describe("GITHUB_PERMISSION_PROFILES", () => {
   });
 });
 
-describe("PR-reachable workflows can write to a PR", () => {
-  // Every handler the router can pick for a comment on a PR
-  // (src/engine/router.ts — the `if (envelope.prNumber)` branch).
-  const PR_REACHABLE = ["pr-comment", "pr-fix", "pr-review", "verify", "qa-test", "demo"];
-
-  for (const workflow of PR_REACHABLE) {
+describe("PR-reachable workflows", () => {
+  // A workflow whose agent posts on a PR itself needs `pull_requests: write`
+  // (#239). Those that read a PR's text or code and leave the posting to the
+  // harness (whose App client has its own permissions) run `read`, so a
+  // prompt-injected turn holds no write token.
+  for (const workflow of ["pr-fix", "pr-review"]) {
     it(`${workflow} gets a profile with pull_requests:write`, () => {
-      const profile = gitAccessProfileForWorkflow(workflow);
-      expect(GITHUB_PERMISSION_PROFILES[profile].pull_requests).toBe("write");
+      expect(GITHUB_PERMISSION_PROFILES[gitAccessProfileForWorkflow(workflow)].pull_requests).toBe("write");
     });
   }
 
-  it("issue-comment can also write to a PR — the router sends it PR targets too", () => {
-    const profile = gitAccessProfileForWorkflow("issue-comment");
-    expect(GITHUB_PERMISSION_PROFILES[profile].pull_requests).toBe("write");
-  });
+  for (const workflow of ["pr-comment", "demo", "issue-comment"]) {
+    it(`${workflow}, whose reply the harness posts, gets a read-only profile`, () => {
+      expect(gitAccessProfileForWorkflow(workflow)).toBe("read");
+    });
+  }
 });
