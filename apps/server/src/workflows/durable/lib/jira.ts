@@ -190,7 +190,9 @@ const NO_MENTIONS: ReadonlySet<string> = new Set();
 /**
  * The id of the bot's own comment with this text, in the thread `parentId`
  * roots (top-level when there's none), posted at or after `since` (the run's
- * start), among the ticket's latest, if there is one.
+ * start), among the ticket's latest, if there is one. A post aimed at a
+ * thread may also have landed top-level: `addComment` posts there when Jira
+ * refuses the thread, so a top-level copy counts too.
  * Compared as markdown, since Jira may hand back the document reshaped; the
  * bot's account is fetched only for a match.
  */
@@ -198,7 +200,7 @@ async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc, sinc
   const text = comparable(body);
   const same = (await client.getRecentComments(key, RECENT_COMMENTS)).filter(
     (c) =>
-      c.parentId === parentId &&
+      (c.parentId === parentId || (parentId !== undefined && c.parentId === undefined)) &&
       c.created !== undefined &&
       Date.parse(c.created) >= since &&
       comparable(c.body) === text,

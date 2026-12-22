@@ -231,6 +231,21 @@ describe(`the ${JIRA_TICKET_ACTIONS_EFFECT} effect (#501 phase 4)`, () => {
     expect(client.addComment).not.toHaveBeenCalled();
   });
 
+  it("adopts a comment that fell back to top-level when Jira refused its thread, rather than posting it twice", async () => {
+    // A crashed attempt: Jira refused the threaded post, the client posted it top-level, and nothing was recorded.
+    const { client } = ticket([{ id: "10061", author: "acct-bot", markdown: "Ready." }]);
+    const apply = await setup(client, "10050");
+    expect(await apply({ addLabels: ["ready-for-agent"], comment: "Ready." })).toEqual({ ok: true, applied: ["+ready-for-agent", "comment"] });
+    expect(client.addComment).not.toHaveBeenCalled();
+  });
+
+  it("doesn't take a copy in another thread for a top-level post", async () => {
+    const { client } = ticket([{ id: "10062", author: "acct-bot", markdown: "Which format?", parentId: "10050" }]);
+    const apply = await setup(client);
+    await apply({ addLabels: ["needs-info"], comment: "Which format?" });
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+  });
+
   it("answers a failure rather than throwing, saying what it had already applied", async () => {
     const refusing = ticket();
     refusing.client.editLabels.mockRejectedValue(new Error("Jira 400"));
