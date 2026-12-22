@@ -1,10 +1,10 @@
 # Writing Last Light skills
 
-The skills under `skills/` are staged into a sandbox and run **autonomously**
-against a target repo — no human is in the loop mid-run. A skill exists to
-wrangle determinism out of a stochastic agent: the goal is **predictability**,
-the agent taking the same *process* every run (not producing the same output).
-Everything below serves that.
+The skills under `apps/server/skills/` are staged into a sandbox and run
+**autonomously** against a target repo — no human is in the loop mid-run. A
+skill exists to wrangle determinism out of a stochastic agent: the goal is
+**predictability**, the agent taking the same *process* every run (not producing
+the same output). Everything below serves that.
 
 This doctrine is adapted from `mattpocock/skills`' `writing-great-skills`. The
 craft transfers; the interaction model does not — see [Autonomous, not
@@ -15,17 +15,27 @@ interactive](#autonomous-not-interactive).
 Verified against `agentic-pi` → `@earendil-works/pi-coding-agent`. Skills are
 **catalogue-on-demand, never prompt-injected**:
 
-- A phase declares `skill: pr-review` (or `skills: [a, b]`). The runner stages
-  each named `skills/<name>/` directory — **the whole tree** (SKILL.md +
-  `references/` + `scripts/` + `assets/`) — into `<agentCwd>/.agents/skills/<name>/`
-  before the run (`stageSkillsInWorkspace`, `src/engine/agent-executor.ts`).
-- pi-coding-agent auto-discovers `.agents/skills/` (walking up from cwd to the
-  git root) and puts **only `name` + `description` + the SKILL.md path** into
-  the system prompt, inside `<available_skills>`. The body is not injected.
-- The agent reads SKILL.md on demand via its `read` tool, and the prompt tells
+- An agent step declares `skills: ["pr-review"]` (or `skills: ["pr-review", "code-review"]`)
+  on `ctx.agent(...)`. The orchestrator (`apps/server/src/engine/executors/orchestrator.ts`)
+  calls `sandbox.stageSkills(...)` → `stageSkillBundle` (`apps/server/src/engine/executors/shared.ts`),
+  which stages each resolved `apps/server/skills/<name>/` directory — **the
+  whole tree** (`SKILL.md` + `references/` + `scripts/` + `assets/`) — into a
+  per-step bundle at `<workspaceRoot>/.lastlight-skills/<stepKey>/<name>/`
+  (under `<agentCwd>/.lastlight-skills/<stepKey>/<name>/` on `gondolin`, excluded
+  via `.git/info/exclude`).
+- Each staged directory is passed explicitly to `agentic-pi` via `skillDirs`
+  (`--skill` / `skillPaths`) with `--no-skills` (`noSkills: true`), so Pi's
+  default directory discovery is disabled and **only** the step's declared
+  skills load. Pi puts **only `name` + `description` + the `SKILL.md` path**
+  into the system prompt, inside `<available_skills>`. The body is not injected.
+- The agent reads `SKILL.md` on demand via its `read` tool, and the prompt tells
   it to resolve relative links against the skill dir. **So `references/*.md`
-  next to SKILL.md are reachable** — progressive disclosure works and is the
+  next to `SKILL.md` are reachable** — progressive disclosure works and is the
   intended design.
+- In-process chat (`apps/server/src/engine/chat/chat-skills.ts`) exposes any
+  skill whose frontmatter sets `chat: true` via the same XML `<available_skills>`
+  catalogue, read on demand via `read_skill` — which returns `SKILL.md` only,
+  not `references/` or sibling files.
 
 Three hard constraints fall out of this:
 
@@ -36,10 +46,15 @@ Three hard constraints fall out of this:
    from the catalogue (it's how `mattpocock/skills` makes user-invoked skills) —
    our skills must stay visible so the agent reaches them autonomously. Do not
    copy the flag when porting.
-3. **A skill cannot read another skill's files.** Each skill stages into its own
-   run/workspace, so e.g. `security-feedback` cannot `read`
-   `security-review/references/`. Shared contracts (the security `§ Issue
-   format` grammar) must be duplicated in each skill, with a lockstep warning.
+3. **Only co-staged skills can share a directory.** Skills declared on the same
+   step (`skills: ["pr-review", "code-review"]`) sit side by side under
+   `.lastlight-skills/<stepKey>/`, but a skill used in a separate run or step
+   (or read in chat) has no access to another skill's files — e.g.
+   `security-feedback` cannot `read` `security-review/references/`, and a
+   `chat: true` skill like `pr-review` runs in chat without `code-review` or its
+   own `references/`. Shared contracts needed across separate steps or in chat
+   (such as the security `§ Issue format` grammar) must be duplicated in each
+   skill, with a lockstep warning.
 
 ## Autonomous, not interactive
 
@@ -97,10 +112,11 @@ Cut aggressively:
 
 ## House conventions
 
-- **GitHub via MCP tools.** Inside the sandbox, use the `github_*` MCP tools for
-  API operations (read metadata, post comments, labels, reviews, create issues).
-  Never `gh` CLI, `curl`, or raw HTTP for the API. (This differs from
-  `docs/agents/issue-tracker.md`, which governs the *maintainer* working on
+- **GitHub via native `github_*` tools.** Inside the sandbox, use agentic-pi's
+  native `github_*` tools (`packages/agentic-pi/src/extensions/github/`) for API
+  operations (read metadata, post comments, labels, reviews, create issues).
+  Never `gh` CLI, `curl`, or raw HTTP for the GitHub API. (This differs from
+  [`issue-tracker.md`](issue-tracker.md), which governs the *maintainer* working on
   `nearform/lastlight` locally — that uses `gh`.)
 - **Local checkout over API for code.** When a repo is cloned/pre-cloned, read
   diffs and file contents from the local checkout via `git`/`read`/`grep` — not
@@ -113,8 +129,9 @@ Cut aggressively:
   Detect which labels the target repo actually has and degrade gracefully when
   the canonical ones are absent.
 - **Frontmatter standard.** `name` (kebab, ≤64) and `description` (≤1024, trigger-led)
-  are required. `version` and `tags` are optional. No `metadata.hermes` blocks —
-  they are dead Hermes-migration cruft.
+  are required. `version`, `tags`, and `chat` (`chat: true` to opt into the
+  in-process chat catalogue) are optional. No `metadata.hermes` blocks — they are
+  dead Hermes-migration cruft.
 
 ## Checklist
 
@@ -123,6 +140,6 @@ Before shipping a skill edit, confirm:
 - [ ] Description ≤1024 chars, leads with the trigger word, no body duplication.
 - [ ] No `disable-model-invocation`, no `metadata.hermes`.
 - [ ] Every step ends on a checkable completion criterion.
-- [ ] Bulky reference disclosed to `references/`; SKILL.md reads as a legible procedure.
+- [ ] Bulky reference disclosed to `references/`; `SKILL.md` reads as a legible procedure.
 - [ ] No duplicated meaning; no no-op lines; no waiting-on-a-human.
 - [ ] GitHub API via `github_*`; code via the local checkout.

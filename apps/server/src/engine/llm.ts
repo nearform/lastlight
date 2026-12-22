@@ -22,6 +22,7 @@
  * supports); only the screener/classifier path is constrained here.
  */
 
+import { randomUUID } from "node:crypto";
 import type { ApiType, ProviderSpec } from "lastlight-shared/providers";
 import { getRuntimeConfig } from "../config/config.js";
 import { providerRegistry } from "../config/provider-registry.js";
@@ -179,6 +180,11 @@ function apiKeyFor(spec: ProviderSpec): string {
   return apiKey;
 }
 
+/** A fresh conversation id under the provider's `sessionHeader`: each helper call is its own conversation. */
+function sessionHeaderFor(spec: ProviderSpec): Record<string, string> {
+  return spec.sessionHeader ? { [spec.sessionHeader]: `lastlight-${randomUUID()}` } : {};
+}
+
 /** Append `/messages` (Anthropic-style) taking baseUrl shape into account. */
 function anthropicUrl(spec: ProviderSpec): string {
   return spec.baseUrl.endsWith("/v1")
@@ -228,6 +234,7 @@ function buildAnthropicMessages(args: {
         "x-api-key": apiKey,
         "anthropic-version": "2023-06-01",
         ...spec.extraHeaders,
+        ...sessionHeaderFor(spec),
       },
       body: JSON.stringify({
         model: modelId,
@@ -262,6 +269,7 @@ function buildOpenaiCompletions(args: {
   if (spec.extraHeaders) {
     for (const [k, v] of Object.entries(spec.extraHeaders)) headers[k] = v;
   }
+  Object.assign(headers, sessionHeaderFor(spec));
   return {
     url: openaiUrl(spec),
     init: {

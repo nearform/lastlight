@@ -311,4 +311,23 @@ describe("chat with a provider endpoint override (issue #373)", () => {
       "x-retention": "none",
     });
   });
+
+  // Each helper call is a one-turn conversation of its own, so each gets its own id.
+  it("sends a fresh session id per call under the provider's sessionHeader", async () => {
+    process.env.ACME_API_KEY = "k";
+    installProviderOverrides({ acme: { baseUrl: "https://llm.corp.example/v1", sessionHeader: "CommandCode-Session-Id" } });
+    const reply = { choices: [{ message: { content: "ok" } }] };
+    const first = (await headersOf("acme/my-model", reply))["CommandCode-Session-Id"];
+    const second = (await headersOf("acme/my-model", reply))["CommandCode-Session-Id"];
+    expect(first).toMatch(/^lastlight-[0-9a-f-]{36}$/);
+    expect(second).toMatch(/^lastlight-[0-9a-f-]{36}$/);
+    expect(second).not.toBe(first);
+
+    installProviderOverrides({
+      acme: { baseUrl: "https://llm.corp.example", api: "anthropic-messages", sessionHeader: "CommandCode-Session-Id" },
+    });
+    expect((await headersOf("acme/my-model", { content: [{ type: "text", text: "ok" }] }))["CommandCode-Session-Id"]).toMatch(
+      /^lastlight-/,
+    );
+  });
 });
