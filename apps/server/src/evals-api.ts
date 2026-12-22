@@ -54,6 +54,7 @@ export type { DurableConfigView } from "./workflows/durable/config-view.js";
 export { resolveRepoRunConfig } from "./workflows/repo-run-config.js";
 export type { RunRepoConfig, RepoRunConfigOptions } from "./workflows/repo-run-config.js";
 export { invalidateRepoLayer } from "./config/repo-config.js";
+export { parseDotEnv } from "./config/dotenv.js";
 
 // ── the PR state machine (issues #251, #252) ────────────────────────────────
 //
