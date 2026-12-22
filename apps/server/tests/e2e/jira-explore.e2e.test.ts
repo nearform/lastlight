@@ -13,14 +13,14 @@
  * GitHub: a Jira exploration runs read-only there.
  *
  * A label-started exploration has no comment to thread under: its checklist
- * roots its thread. The built-ins send the trigger label to `answer`; an
+ * roots its thread. The built-ins send the trigger label to `issue-triage`; an
  * operator sends it to `explore` with a fork of each (explore's `on:` gains
- * the label, answer's loses it), as this scenario does.
+ * the label, issue-triage's loses it), as this scenario does.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript, type ScriptHandle } from "agentic-pi/testing";
 import { definition } from "#workflows/explore.js";
-import { definition as answer } from "#workflows/answer.js";
+import { definition as issueTriage } from "#workflows/issue-triage.js";
 import { oneExplorationPerTicket } from "#src/workflows/triggers/index.js";
 import { adfToMarkdown, markdownToAdf } from "#src/engine/jira/adf.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
@@ -86,10 +86,11 @@ const harnessOptions = (twin: Twin, durableWorkflows?: WorkflowDefinition[]) => 
   ...(durableWorkflows ? { durableWorkflows } : {}),
 });
 
-/** The operator's forks that send the trigger label to explore rather than answer. */
+/** The operator's forks that send the trigger label to explore rather than issue-triage. */
 const labelToExplore: WorkflowDefinition[] = [
   { ...definition, on: [...(definition.on ?? []), { event: "ticket.labeled", guard: oneExplorationPerTicket }] },
-  { ...answer, on: (answer.on ?? []).filter((m) => !("event" in m && m.event === "ticket.labeled")) },
+  // The label's built-in owner (issue-triage, #501 phase 4) gives it up, or both would run.
+  { ...issueTriage, on: (issueTriage.on ?? []).filter((m) => !("event" in m && m.event === "ticket.labeled")) },
 ];
 
 /** The checklist's edits: every one silent but the last, which carries the outcome. */
@@ -228,7 +229,9 @@ for (const twin of twins("jira-explore-label", definition)) {
       expect(bot.at(-1)!.markdown).toContain("focusedCommentId=");
       expectSilentEditsThenOneLoud(bot[0]!.edits);
 
-      await h.recordHistory();
+      // Only the exploration: the label's built-in owner gave it up.
+      const history = await h.recordHistory();
+      expect(history.runs.map((r) => r.workflow)).toEqual(["explore"]);
     }, 300_000);
   });
 }
