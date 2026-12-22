@@ -91,9 +91,10 @@ jira:
 
 A ticket's repo is resolved in this order:
 
-1. an explicit `owner/repo` in the comment (the classifier already extracts it for Slack);
-2. the ticket's component, via `projects.PROJ.components`;
-3. the project default, `projects.PROJ.repo`.
+1. the ticket's first mapped component, via `projects.PROJ.components`;
+2. the project default, `projects.PROJ.repo`.
+
+(An explicit `owner/repo` in the comment was proposed as an override ahead of both. It is not currently implemented: a ticket's runs always use its mapped repo. It could be added later, but it would let anyone on the allowlist aim a ticket's runs at any managed repo, so the scoping needs care; it waits for a specific use case.)
 
 The repo must also pass the existing `requireManagedRepo` / `isManagedRepo` gate. A ticket in an unmapped project is logged and dropped.
 
@@ -417,7 +418,7 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
   - **Why this shape:** Jira is modelled on GitHub rather than Slack, without copying it. A ticket, like an issue, is a subject whose comments notify watchers, while Slack messages are cheap. It isn't GitHub either (the sandbox gets no Jira credentials). Earlier drafts leaned on Slack only because Slack was the first surface with no issue number.
 - **2. Runs without an issue number (§6), on the durable engine.** Two PRs:
   - **2a. The ticket as a subject.** Subject vars, prompts, ticket-keyed names, the ticket as the run's context (§6). Turns on no new Jira flow. ✅ **#575 (merged).**
-  - **2b. `explore` from Jira**, with the Jira checklist (§7) and its reply gate: a comment without a mention reaching a pending gate, and where the exploration talks (§6). Its publish step posts the spec to the ticket instead of creating a GitHub issue. It runs read-only on GitHub (§6). Also in 2b, beyond Jira: answers to a reply gate are screened for prompt injection on every surface (§6). ⬜
+  - **2b. `explore` from Jira**, with the Jira checklist (§7) and its reply gate: a comment without a mention reaching a pending gate, and where the exploration talks (§6). Its publish step posts the spec to the ticket instead of creating a GitHub issue. It runs read-only on GitHub (§6). Also in 2b, beyond Jira: answers to a reply gate are screened for prompt injection on every surface (§6). ✅ **#596 (merged).**
 
   The checklist and the gates were first PRs of their own, ahead of the flows. They moved into the flows that use them: nothing on Jira can reach a gate or show a checklist until `explore` or `build` can run, and the questions they raise (threading, which comments answer) are questions about those flows. `explore` comes first because it opens no PR, so it needs nothing from phase 3.
 
@@ -431,7 +432,7 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
   One PR rather than two (a "route off" PR, then the sync with the route): the route, the approvals and the sync land together, so no Jira build goes out without the sync and nothing needs switching on later.
   - **As built:** `explore`'s guard became a factory (`onePerTicket`) naming each workflow's guard (`oneExplorationPerTicket`, unchanged and still public, and `oneBuildPerTicket`); `JiraSync` (`src/engine/jira/sync.ts`) is fed by the durable boot's `ticketSync` hook (after the checklist starts, so the build's thread exists) and the GitHub connector's `onPullRequestLifecycle` (beside the board hook, above the filters). The `jira-build` e2e scenario runs it end to end against FakeJira's board workflow. ⬜
 - **4. Jira triage.** `ticket.labeled` goes to a triage variant (taking the event in `answer`'s place) whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. On the durable engine the variant is a port, and applying the verdict is an app effect (`ctx.effect`), as `pr-review` posts its review. Until this phase lands, `answer` takes `ticket.labeled`: it assesses the ticket and replies. ⬜
-- **5. Docs (§9).** ⬜
+- **5. Docs (§9).** The spec, the dev guide and the CLI guide were kept current phase by phase; this phase adds the site's `/docs/jira` setup page (and Jira on the configuration, CLI and home pages). ⬜
 - **6. Automation fallback (§2).** For sites where nobody can run `sync`: accept `X-Lastlight-Secret`, define the body an Automation rule sends and teach the connector to read it, and document the rule setup. Verify on the test board. ⬜
 
 ## Acceptance criteria
@@ -517,6 +518,6 @@ Tests check mechanism, not prompt wording.
 
 - Should closing the ticket in Jira cancel an active run? (Proposed: no in v1, just log it.)
 - Should Jira priority or issue type feed triage? (Proposed: pass them into the triage context, nothing more.)
-- How should the bot be mentioned: a real Jira user mention (an ADF mention node with the bot's accountId), a plain-text prefix, or both? (Proposed: accept both.)
+- ~~How should the bot be mentioned: a real Jira user mention (an ADF mention node with the bot's accountId), a plain-text prefix, or both?~~ Answered: both are accepted inbound, and the bot's own messages name it with a real mention of its Jira account (#639).
 - Is one Jira site per instance enough? (Proposed: yes for v1. The `site` is already in the trigger id, so more than one can come later.)
 - What should a build with no issue or ticket behind it do? A Slack `build owner/repo: …` with no issue number runs today, with only the Slack message as its spec and nothing a PR can reference afterwards. (Proposed, not for phase 2: ask whether to create an issue first.) Related: such builds share the trigger id `owner/repo`, so two at once on the same repo are deduplicated against each other.
