@@ -259,9 +259,10 @@ unset JIRA_ADMIN_TOKEN`} />
 				</li>
 				<li>
 					On the label flow (optional, saves steps): <code>{'{{fieldChange.fromString}}'}</code> does not
-					contain the trigger label, and <code>{'{{fieldChange.toString}}'}</code> contains it. They match
-					by substring, so a label that contains the trigger label's name (<code>lastlight-later</code>)
-					can fool them; Last Light still checks the exact label.
+					match, and <code>{'{{fieldChange.toString}}'}</code> matches, a regular expression for the trigger
+					label as a whole label (the printed flow has it). A plain <em>contains</em> would be fooled by a
+					look-alike label: with <code>old-lastlight</code> already on a ticket, adding
+					<code>lastlight</code> would never reach Last Light.
 				</li>
 			</ul>
 		</li>

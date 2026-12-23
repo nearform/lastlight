@@ -316,7 +316,7 @@ export async function runJiraCli(argv: string[], io: PromptIO = terminalIO): Pro
               "Jira admin (\"Administer Jira\").";
       out(
         `${label} (${err.status}). Webhook management needs a Jira-admin account: ${fix} ` +
-          "Or register the webhook in the Jira UI (System → Webhooks).",
+          "No site admin? A project admin can set up Jira Automation flows instead: `lastlight jira automation` prints them.",
       );
     } else {
       out(`Failed: ${(err as Error).message ?? String(err)}`);

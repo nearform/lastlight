@@ -89,6 +89,13 @@ describe("screenJiraDelivery — the trigger label", () => {
     expect(reason(issueUpdated({ from: "", to: "[lastlight-ish]" }))).toMatch(/not added/);
   });
 
+  it("keeps a comma inside a label in either form: only the displayed form's ', ' separates", () => {
+    const comma = { ...ctx, triggerLabel: "foo,bar" };
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "bug foo,bar" }), comma).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[bug, foo,bar]" }), comma).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[foo, bar]" }), comma).ok).toBe(false);
+  });
+
   it("says what labels change it saw when it drops one", () => {
     expect(reason(issueUpdated({ from: "", to: "[other]" }))).toBe('trigger label not added (labels "" → "[other]")');
     expect(reason(issueUpdated({ from: "a", to: "b", field: "summary" }))).toBe("trigger label not added (no labels change in the changelog)");

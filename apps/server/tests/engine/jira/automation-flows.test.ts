@@ -1,6 +1,6 @@
 /** The Jira Automation flows `lastlight jira automation` prints (#501 phase 6). */
 import { describe, expect, it } from "vitest";
-import { automationFlows, AUTOMATION_SECRET_HEADER, COMMENT_FLOW_BODY, LABEL_FLOW_BODY, renderAutomationSetup } from "#src/engine/jira/automation-flows.js";
+import { automationFlows, AUTOMATION_SECRET_HEADER, COMMENT_FLOW_BODY, LABEL_FLOW_BODY, labelRegex, renderAutomationSetup } from "#src/engine/jira/automation-flows.js";
 import { screenJiraDelivery } from "#src/connectors/jira/normalize.js";
 import { fillSmartValues, KAN_SMART_VALUES } from "../../helpers/automation.js";
 
@@ -43,7 +43,9 @@ describe("automationFlows / renderAutomationSetup", () => {
     // A deployment's own trigger label, not the default: it comes from config, never hard-coded.
     const [label, comments] = automationFlows({ botAccountId: BOT, triggerLabel: "ai-please" });
     expect(comments!.conditions).toContain(`{{smart values}} condition: {{comment.body}} contains [~accountid:${BOT}]`);
-    expect(label!.conditions.join("\n")).toMatch(/fromString}} does not contain ai-please[\s\S]*toString}} contains ai-please/);
+    const re = labelRegex("ai-please");
+    expect(label!.conditions).toContain(`{{smart values}} condition: {{fieldChange.fromString}} does not match regular expression ${re}`);
+    expect(label!.conditions).toContain(`{{smart values}} condition: {{fieldChange.toString}} matches regular expression ${re}`);
     expect(label!.conditions.join("\n")).not.toMatch(/lastlight/);
     expect(label!.trigger).toEqual(["Field value changed", "Fields to monitor: Labels", "Change type: Value added", "For operations: Create, Edit"]);
   });
@@ -63,5 +65,39 @@ describe("automationFlows / renderAutomationSetup", () => {
     expect(renderAutomationSetup({ botAccountId: BOT, triggerLabel: "lastlight", projects: [] }).join("\n")).toContain(
       "URL:     https://<your Last Light host>/webhooks/jira",
     );
+  });
+});
+
+describe("labelRegex: the whole trigger label, in either form, never a look-alike", () => {
+  // Java's `matches()` is a full match; anchoring the JS regex does the same.
+  const matches = (label: string, value: string) => new RegExp(`^(?:${labelRegex(label)})$`, "s").test(value);
+
+  it("matches the label alone or among others, space-separated or as displayed", () => {
+    for (const v of ["lastlight", "bug lastlight", "lastlight bug", "[lastlight]", "[bug, lastlight]", "[lastlight, bug]", "a lastlight b"]) {
+      expect(matches("lastlight", v), v).toBe(true);
+    }
+  });
+
+  it("doesn't match a look-alike label, or no labels", () => {
+    // The case the old "contains" got wrong: old-lastlight already there, lastlight then added.
+    for (const v of ["old-lastlight", "lastlight-later", "[old-lastlight]", "[bug, lastlight-later]", "notlastlight", "", "[]"]) {
+      expect(matches("lastlight", v), v).toBe(false);
+    }
+  });
+
+  it("treats a comma inside a label as part of it (Jira allows them): only ', ' or a space separates", () => {
+    // An existing foo,bar is not foo: adding foo must still run the flow.
+    expect(matches("foo", "[foo,bar]")).toBe(false);
+    expect(matches("foo", "foo,bar")).toBe(false);
+    expect(matches("foo", "[foo,bar, foo]")).toBe(true);
+    expect(matches("foo,bar", "[x, foo,bar]")).toBe(true);
+    expect(matches("foo,bar", "x foo,bar")).toBe(true);
+  });
+
+  it("escapes a label's regex characters", () => {
+    expect(matches("c++", "[c++, bug]")).toBe(true);
+    expect(matches("c++", "ccc")).toBe(false);
+    expect(matches("v1.2", "v1x2")).toBe(false);
+    expect(matches("v1.2", "v1.2")).toBe(true);
   });
 });

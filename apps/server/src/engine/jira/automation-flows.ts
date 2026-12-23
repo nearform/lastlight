@@ -60,12 +60,27 @@ export const COMMENT_FLOW_BODY = `{
 }`;
 
 /**
+ * A regular expression (Java's, which Automation uses) matching a labels value
+ * that has `label` as one whole label, in either form `{{fieldChange}}` gives:
+ * space-separated (`bug lastlight`, an edit) or as displayed (`[bug, lastlight]`,
+ * on create). Whole-label, not substring: "contains" would let an existing
+ * `old-lastlight` stop the flow when `lastlight` is added, and the ticket would
+ * be left silently unprocessed. A label may contain a comma (`foo,bar`), so the
+ * separators are exactly Jira's: a space, or ", " in the displayed form. The
+ * `.*` at each end makes it a full match whether the condition matches the
+ * whole value or searches within it.
+ */
+export function labelRegex(label: string): string {
+  const escaped = label.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
+  return `.*(^|[\\[ ])${escaped}(, |[\\] ]|$).*`;
+}
+
+/**
  * The two flows, for a bot account and trigger label. The comment flow runs only
  * for comments that mention the bot: a comment without the mention (which Jira
  * adds to a reply to the bot) isn't for it, and every flow run uses Automation
  * steps. The label flow's last two conditions skip label edits that aren't the
- * trigger label being added (they match by substring, so a look-alike label can
- * fool them; Last Light still checks the exact label).
+ * trigger label being added, matching it as a whole label ({@link labelRegex}).
  */
 export function automationFlows(o: { botAccountId: string; botName?: string; triggerLabel: string }): AutomationFlow[] {
   const bot = o.botName ? `${o.botName} (the bot account)` : "the bot account";
@@ -76,8 +91,8 @@ export function automationFlows(o: { botAccountId: string; botName?: string; tri
       trigger: ["Field value changed", "Fields to monitor: Labels", "Change type: Value added", "For operations: Create, Edit"],
       conditions: [
         notTheBot,
-        `{{smart values}} condition: {{fieldChange.fromString}} does not contain ${o.triggerLabel}`,
-        `{{smart values}} condition: {{fieldChange.toString}} contains ${o.triggerLabel}`,
+        `{{smart values}} condition: {{fieldChange.fromString}} does not match regular expression ${labelRegex(o.triggerLabel)}`,
+        `{{smart values}} condition: {{fieldChange.toString}} matches regular expression ${labelRegex(o.triggerLabel)}`,
       ],
       body: LABEL_FLOW_BODY,
     },

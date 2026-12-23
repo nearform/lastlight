@@ -196,13 +196,15 @@ function labelAdded(changelog: RawDelivery["changelog"], label: string): boolean
  * A labels changelog value as a list. The admin webhook sends the labels
  * space-separated (`bug lastlight`); an Automation flow's
  * `{{fieldChange.toString}}` renders them as displayed, `[bug, lastlight]`
- * (#501 phase 6). A Jira label can't contain a space or a comma, so splitting
- * on both, without the list's brackets, reads either.
+ * (#501 phase 6), joined by ", ". A label can't contain a space, so each form
+ * splits on what separates its labels, and a comma inside a label (`foo,bar`)
+ * survives either way.
  */
 function words(v: unknown): string[] {
   if (typeof v !== "string") return [];
-  const list = v.trim().replace(/^\[(.*)\]$/s, "$1");
-  return list.split(/[\s,]+/).filter(Boolean);
+  const s = v.trim();
+  const bracketed = /^\[(.*)\]$/s.exec(s);
+  return (bracketed ? bracketed[1]!.split(/,\s+/) : s.split(/\s+/)).map((l) => l.trim()).filter(Boolean);
 }
 
 function drop(reason: string): Screened {
