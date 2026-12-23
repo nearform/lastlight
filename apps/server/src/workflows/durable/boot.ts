@@ -262,10 +262,18 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
   // carrying the run id); a reply gate's stays a plain note.
   bridge.postGate = async (run, step, message, kind) => {
     const def = runtime.definition(run.workflowName);
-    if (!def) return;
-    await checklist.notify(run, def, "", { step, status: "awaiting" });
-    if (kind === "approve") await checklist.noteApproval(run, def, message);
-    else await checklist.notify(run, def, message);
+    if (!def) return { attempted: 0, delivered: 0, errors: [] };
+    // The step's `awaiting` is an in-place edit; only the message below is
+    // checked (and retried) by the bridge (#635).
+    await checklist.notify(run, def, "", { step, status: "awaiting" }).catch((err: unknown) =>
+      log.warn("could not mark the gate's step awaiting", { runId: run.id, step, err }),
+    );
+    return checklist.deliver(run, def, message, kind === "approve");
+  };
+  bridge.postNote = async (run, message) => {
+    const def = runtime.definition(run.workflowName);
+    if (!def) return { attempted: 0, delivered: 0, errors: [] };
+    return checklist.deliver(run, def, message, false);
   };
   // The checklist's lifecycle: seeded at the first admission, failed step and
   // completion ping when the row finishes (checklist.ts).

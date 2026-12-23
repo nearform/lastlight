@@ -11,7 +11,7 @@ import type { AgentPort } from "lastlight-workflow-engine";
 import { defineWorkflow } from "lastlight-workflow-engine/durable";
 import { registerRunEngine, resetRunEnginesForTest, type StateDb } from "#src/state/db.js";
 import { createAdmissionController } from "#src/workflows/admission.js";
-import { DURABLE_ENGINE, DurableBridge } from "#src/workflows/durable/bridge.js";
+import { DURABLE_ENGINE, DurableBridge, gateFallbackNote } from "#src/workflows/durable/bridge.js";
 import { OpenWorkflowEngine } from "#src/workflows/durable/engine/index.js";
 import { DurableRuntime } from "#src/workflows/durable/runtime.js";
 import { createWorkflowServices } from "#src/workflows/durable/services.js";
@@ -218,6 +218,73 @@ for (const leg of LEGS) describe(`DurableBridge on ${leg.name}`, () => {
     await engine.stop();
     if (leg.name === "sqlite") await db.close();
     resetRunEnginesForTest();
+  });
+
+  describe("a gate's message must reach someone (#635)", () => {
+    const parked = async (id: string) => {
+      await enqueue(id, "L");
+      await drive(async () => (await status(id)) === "paused" && !!(await pendingApproval(id)), "the gate to park the run");
+      return (await pendingApproval(id))!;
+    };
+
+    it("retries a failed post, and records nothing once it lands", async () => {
+      bridge.gateRetryDelaysMs = [0, 0];
+      let calls = 0;
+      bridge.post = async (_run, message) => {
+        calls += 1;
+        if (calls < 3) throw new Error("502 Bad Gateway");
+        posted.push(message);
+      };
+      const approval = await parked("wr-g1");
+      // The run is paused before its message goes out: wait for the post.
+      await drive(async () => posted.length === 1, "the retried post to land");
+      expect(calls).toBe(3);
+      expect(posted).toEqual([`review ${approval.id}`]);
+      expect(approval.messageError).toBeUndefined();
+    });
+
+    it("out of retries: a short plain note pointing at the run, the failure on the gate, the run still waiting", async () => {
+      bridge.gateRetryDelaysMs = [0, 0];
+      let attempts = 0;
+      bridge.post = async (_run, message) => {
+        if (message.startsWith("review ")) {
+          attempts += 1;
+          throw new Error("400 INVALID_INPUT");
+        }
+        posted.push(message);
+      };
+      const gate = await parked("wr-g2");
+      await drive(async () => !!(await db.approvals.getById(gate.id))?.messageError, "the failure to be recorded");
+      const approval = (await db.approvals.getById(gate.id))!;
+      expect(attempts).toBe(3);
+      expect(posted).toEqual([gateFallbackNote({ id: "wr-g2", workflowName: "gated" }, "approve")]);
+      expect(posted[0]).toContain("the Last Light dashboard");
+      expect(approval.messageError).toBe("The message couldn't be posted: 400 INVALID_INPUT (a short note pointing here was posted instead)");
+      expect(await status("wr-g2")).toBe("paused");
+    });
+
+    it("says so when the fallback fails too", async () => {
+      bridge.gateRetryDelaysMs = [];
+      bridge.post = async () => {
+        throw new Error("401 Unauthorized");
+      };
+      const gate = await parked("wr-g3");
+      await drive(async () => !!(await db.approvals.getById(gate.id))?.messageError, "the failure to be recorded");
+      const approval = (await db.approvals.getById(gate.id))!;
+      expect(approval.messageError).toBe("The message couldn't be posted: 401 Unauthorized (a short fallback note failed too)");
+      // Still answerable from the dashboard.
+      expect(await bridge.decide(approval.id, true, "bob")).toMatchObject({ requeued: true });
+    });
+  });
+
+  it("the fallback note names the run's page when the dashboard has a public URL, and asks a reply gate's person to reply", () => {
+    const run = { id: "wr-9", workflowName: "explore" };
+    expect(gateFallbackNote(run, "reply", "https://ll.example.com/")).toBe(
+      "I need your answer to carry on with explore, but couldn't post my question here. You can read it in the run's transcript on the run's page: https://ll.example.com/admin/?run=wr-9&tab=runs&wf=explore. Then reply here.",
+    );
+    expect(gateFallbackNote(run, "approve", "https://ll.example.com")).toBe(
+      "explore is waiting for approval, but I couldn't post the request here. You can approve or reject it on the run's page: https://ll.example.com/admin/?run=wr-9&tab=runs&wf=explore.",
+    );
   });
 
   it("queues, admits, parks at a gate, resumes on approval, parks for capacity, and succeeds", async () => {

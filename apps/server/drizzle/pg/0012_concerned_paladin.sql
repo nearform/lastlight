@@ -1,0 +1,1 @@
+ALTER TABLE "workflow_approvals" ADD COLUMN "message_error" text;

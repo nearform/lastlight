@@ -25,6 +25,12 @@ export interface WorkflowApproval {
    * approve, e.g. `architect-plan.md`. Surfaced by the focused approval view.
    */
   artifact?: string;
+  /**
+   * Set when the gate's message could not be posted, even after retries
+   * (#635): the error, so the dashboard can say nobody was asked. Absent once
+   * the message went out.
+   */
+  messageError?: string;
   requestedBy?: string;
   respondedBy?: string;
   response?: string;
@@ -283,6 +289,12 @@ export class ApprovalStore {
       .where(and(eq(workflowApprovals.id, id), eq(workflowApprovals.status, "pending")));
     return changes(result);
   }
+
+  /** Record why the gate's message wasn't delivered (#635), or clear it with null. */
+  async setMessageError(id: string, error: string | null): Promise<void> {
+    const { workflowApprovals } = this.t;
+    await this.client.update(workflowApprovals).set({ messageError: error }).where(eq(workflowApprovals.id, id));
+  }
 }
 
 /**
@@ -304,6 +316,7 @@ const approvalColumns = ({ workflowApprovals }: StateTables) => ({
   createdAt: workflowApprovals.createdAt,
   kind: workflowApprovals.kind,
   artifact: workflowApprovals.artifact,
+  messageError: workflowApprovals.messageError,
 });
 
 /**

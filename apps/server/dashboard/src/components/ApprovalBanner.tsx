@@ -62,6 +62,7 @@ function ApprovalItem({ approval, onResponded }: { approval: WorkflowApproval; o
           </button>
         )}
       </div>
+      {approval.messageError && <MessageNotDelivered error={approval.messageError} />}
       {notice ? (
         <span className="text-2xs text-warning">{notice}</span>
       ) : (
@@ -93,6 +94,18 @@ function ApprovalItem({ approval, onResponded }: { approval: WorkflowApproval; o
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * The gate's message never reached anyone (#635): whoever the run is waiting
+ * for may not know it is, so say so where the gate is shown.
+ */
+export function MessageNotDelivered({ error }: { error: string }) {
+  return (
+    <div role="alert" className="text-2xs text-error border border-error/40 bg-error/5 rounded px-2 py-1">
+      <span className="font-semibold">Message not delivered.</span> Nobody may have been asked. {error}
     </div>
   );
 }

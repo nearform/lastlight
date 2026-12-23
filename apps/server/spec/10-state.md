@@ -491,6 +491,7 @@ CREATE TABLE IF NOT EXISTS workflow_approvals (
   status TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected
   kind TEXT NOT NULL DEFAULT 'approve',   -- "approve" or "reply" (Socratic loop)
   artifact TEXT,                          -- handoff doc the gate is approving (e.g. architect-plan.md)
+  message_error TEXT,                     -- why the gate's message reached nobody (#635); NULL once posted
   requested_by TEXT,
   responded_by TEXT,
   response TEXT,
@@ -509,6 +510,13 @@ approve, set from the `artifact` option of `ctx.approval`. It powers the
 repo / issueKey / doc, plus a GitHub blob URL in repo mode) so the view can
 open the doc — editable in server mode, link-out in repo mode — beside the
 approve / reject buttons. See `06-workflow-engine.md`.
+
+`message_error` (nullable) records that the gate's message never reached
+anyone, even after retries, and why (the transports' errors, capped at 500
+characters, plus whether the fallback note got through), or that the run had
+nowhere to post it. The dashboard shows it on the pending gate ("Message not
+delivered"). Written by `DurableBridge` when it requests the gate; see
+`06-workflow-engine.md` → "A gate's message must reach someone".
 
 `ApprovalStore.listForWorkflow(runId)` returns every approval for a run (all
 statuses, oldest first), exposed as `GET /admin/api/workflow-runs/:id/approvals`.

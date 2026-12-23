@@ -1,0 +1,104 @@
+{
+  "scenario": "jira-explore-undelivered",
+  "runs": [
+    {
+      "workflow": "explore",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "explore:read_context",
+          "success": true
+        },
+        {
+          "skill": "explore:socratic_iter_1",
+          "success": true
+        },
+        {
+          "skill": "explore:socratic_iter_2",
+          "success": true
+        },
+        {
+          "skill": "explore:synthesize",
+          "success": true
+        },
+        {
+          "skill": "explore:publish",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "read_context",
+          "success": true
+        },
+        {
+          "phase": "socratic_iter_1",
+          "success": true
+        },
+        {
+          "phase": "waiting_approval",
+          "success": true
+        },
+        {
+          "phase": "socratic_iter_2",
+          "success": true
+        },
+        {
+          "phase": "synthesize",
+          "success": true
+        },
+        {
+          "phase": "publish",
+          "success": true
+        },
+        {
+          "phase": "complete",
+          "success": true
+        }
+      ],
+      "approvals": [
+        {
+          "gate": "socratic_iter_1",
+          "status": "approved"
+        }
+      ]
+    }
+  ],
+  "github": [],
+  "jira": [
+    {
+      "key": "KAN-7",
+      "comments": [
+        {
+          "from": "acct-alice",
+          "markdown": "@acct-bot explore how we'd add SSO"
+        },
+        {
+          "from": "bot",
+          "markdown": "### 🤖 explore for KAN-7\n\n**Single sign-on for the admin app**\n\nLive run: [watch on the dashboard](http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore)\n\n- ✅ **Read existing context** — Context doc written to `.lastlight/jira-kan-7/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link).\n- ✅ **Socratic questioning**\n- ✅ **Synthesize spec** — Writing up the spec from our conversation...\n- ✅ **Publish spec** — Spec posted on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20004)\n\n✅ **explore complete**.",
+          "inThread": 0
+        },
+        {
+          "from": "bot",
+          "markdown": "I need your answer to carry on with explore, but couldn't post my question here. You can read it in the run's transcript on the run's page: http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore. Then reply here.",
+          "inThread": 0
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "@acct-bot Okta first, please",
+          "inThread": 0
+        },
+        {
+          "from": "bot",
+          "markdown": "## SSO for the admin app\n\nLog in with Okta over OIDC; keep password login as a fallback."
+        },
+        {
+          "from": "bot",
+          "markdown": "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20004).",
+          "inThread": 0
+        }
+      ]
+    }
+  ]
+}

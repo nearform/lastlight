@@ -63,6 +63,8 @@ import { recordWorkflowRunEnd } from "../../telemetry/index.js";
 import { logger } from "../../logging/logger.js";
 import { engineVersion } from "./engine/index.js";
 import type { RunPoster } from "./notify.js";
+import type { NoteDelivery } from "../../notify/index.js";
+import { runDashboardUrl } from "../../notify/model.js";
 import { sweepRetiredVersions } from "./retired-versions.js";
 import type { DurableRuntime } from "./runtime.js";
 
@@ -117,6 +119,32 @@ const RETENTION_EVERY_MS = 3_600_000;
 /** Let the event loop breathe between rows of a bulk sweep. */
 const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 
+/** The waits between a gate message's attempts (#635): three attempts in all. */
+export const GATE_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
+
+/** What a gate message's failure was, for the gate row: the transports' errors, capped. */
+function describeFailure(errors: unknown[]): string {
+  const text = errors
+    .map((e) => (e instanceof Error ? e.message : typeof e === "string" ? e : JSON.stringify(e)))
+    .filter(Boolean)
+    .join("; ");
+  const capped = text.length > 500 ? `${text.slice(0, 500)}…` : text;
+  return capped ? `The message couldn't be posted: ${capped}` : "The message couldn't be posted.";
+}
+
+/**
+ * The short note posted when a gate's own message failed (#635): plain text,
+ * no formatting (the failure seen in practice was a formatting rejection), and
+ * where to see what the run is asking.
+ */
+export function gateFallbackNote(run: Pick<WorkflowRun, "id" | "workflowName">, kind: "approve" | "reply", publicUrl?: string): string {
+  const url = runDashboardUrl(publicUrl, run.id, run.workflowName);
+  const where = url ? `the run's page: ${url}` : "the Last Light dashboard";
+  return kind === "reply"
+    ? `I need your answer to carry on with ${run.workflowName}, but couldn't post my question here. You can read it in the run's transcript on ${where}. Then reply here.`
+    : `${run.workflowName} is waiting for approval, but I couldn't post the request here. You can approve or reject it on ${where}.`;
+}
+
 export class DurableBridge {
   private readonly log: LoggerPort;
   private readonly pending = new Set<Promise<unknown>>();
@@ -140,10 +168,20 @@ export class DurableBridge {
   /**
    * A gate that holds a checklist step (`ApprovalRequest.step`): marks the
    * step `awaiting` and posts the message beside the run's checklist, as the
-   * YAML loop's reply gate does (`checklist.ts` through `boot.ts`). Unset: the
-   * message goes to {@link post}.
+   * YAML loop's reply gate does (`checklist.ts` through `boot.ts`), saying
+   * whether the message got through. Unset: the message goes to
+   * {@link postNote}.
    */
-  postGate?: (run: WorkflowRun, step: string, message: string, kind: "approve" | "reply") => Promise<void>;
+  postGate?: (run: WorkflowRun, step: string, message: string, kind: "approve" | "reply") => Promise<NoteDelivery>;
+  /**
+   * Posts a message that must reach someone on the run's surface, saying
+   * whether it got through (`checklist.deliver` in production): a gate's
+   * message without a checklist step, and the fallback note when a gate's
+   * message failed (#635). Unset: {@link post}, a throw read as undelivered.
+   */
+  postNote?: (run: WorkflowRun, message: string) => Promise<NoteDelivery>;
+  /** The waits between a gate message's attempts (#635); tests pass zeros. */
+  gateRetryDelaysMs: readonly number[] = GATE_RETRY_DELAYS_MS;
   /**
    * The run's first admission, before its engine run starts: seeds its
    * checklist (`checklist.ts`). A failure is logged, never blocks the start.
@@ -637,23 +675,86 @@ export class DurableBridge {
       { phase: "waiting_approval", summary: req.summary },
     );
     const step = req.step;
-    if (step && this.postGate) {
-      const run = await this.db.runs.getRun(req.runId);
-      if (run) {
-        await this.postGate(run, step, req.message ? req.message(approvalId) : "", req.kind).catch((err: unknown) =>
-          this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
-        );
-      }
-    } else {
-      const run = req.message ? await this.db.runs.getRun(req.runId) : null;
-      if (req.message && run) {
-        await this.post(run, req.message(approvalId)).catch((err: unknown) =>
-          this.log.warn("could not post the approval message", { runId: req.runId, gate: req.gate, err }),
-        );
-      }
+    const postGate = this.postGate;
+    const run = step && postGate ? await this.db.runs.getRun(req.runId) : req.message ? await this.db.runs.getRun(req.runId) : null;
+    if (run) {
+      const message = req.message ? req.message(approvalId) : "";
+      const send =
+        step && postGate ? () => postGate(run, step, message, req.kind) : () => this.deliverNote(run, message);
+      await this.deliverGateMessage(run, req, approvalId, message, send);
     }
     this.track(this.kick());
     return { approvalId };
+  }
+
+  /** {@link postNote}, or {@link post} read as one surface when that's unset. Always a plain note. */
+  private async deliverNote(run: WorkflowRun, message: string): Promise<NoteDelivery> {
+    if (this.postNote) return this.postNote(run, message);
+    if (!message.trim()) return { attempted: 0, delivered: 0, errors: [] };
+    try {
+      await this.post(run, message);
+      return { attempted: 1, delivered: 1, errors: [] };
+    } catch (err) {
+      return { attempted: 1, delivered: 0, errors: [err] };
+    }
+  }
+
+  /**
+   * A gate's message is the only way the person it waits for learns there's
+   * something to answer, so unlike a progress update it isn't best effort
+   * (#635). Retried, then a short plain note pointing at the run, and the
+   * failure recorded on the gate (`message_error`, shown on the dashboard)
+   * and logged at `error`. The run keeps waiting either way: a failure note
+   * would go out through the same channel that just failed.
+   */
+  private async deliverGateMessage(
+    run: WorkflowRun,
+    req: ApprovalRequest,
+    approvalId: string,
+    message: string,
+    send: () => Promise<NoteDelivery>,
+  ): Promise<void> {
+    const fields = { runId: run.id, gate: req.gate, kind: req.kind };
+    let delivery: NoteDelivery | undefined;
+    let thrown: unknown;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        delivery = await send();
+        thrown = undefined;
+      } catch (err) {
+        delivery = undefined;
+        thrown = err;
+      }
+      if (delivery && (delivery.delivered > 0 || delivery.attempted === 0)) break;
+      const wait = this.gateRetryDelaysMs[attempt];
+      if (wait === undefined) break;
+      this.log.warn("A gate's message didn't post; retrying", { ...fields, attempt: attempt + 1, err: thrown ?? delivery?.errors[0] });
+      await new Promise((r) => setTimeout(r, wait));
+    }
+    if (delivery && delivery.delivered > 0) return;
+    if (!message.trim()) return;
+    if (delivery && delivery.attempted === 0) {
+      // Nowhere to post (a run with no issue, PR, ticket or thread): the
+      // dashboard is the only place to answer it, and says so.
+      this.log.info("A gate's message has nowhere to post; it can be answered from the dashboard", fields);
+      await this.recordMessageError(approvalId, "There was nowhere to post this gate's message: answer it here.");
+      return;
+    }
+    const cause = describeFailure(thrown !== undefined ? [thrown] : (delivery?.errors ?? []));
+    this.log.error("A gate's message couldn't be posted: nobody has been asked", { ...fields, err: thrown ?? delivery?.errors[0] });
+    const fallback = gateFallbackNote(run, req.kind, this.publicUrl);
+    const fell = await this.deliverNote(run, fallback).catch((err: unknown): NoteDelivery => ({ attempted: 1, delivered: 0, errors: [err] }));
+    if (fell.delivered === 0) this.log.error("The gate's fallback note couldn't be posted either", { ...fields, err: fell.errors[0] });
+    await this.recordMessageError(
+      approvalId,
+      `${cause}${fell.delivered > 0 ? " (a short note pointing here was posted instead)" : " (a short fallback note failed too)"}`,
+    );
+  }
+
+  private async recordMessageError(approvalId: string, error: string): Promise<void> {
+    await this.db.approvals.setMessageError(approvalId, error).catch((err: unknown) =>
+      this.log.warn("could not record a gate's message error", { approvalId, err }),
+    );
   }
 
   /**

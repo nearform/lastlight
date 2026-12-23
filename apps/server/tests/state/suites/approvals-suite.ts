@@ -44,6 +44,22 @@ export function runApprovalsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
         expect(approval!.createdAt).toBe(now);
       });
 
+      it("records why a gate's message wasn't delivered, read back by every read, and clears it (#635)", async () => {
+        const id = randomUUID();
+        const workflowRunId = randomUUID();
+        await db.runs.createRun({ id: workflowRunId, workflowName: "build", triggerId: "owner/repo#21", currentPhase: "architect", status: "paused", startedAt: new Date().toISOString() });
+        await db.approvals.create({ id, workflowRunId, gate: "post_architect", summary: "Plan", createdAt: new Date().toISOString() });
+        expect((await db.approvals.getById(id))!.messageError).toBeUndefined();
+
+        await db.approvals.setMessageError(id, "Jira refused the comment (400 INVALID_INPUT)");
+        expect((await db.approvals.getById(id))!.messageError).toBe("Jira refused the comment (400 INVALID_INPUT)");
+        expect((await db.approvals.listPending()).find((a) => a.id === id)?.messageError).toBe("Jira refused the comment (400 INVALID_INPUT)");
+        expect((await db.approvals.getPendingByTrigger("owner/repo#21"))?.messageError).toBe("Jira refused the comment (400 INVALID_INPUT)");
+
+        await db.approvals.setMessageError(id, null);
+        expect((await db.approvals.getById(id))!.messageError).toBeUndefined();
+      });
+
       it("returns null for a non-existent approval", async () => {
         expect(await db.approvals.getById("no-such-id")).toBeNull();
       });
