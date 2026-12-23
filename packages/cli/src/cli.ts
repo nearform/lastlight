@@ -489,6 +489,8 @@ ${chalk.bold("Jira")} (host-local — runs inside the agent container)
   lastlight jira webhook status        Report webhook drift against config (no writes)
   lastlight jira webhook sync [--yes]  Show the changes, then reconcile the admin
                                        webhook to match config once confirmed
+  lastlight jira automation            Print the Jira Automation flows a project admin
+                                       can set up instead of the webhook (no writes)
 
 sync asks before writing; --yes skips the question (needed in a script: with no
 terminal it refuses). It always sets the webhook's secret from JIRA_WEBHOOK_SECRET:
@@ -517,7 +519,8 @@ On the deploy host, become the service user FIRST (sudo -u lastlight -i) and run
 these inside that shell — sudo -i starts a clean environment, so anything
 exported before it never reaches lastlight.
 
-No admin? Register the webhook in the Jira UI (System → Webhooks) instead.`,
+No site admin? A project admin can set up Jira Automation flows instead (no
+webhook needed): \`lastlight jira automation\` prints them, ready to paste.`,
 };
 // The seven trigger commands get a topic each, built from the same tables the
 // dispatcher validates against. Without an entry here `lastlight review help`

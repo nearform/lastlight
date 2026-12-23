@@ -233,12 +233,16 @@ lastlight server db migrate           # copy the SQLite state into Postgres — 
 	</p>
 	<h3>The Jira webhook</h3>
 	<CodeBlock lang="bash" code={`lastlight jira webhook status          # compare Jira's webhook with the config; exit 3 if they differ
-lastlight jira webhook sync [--yes]    # show the changes, ask, then create or update it`} />
+lastlight jira webhook sync [--yes]    # show the changes, ask, then create or update it
+lastlight jira automation              # print the Automation flows to set up instead (no site admin needed)`} />
 	<p>
 		Like <code>server db</code>, these run inside the agent container. They manage the
 		Jira admin webhook at <code>jira.webhook.url</code>, which needs a Jira site admin's
 		credential (<code>JIRA_ADMIN_EMAIL</code> / <code>JIRA_ADMIN_TOKEN</code> in your shell,
-		never stored). See <a href="/docs/jira">Jira integration</a>.
+		never stored). Without a site admin, <code>jira automation</code> prints the two Jira
+		Automation flows a project admin can set up instead, with this deployment's values filled in;
+		it needs no admin credential and changes nothing in Jira. See
+		<a href="/docs/jira">Jira integration</a>.
 	</p>
 
 	<h2>Forking built-ins</h2>

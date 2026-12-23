@@ -201,7 +201,15 @@ export interface Harness {
   mainSha: () => string;
   deliverWebhook: (event: string, payload: Record<string, unknown>) => Promise<{ status: number; body: unknown }>;
   /** POST a Jira admin-webhook delivery, signed as Jira signs it (or with `secret` instead). */
-  deliverJiraWebhook: (payload: Record<string, unknown>, opts?: { secret?: string }) => Promise<{ status: number }>;
+  /**
+   * POST a delivery to `/webhooks/jira`, signed as the admin webhook signs it, or,
+   * with `via: "automation"`, the body as given (a string: a flow's rendered body)
+   * with the secret in `X-Lastlight-Secret`, as a Jira Automation flow sends it.
+   */
+  deliverJiraWebhook: (
+    payload: Record<string, unknown> | string,
+    opts?: { secret?: string; via?: "webhook" | "automation" },
+  ) => Promise<{ status: number }>;
   /** Close the server and boot a fresh one on the same state dir + DB — exercises boot recovery. */
   restartServer: (opts?: { config?: Record<string, unknown> }) => Promise<void>;
   admin: AdminClient;
@@ -619,15 +627,15 @@ export async function startHarness(opts: HarnessOptions): Promise<Harness> {
   };
 
   const deliverJiraWebhook: Harness["deliverJiraWebhook"] = async (payload, o) => {
-    const body = JSON.stringify(payload);
-    const sig = `sha256=${createHmac("sha256", o?.secret ?? JIRA_WEBHOOK_SECRET).update(body).digest("hex")}`;
+    const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+    const secret = o?.secret ?? JIRA_WEBHOOK_SECRET;
+    const auth: Record<string, string> =
+      o?.via === "automation"
+        ? { "x-lastlight-secret": secret }
+        : { "x-atlassian-webhook-identifier": randomUUID(), "x-hub-signature": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}` };
     const res = await fetch(`${base()}/webhooks/jira`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-atlassian-webhook-identifier": randomUUID(),
-        "x-hub-signature": sig,
-      },
+      headers: { "content-type": "application/json", ...auth },
       body,
     });
     return { status: res.status };

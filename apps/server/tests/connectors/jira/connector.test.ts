@@ -7,7 +7,7 @@ vi.mock("#src/logging/logger.js", () => {
   return { logger: () => noopLogger };
 });
 
-import { JiraWebhookConnector, verifyJiraSignature } from "#src/connectors/jira/connector.js";
+import { JiraWebhookConnector, verifyJiraSecretHeader, verifyJiraSignature } from "#src/connectors/jira/connector.js";
 import type { JiraConfig } from "#src/config/config.js";
 import { JiraApiError, type JiraClient, type JiraIssue } from "#src/engine/jira/client.js";
 import type { EventEnvelope } from "#src/connectors/types.js";
@@ -106,6 +106,32 @@ describe("JiraWebhookConnector", () => {
     await post(mention());
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(health.snapshot().signatureRejected.count).toBe(2);
+  });
+
+  describe("an Automation rule's delivery: the secret in X-Lastlight-Secret (#501 phase 6)", () => {
+    it("takes a delivery with the right secret and no signature, as a signed one", async () => {
+      expect((await post(mention(), { "x-hub-signature": "", "x-lastlight-secret": SECRET })).status).toBe(200);
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]).toMatchObject({ type: "ticket.comment", jira: { key: "KAN-1", commentId: "10100" } });
+      expect(health.snapshot().signatureRejected.count).toBe(0);
+    });
+
+    it("401s a wrong, empty or partial secret, counting each", async () => {
+      // (No trailing-space case: HTTP trims header values, so it arrives as the secret.)
+      for (const secret of ["not-it", "", SECRET.slice(0, -1), `x${SECRET}`]) {
+        expect((await post(mention(), { "x-hub-signature": "", "x-lastlight-secret": secret })).status).toBe(401);
+      }
+      await new Promise((r) => setImmediate(r));
+      expect(events).toHaveLength(0);
+      expect(health.snapshot().signatureRejected.count).toBe(4);
+    });
+  });
+
+  it("verifyJiraSecretHeader matches only the whole secret, and never an empty one", () => {
+    expect(verifyJiraSecretHeader(SECRET, SECRET)).toBe(true);
+    expect(verifyJiraSecretHeader(SECRET.toUpperCase(), SECRET)).toBe(false);
+    expect(verifyJiraSecretHeader("", "")).toBe(false);
+    expect(verifyJiraSecretHeader("x", "")).toBe(false);
   });
 
   it("acks a signed delivery and emits a ticket.comment envelope", async () => {

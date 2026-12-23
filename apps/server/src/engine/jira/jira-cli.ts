@@ -8,8 +8,9 @@
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
-import { JiraApiError } from "./client.js";
+import { JiraApiError, JiraClient } from "./client.js";
 import { hasDrift, renderPlan } from "./webhook-reconcile.js";
+import { renderAutomationSetup } from "./automation-flows.js";
 import {
   runWebhookSync,
   webhookCreds,
@@ -22,6 +23,8 @@ import { loadConfig } from "../../config/config.js";
 const USAGE = `lastlight-jira — Last Light Jira webhook tools
 
 Usage:
+  lastlight-jira automation            Print the Jira Automation flows to set up
+                                       instead of the admin webhook (no writes)
   lastlight-jira webhook status        Report drift against config (no writes)
   lastlight-jira webhook sync [--yes]  Show the changes, then reconcile the admin
                                        webhook to match config once confirmed
@@ -38,7 +41,8 @@ status doesn't count that as drift.
 Webhook management needs a Jira-ADMIN account. Supply a classic admin token as
 JIRA_ADMIN_EMAIL / JIRA_ADMIN_TOKEN (forwarded in by \`lastlight jira webhook\`);
 it falls back to the configured JIRA_* creds only if those are themselves admin.
-No admin? Register the webhook in the Jira UI (System → Webhooks) instead.
+No site admin? A project admin can set up Jira Automation flows instead:
+\`lastlight-jira automation\` prints them, ready to paste.
 
 Exit codes: 0 ok / in sync / declined · 1 Jira call failed · 2 usage or config
 error, or sync with no terminal and no --yes · 3 \`status\` found drift
@@ -134,12 +138,56 @@ function renderWrite(w: WebhookWrite): string {
   return `✓ ${WRITE_VERB[w.op]} ${w.name}${w.id ? ` (id ${w.id})` : ""}`;
 }
 
+/**
+ * `automation`: the Jira Automation flows for a project admin to set up in place
+ * of the admin webhook (#501 phase 6), with the bot's account id filled in. Only
+ * the runtime credential is used (one `myself` call); nothing is written.
+ */
+async function printAutomation(): Promise<number> {
+  let cfg;
+  try {
+    cfg = loadConfig();
+  } catch (err) {
+    out(`Could not load config: ${(err as Error).message}`);
+    return 2;
+  }
+  const jira = cfg.jira;
+  if (!jira) {
+    out("Jira is not enabled — set `jira.enabled` in the overlay and the JIRA_* secrets.");
+    return 2;
+  }
+  let me;
+  try {
+    me = await new JiraClient(jira).myself();
+  } catch (err) {
+    out(`Couldn't look up the bot account in Jira: ${(err as Error).message}`);
+    return 1;
+  }
+  for (const line of renderAutomationSetup({
+    botAccountId: me.accountId,
+    ...(me.displayName ? { botName: me.displayName } : {}),
+    triggerLabel: jira.triggerLabel,
+    projects: Object.keys(jira.projects).sort(),
+    url: jira.webhook.url,
+  })) {
+    out(line);
+  }
+  return 0;
+}
+
 export async function runJiraCli(argv: string[], io: PromptIO = terminalIO): Promise<number> {
   lastBlank = true;
   const [command, sub, ...flags] = argv;
   if (command === "help" || command === undefined) {
     out(USAGE);
     return command ? 0 : 2;
+  }
+  if (command === "automation") {
+    if (sub !== undefined) {
+      out("Usage: lastlight-jira automation");
+      return 2;
+    }
+    return printAutomation();
   }
   if (command !== "webhook") {
     out(`Unknown command "${command}".\n`);

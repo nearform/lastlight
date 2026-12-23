@@ -1,0 +1,62 @@
+{
+  "scenario": "jira-automation",
+  "runs": [
+    {
+      "workflow": "issue-comment",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-comment:respond",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "respond",
+          "success": true
+        }
+      ],
+      "approvals": []
+    },
+    {
+      "workflow": "issue-triage",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "issue-triage:triage",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "triage",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [],
+  "jira": [
+    {
+      "key": "KAN-7",
+      "comments": [
+        {
+          "from": "acct-alice",
+          "markdown": "@acct-bot why does the export fail?"
+        },
+        {
+          "from": "bot",
+          "markdown": "The export streams every row into memory; paging it would fix this.",
+          "inThread": 0
+        },
+        {
+          "from": "bot",
+          "markdown": "Which export format, and what error do you see? With that, someone can take it."
+        }
+      ]
+    }
+  ]
+}

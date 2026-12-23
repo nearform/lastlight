@@ -26,6 +26,8 @@ import { definition as issueComment } from "#workflows/issue-comment.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
 import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
 import { twins } from "./twins.js";
+import { COMMENT_FLOW_BODY, LABEL_FLOW_BODY } from "#src/engine/jira/automation-flows.js";
+import { fillSmartValues } from "../helpers/automation.js";
 
 const ALICE: JiraActor = { accountId: "acct-alice", displayName: "Alice Example" };
 const MENTION = `[~accountid:${JIRA_BOT_ACCOUNT_ID}]`;
@@ -345,5 +347,75 @@ describe("e2e: jira (no run)", () => {
     expect(health.enabled).toBe(true);
     expect(health.signatureRejected.count).toBe(1);
     expect(health.tokenRejected.count).toBe(0);
+  });
+});
+
+/**
+ * The Automation fallback (#501 phase 6): the flows `lastlight jira automation`
+ * prints, their bodies rendered as Jira renders them, sent with the secret in
+ * `X-Lastlight-Secret` instead of a signature. Past the route, they're the same
+ * events as the admin webhook's.
+ */
+describe("e2e: jira through Automation flows (no webhook)", () => {
+  const FLOWED = { key: "KAN-7", summary: "Export fails on large reports", description: "Exporting more than ~10k rows fails.", labels: ["lastlight"] };
+  const ticket = { "issue.id": "10070", "issue.key": FLOWED.key, "issue.project.key": "KAN", "issue.updated": "2026-12-22T17:16:11.6+0000" };
+  const by = { "initiator.accountId": ALICE.accountId, "initiator.displayName": ALICE.displayName ?? "" };
+  let h: Harness;
+
+  beforeAll(async () => {
+    h = await startHarness({ scenario: "jira-automation", jira: { tickets: [FLOWED], allowedAccountIds: [ALICE.accountId] }, helperLlm });
+  });
+
+  afterAll(async () => {
+    clearScripts();
+    await h?.stop();
+  });
+
+  it("replies to a mention the comment flow sends, in the mention's thread", async () => {
+    const jira = h.jira!;
+    const reply = "The export streams every row into memory; paging it would fix this.";
+    const turn = registerScript("comment", [{ text: reply, usage: { input: 900, output: 40 } }]);
+    const asked = jira.addHumanComment(FLOWED.key, ALICE.accountId, `${MENTION} why does the export fail?`);
+    const body = fillSmartValues(COMMENT_FLOW_BODY, {
+      ...ticket,
+      "comment.id": asked.id,
+      "comment.body": `${MENTION} why does the export fail?`,
+      "comment.created": "2026-12-22T17:41:33.5+0000",
+      "comment.author.accountId": ALICE.accountId,
+      "comment.author.displayName": ALICE.displayName ?? "",
+    });
+
+    expect((await h.deliverJiraWebhook(body, { via: "automation" })).status).toBe(200);
+    const run = await h.waitForRun((runs) => runs.find((r) => r.workflowName === "issue-comment" && ["succeeded", "failed"].includes(r.status)), {
+      label: "issue-comment from the comment flow",
+    });
+    expect(run.status).toBe("succeeded");
+    turn.assertConsumed();
+    await eventually(() => expect(jira.botRepliesOn(FLOWED.key).at(-1)).toEqual({ markdown: reply, parentId: asked.id }), "the reply in the mention's thread");
+  });
+
+  it("triages a ticket the label flow sends, labels as Jira displays them on create ([lastlight])", async () => {
+    const jira = h.jira!;
+    const turn = registerScript("triage", [{ text: verdict(NEEDS_INFO, "add-label: needs-info"), usage: { input: 1500, output: 60 } }]);
+    const body = fillSmartValues(LABEL_FLOW_BODY, { ...ticket, ...by, "fieldChange.fromString": "", "fieldChange.toString": "[lastlight]" });
+
+    expect((await h.deliverJiraWebhook(body, { via: "automation" })).status).toBe(200);
+    const run = await h.waitForRun((runs) => runs.find((r) => r.workflowName === "issue-triage" && ["succeeded", "failed"].includes(r.status)), {
+      label: "issue-triage from the label flow",
+    });
+    expect(run.status).toBe("succeeded");
+    turn.assertConsumed();
+    await eventually(() => expect(jira.botRepliesOn(FLOWED.key).map((c) => c.markdown)).toContain(NEEDS_INFO), "the triage on the ticket");
+    expect(jira.labelsOf(FLOWED.key)).toEqual(["lastlight", "needs-info"]);
+
+    const history = await h.recordHistory();
+    expect(history.runs.map((r) => r.workflow)).toEqual(["issue-comment", "issue-triage"]);
+  });
+
+  it("refuses a flow's delivery with the wrong secret, and counts it", async () => {
+    const body = fillSmartValues(LABEL_FLOW_BODY, { ...ticket, ...by, "fieldChange.toString": "[lastlight]" });
+    expect((await h.deliverJiraWebhook(body, { via: "automation", secret: "not-the-webhook-secret" })).status).toBe(401);
+    const health = (await h.admin.get("/jira/health")) as { signatureRejected: { count: number } };
+    expect(health.signatureRejected.count).toBe(1);
   });
 });

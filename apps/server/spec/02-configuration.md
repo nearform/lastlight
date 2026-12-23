@@ -748,6 +748,17 @@ and the changelog id), never on the unsigned `x-atlassian-webhook-identifier`
 header, which only labels the delivery in logs. Keys are kept in memory for
 24 hours (at most 10,000); a restart clears them.
 
+A delivery comes in one of two ways (#501 phase 6): from the admin webhook,
+signed (`X-Hub-Signature`, HMAC-SHA256 of the body with `JIRA_WEBHOOK_SECRET`),
+or from a Jira **Automation flow**, which can't sign its request and sends the
+same secret itself in `X-Lastlight-Secret` (compared in constant time). Neither
+is a 401, counted like a bad signature. A flow's body mirrors the fields of the
+webhook payload the connector reads, so both are screened alike; the labels in
+a changelog may come space-separated (the webhook, and a flow on edit) or as
+displayed, `[a, b]` (a flow on create), and both are read.
+`lastlight jira automation` prints the flows (`engine/jira/automation-flows.ts`),
+with the bot's account id filled in.
+
 `jira.webhook` is for `lastlight jira webhook sync|status`, which reconciles the
 Jira admin webhook from config. `sync` shows its plan, then asks before writing
 (`--yes` skips the question; with no terminal it refuses). It always sets the

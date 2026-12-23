@@ -80,6 +80,20 @@ describe("screenJiraDelivery — the trigger label", () => {
     expect(reason(issueUpdated({ from: "a", to: "lastlight", field: "summary" }))).toMatch(/not added/);
   });
 
+  it("reads an Automation flow's labels as displayed, `[a, b]` (#501 phase 6)", () => {
+    // As KAN-14's flow sent them: created with the label.
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[lastlight]" }), ctx).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "[bug]", to: "[bug, lastlight]" }), ctx).ok).toBe(true);
+    expect(reason(issueUpdated({ from: "[lastlight]", to: "[lastlight, bug]" }))).toMatch(/not added/);
+    // A near-miss isn't the label.
+    expect(reason(issueUpdated({ from: "", to: "[lastlight-ish]" }))).toMatch(/not added/);
+  });
+
+  it("says what labels change it saw when it drops one", () => {
+    expect(reason(issueUpdated({ from: "", to: "[other]" }))).toBe('trigger label not added (labels "" → "[other]")');
+    expect(reason(issueUpdated({ from: "a", to: "b", field: "summary" }))).toBe("trigger label not added (no labels change in the changelog)");
+  });
+
   it("doesn't mistake a missing toString for Object.prototype.toString", () => {
     const p = issueUpdated({ from: "", to: "" });
     Reflect.deleteProperty((p.changelog as { items: object[] }).items[0], "toString");

@@ -75,7 +75,15 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
     const limit = webhookBodyLimit(webhookMaxBodyBytes(SMALL_WEBHOOK_MAX_BODY_BYTES));
     app.post("/webhooks/jira", limit, async (c) => {
       const raw = Buffer.from(await c.req.arrayBuffer());
-      if (!verifyJiraSignature(raw, c.req.header("x-hub-signature") ?? "", this.cfg.jira.webhookSecret)) {
+      // Either way in (#501 phase 6): the admin webhook signs the body; a Jira
+      // Automation rule can't, so it sends the secret itself in a header.
+      const secret = this.cfg.jira.webhookSecret;
+      const via: JiraDeliveryAuth | undefined = verifyJiraSignature(raw, c.req.header("x-hub-signature") ?? "", secret)
+        ? "signature"
+        : verifyJiraSecretHeader(c.req.header("x-lastlight-secret") ?? "", secret)
+          ? "secret-header"
+          : undefined;
+      if (!via) {
         this.cfg.health?.signatureRejected();
         return c.json({ error: "Invalid signature" }, 401);
       }
@@ -91,18 +99,18 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       const dedupKey = signedDedupKey(payload, raw);
       const deliveryId = c.req.header("x-atlassian-webhook-identifier") ?? dedupKey;
       if (this.markSeen(dedupKey)) {
-        log.info("Dropped a repeated Jira delivery", { deliveryId });
+        log.info("Dropped a repeated Jira delivery", { deliveryId, via });
         return c.body(null, 200);
       }
       // Ack now, work after: reading the ticket must not hold Jira's request.
       setImmediate(() => {
-        this.handle(payload, deliveryId, dedupKey).catch((err) => log.error("Jira event handler error", { err }));
+        this.handle(payload, deliveryId, dedupKey, via).catch((err) => log.error("Jira event handler error", { err }));
       });
       return c.body(null, 200);
     });
   }
 
-  private async handle(payload: unknown, deliveryId: string, dedupKey: string): Promise<void> {
+  private async handle(payload: unknown, deliveryId: string, dedupKey: string, via: JiraDeliveryAuth): Promise<void> {
     const { jira, client, botName } = this.cfg;
     const botAccountId = await this.resolveBotAccountId();
     // Without our own id we can't drop our own events, so drop everything.
@@ -120,9 +128,10 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       triggerLabel: jira.triggerLabel,
     });
     if (!screened.ok) {
-      log.info("Dropped Jira event", { deliveryId, reason: screened.reason });
+      log.info("Dropped Jira event", { deliveryId, via, reason: screened.reason });
       return;
     }
+    log.debug("Jira event accepted", { deliveryId, via, key: screened.candidate.key, type: screened.candidate.type });
     const { candidate } = screened;
     if (candidate.mentioned === false) {
       // Only an answer to a waiting question gets further (the router checks
@@ -237,6 +246,21 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
 function isTransient(err: unknown): boolean {
   if (err instanceof JiraApiError) return err.status >= 500;
   return !(err instanceof JiraRateLimitError);
+}
+
+/** How a delivery proved it came from Jira: the admin webhook's signature, or an Automation rule's secret header. */
+export type JiraDeliveryAuth = "signature" | "secret-header";
+
+/**
+ * Verify `X-Lastlight-Secret`, which a Jira Automation rule sends in place of a
+ * signature (#501 phase 6): the webhook secret itself. Both sides are hashed
+ * before the constant-time compare, so the timing gives away neither the
+ * secret's length nor a matching prefix.
+ */
+export function verifyJiraSecretHeader(header: string, secret: string): boolean {
+  if (!header || !secret) return false;
+  const digest = (s: string) => createHash("sha256").update(s, "utf8").digest();
+  return timingSafeEqual(digest(header), digest(secret));
 }
 
 /**

@@ -357,8 +357,11 @@ src/
                         incl. admin-webhook CRUD), webhook-reconcile.ts (PURE:
                         config → desired webhook, diffed against Jira's list —
                         identity is the url), webhook-sync.ts (the executor +
-                        credential choice), jira-cli.ts (the `lastlight-jira`
-                        bin that `lastlight jira webhook sync|status` runs in
+                        credential choice), automation-flows.ts (PURE: the
+                        Automation flows a project admin sets up instead of
+                        the webhook, #501 phase 6), jira-cli.ts (the
+                        `lastlight-jira` bin that `lastlight jira webhook
+                        sync|status` and `lastlight jira automation` run in
                         the agent container, as `server db` runs
                         `lastlight-state`), sync.ts (`JiraSync`: a build's
                         ticket follows it — `jira.transitions` on run start /
