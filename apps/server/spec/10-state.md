@@ -515,7 +515,9 @@ approve / reject buttons. See `06-workflow-engine.md`.
 anyone, even after retries, and why (the transports' errors, capped at 500
 characters, plus whether the fallback note got through), or that the run had
 nowhere to post it. The dashboard shows it on the pending gate ("Message not
-delivered"). Written by `DurableBridge` when it requests the gate; see
+delivered"). Written by `DurableBridge` when it requests the gate, and only
+onto a gate still pending (in the same `UPDATE`): one answered while its
+message was failing was reached after all. See
 `06-workflow-engine.md` → "A gate's message must reach someone".
 
 `ApprovalStore.listForWorkflow(runId)` returns every approval for a run (all

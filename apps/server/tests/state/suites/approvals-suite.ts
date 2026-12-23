@@ -58,6 +58,11 @@ export function runApprovalsSuite(makeDb: MakeDb, _opts: SuiteOpts): void {
 
         await db.approvals.setMessageError(id, null);
         expect((await db.approvals.getById(id))!.messageError).toBeUndefined();
+
+        // Answered meanwhile: the error doesn't land on the resolved gate.
+        await db.approvals.respond(id, "approved", "bob");
+        await db.approvals.setMessageError(id, "too late");
+        expect((await db.approvals.getById(id))!.messageError).toBeUndefined();
       });
 
       it("returns null for a non-existent approval", async () => {

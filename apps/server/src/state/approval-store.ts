@@ -290,10 +290,17 @@ export class ApprovalStore {
     return changes(result);
   }
 
-  /** Record why the gate's message wasn't delivered (#635), or clear it with null. */
+  /**
+   * Record why the gate's message wasn't delivered (#635), or clear it with
+   * null. Only on a gate still pending, in the same statement: one answered
+   * while the message was failing was reached, whatever the transport said.
+   */
   async setMessageError(id: string, error: string | null): Promise<void> {
     const { workflowApprovals } = this.t;
-    await this.client.update(workflowApprovals).set({ messageError: error }).where(eq(workflowApprovals.id, id));
+    await this.client
+      .update(workflowApprovals)
+      .set({ messageError: error })
+      .where(and(eq(workflowApprovals.id, id), eq(workflowApprovals.status, "pending")));
   }
 }
 
