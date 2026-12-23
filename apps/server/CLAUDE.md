@@ -700,9 +700,10 @@ skills/                 Skill directories — each contains SKILL.md
                         An agent step names them (`ctx.agent(name,
                         { skills: [a, b] })`); the orchestrator stages
                         each into a per-step bundle at `<workspaceRoot>/
-                        .lastlight-skills/<step>/<name>/` (symlink for
-                        none, copy for docker/gondolin — gondolin mounts
-                        only cwd so a symlink would dangle in the guest)
+                        .lastlight-skills/<step>/<name>/` (a copy on
+                        every backend — gondolin mounts only cwd so a
+                        symlink would dangle in the guest, and on none a
+                        symlink hid it from `find`, #650)
                         before the agent
                         runs, then maps it to the agent via pi's
                         `--skill`/`skillPaths`. The bundle sits at the

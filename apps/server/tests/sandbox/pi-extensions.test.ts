@@ -131,7 +131,7 @@ describe("staging replaces a symlink or file at a bundle path, never following i
   // outside the workspace; refusing it failed every turn on that checkout. The
   // harness owns both paths, so it unlinks what is there and stages anyway.
   const stagers = [
-    ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src], "copy")],
+    ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src])],
     ["pi extensions", ".lastlight-pi", (ws: string, src: string) => stagePiExtensionBundle(ws, "review", [src], "copy")],
   ] as const;
 
@@ -186,7 +186,7 @@ describe("staging replaces a symlink or file at a bundle path, never following i
       const outside = tmp("ll-bundle-outside-");
       mkdirSync(join(outside, "review"));
       symlinkSync(outside, join(ws, root));
-      const none = label === "skills" ? stageSkillBundle(ws, "review", [], "copy") : stagePiExtensionBundle(ws, "review", [], "copy");
+      const none = label === "skills" ? stageSkillBundle(ws, "review", []) : stagePiExtensionBundle(ws, "review", [], "copy");
       expect(none).toBeUndefined();
       expect(lstatSync(join(ws, root)).isSymbolicLink()).toBe(true);
       expect(existsSync(join(outside, "review"))).toBe(true);
@@ -204,7 +204,7 @@ describe("staging replaces a symlink or file at a bundle path, never following i
 describe("staging into a bundle directory a live sandbox swaps for a link", () => {
   afterEach(() => __setAgentFsRaceHookForTest(undefined));
   const stagers = [
-    ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src], "copy")],
+    ["skills", ".lastlight-skills", (ws: string, src: string) => stageSkillBundle(ws, "review", [src])],
     ["pi extensions", ".lastlight-pi", (ws: string, src: string) => stagePiExtensionBundle(ws, "review", [src], "copy")],
   ] as const;
   for (const [label, root, stage] of stagers) {

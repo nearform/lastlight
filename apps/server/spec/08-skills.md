@@ -35,9 +35,10 @@ runner only:
 1. Resolves the named skills to absolute host directory paths.
 2. Stages each directory into a **per-phase bundle** at
    `<workspaceRoot>/.lastlight-skills/<phaseName>/<name>/` before the
-   agent runs (symlink in `none`, copy in docker/gondolin — gondolin
-   mounts only cwd, so a symlink's target would sit outside the mount
-   and dangle in the guest). The bundle
+   agent runs (a copy on every backend — gondolin mounts only cwd, so a
+   symlink's target would sit outside the mount and dangle in the guest,
+   and on `none` a symlink hid the skill from a search that doesn't
+   follow links, #650). The bundle
    sits at the workspace root — a sibling of any checked-out repo, never
    inside its git tree — and is keyed per phase so concurrent phases in
    one workspace can't clobber each other's catalogue.
@@ -202,17 +203,17 @@ then maps it to the agent explicitly via pi's `--skill` (docker) /
   survives — auto-discovery only ever reads that one fixed name.
 - **Whole directory, not just SKILL.md.** `scripts/`, `references/`,
   `assets/` travel along.
-- **Two modes:**
-  - `symlink` (`none` only) — `symlinkSync(hostDir, dest, "dir")`.
-    Zero-copy; the host FS is fully visible so pi reads the skill files
-    host-side through the link.
-  - `copy` (docker / gondolin) — recursive `cpSync(hostDir, dest, { recursive: true, dereference: true })`.
-    The dest sits inside the agent's mounted cwd, but the symlink *target*
-    (the skill source in the install tree) would sit outside it — so a
-    symlink dangles in the guest. Docker's container and gondolin's
-    cwd-only mount both need the real files present; copy (dereferenced)
-    lands them inside the mount, piggybacking on the existing
-    bind/cwd mount instead of adding new mounts per skill.
+- **Always a copy** (every backend, #650): a recursive, dereferencing copy
+  (`copyIntoBundle`, each write through agent-fs, capped in files, bytes and
+  depth). The dest sits inside the agent's mounted cwd, but a symlink's
+  *target* (the skill source in the install tree) would sit outside it — so a
+  symlink dangles in docker's container and gondolin's cwd-only mount, and the
+  copy lands the real files inside the mount instead of adding mounts per
+  skill. `none` sees the host FS, so a link there resolved, but it copies too:
+  a search that doesn't follow links (`find .lastlight-skills -name
+  SKILL.md`) saw an empty folder, and a triage turn once concluded its skill
+  wasn't staged and wrote its verdict in the wrong format. The cost is a few
+  tens of KB per turn.
 
 ```
 <workspaceRoot>/              ← host workDir (bind-mounted whole on docker)
