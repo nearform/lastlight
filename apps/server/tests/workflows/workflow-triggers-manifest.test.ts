@@ -28,7 +28,6 @@ const EXPECTED: Record<string, string[]> = {
   answer: [
     "event issue.opened guard=issueIsQuestion",
     "intent question in=slack guard=slackRepoTarget",
-    "event ticket.labeled",
   ],
   build: [
     "event issue.labeled guard=autonomyStage",
@@ -53,6 +52,8 @@ const EXPECTED: Record<string, string[]> = {
     "event issue.opened guard=issueIsWork",
     "event issue.reopened guard=issueRunLimited",
     "event comment.created guard=reporterRetriage",
+    "event ticket.labeled guard=oneTriagePerTicket",
+    "intent triage in=jira guard=oneTriagePerTicket",
     "intent triage in=slack guard=slackRepoTarget",
   ],
   "pr-comment": ["intent * in=pr tier=fallback"],

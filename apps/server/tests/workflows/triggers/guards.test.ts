@@ -18,6 +18,7 @@ import {
   notDependencyPr,
   oneBuildPerIssue,
   oneBuildPerTicket,
+  oneTriagePerTicket,
   slackBuildTarget,
   oneExplorationPerTicket,
   resetRunRateLimiterForTests,
@@ -478,6 +479,7 @@ describe("one active run per Jira ticket (#501)", () => {
   it.each([
     ["oneExplorationPerTicket", oneExplorationPerTicket, "explore", "An exploration is already in progress on this ticket", "answer its latest question"],
     ["oneBuildPerTicket", oneBuildPerTicket, "build", "A build is already in progress on this ticket", "follow it"],
+    ["oneTriagePerTicket", oneTriagePerTicket, "issue-triage", "I'm already triaging this ticket", "its result will be"],
   ] as const)("%s runs when no run of its workflow is live on the ticket, and replies with that run's thread when one is", async (name, guard, workflow, busy, ask) => {
     expect(guard.guardName).toBe(name);
     lookups.length = 0;

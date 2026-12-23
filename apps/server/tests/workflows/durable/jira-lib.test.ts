@@ -1,8 +1,17 @@
 /** A port's helpers for a run started from a Jira ticket (#501, 2b): its GitHub access, and posting on the ticket. */
 import { describe, expect, it, vi } from "vitest";
-import { githubAccess, isJiraRun, jiraEffects, JIRA_POST_EFFECT, type JiraPostResult } from "#src/workflows/durable/lib/jira.js";
+import {
+  githubAccess,
+  isJiraRun,
+  jiraEffects,
+  JIRA_POST_EFFECT,
+  JIRA_TICKET_ACTIONS_EFFECT,
+  type JiraPostResult,
+  type JiraTicketActionsResult,
+} from "#src/workflows/durable/lib/jira.js";
 import type { JiraClient } from "#src/engine/jira/client.js";
 import { markdownToAdf, restrictMentions, type AdfDoc, type AdfNode } from "#src/engine/jira/adf.js";
+import { jiraThreadRootOf } from "#src/notify/run-subject.js";
 import { makeTestDb } from "../../helpers/state-db.js";
 
 describe("githubAccess", () => {
@@ -136,5 +145,114 @@ describe(`the ${JIRA_POST_EFFECT} effect`, () => {
     expect(await noClient.call("# Spec")).toMatchObject({ ok: false });
     const empty = await setup(ticket().client);
     expect(await empty.call("  ")).toEqual({ ok: false, error: "nothing to post" });
+  });
+});
+
+describe(`the ${JIRA_TICKET_ACTIONS_EFFECT} effect (#501 phase 4)`, () => {
+  const RUN_STARTED = "2026-12-22T10:00:00.000Z";
+  const DURING_RUN = "2026-12-22T10:05:00.000Z";
+
+  /** A ticket's comments and labels as a client sees them. */
+  function ticket(seed: Array<{ id: string; author: string; markdown: string; parentId?: string }> = []) {
+    const comments = seed.map((c) => ({
+      id: c.id,
+      authorAccountId: c.author,
+      body: markdownToAdf(c.markdown),
+      created: DURING_RUN,
+      ...(c.parentId ? { parentId: c.parentId } : {}),
+    }));
+    let next = 10400;
+    const client = {
+      getRecentComments: vi.fn(async () => [...comments]),
+      myself: vi.fn(async () => ({ accountId: "acct-bot" })),
+      editLabels: vi.fn(async () => {}),
+      addComment: vi.fn(async (_key: string, body: unknown, opts?: { parentId?: string }) => {
+        const id = String(next++);
+        comments.push({ id, authorAccountId: "acct-bot", body: body as never, created: DURING_RUN, ...(opts?.parentId ? { parentId: opts.parentId } : {}) });
+        return id;
+      }),
+    };
+    return { client, comments };
+  }
+
+  async function setup(client: Partial<JiraClient> | null, threadRootId?: string) {
+    const db = await makeTestDb();
+    await db.runs.createRun({
+      id: "run-t",
+      workflowName: "issue-triage",
+      triggerId: "jira:acme.atlassian.net:KAN-7",
+      currentPhase: "triage",
+      phaseHistory: [],
+      status: "running",
+      context: {},
+      startedAt: RUN_STARTED,
+    } as never);
+    const effect = jiraEffects({ client: client as JiraClient | null, db })[JIRA_TICKET_ACTIONS_EFFECT]!;
+    const vars = { triggerId: "jira:acme.atlassian.net:KAN-7", jira: { key: "KAN-7", ...(threadRootId ? { threadRootId } : {}) } };
+    const apply = (args: Record<string, unknown>) =>
+      effect({ runId: "run-t", step: "apply", args: args as never, input: { vars, options: {} } as never, signal: new AbortController().signal }) as unknown as Promise<JiraTicketActionsResult>;
+    return Object.assign(apply, { db });
+  }
+
+  it("applies the state labels in one edit and posts the comment top-level, refusing any other label", async () => {
+    const { client } = ticket();
+    const apply = await setup(client);
+    const result = await apply({
+      addLabels: ["needs-info", "bug", "lastlight"],
+      removeLabels: ["needs-triage", "lastlight"],
+      comment: "Needs repro steps.",
+    });
+    expect(result).toEqual({ ok: true, applied: ["+needs-info", "-needs-triage", "comment"], refused: ["+bug", "+lastlight", "-lastlight"] });
+    expect(client.editLabels).toHaveBeenCalledWith("KAN-7", { add: ["needs-info"], remove: ["needs-triage"] });
+    expect(client.addComment).toHaveBeenCalledWith("KAN-7", markdownToAdf("Needs repro steps."));
+  });
+
+  it("replies in the thread of the mention that started the run", async () => {
+    const { client } = ticket();
+    const apply = await setup(client, "10050");
+    await apply({ addLabels: ["ready-for-agent"], comment: "Ready." });
+    expect(client.addComment).toHaveBeenCalledWith("KAN-7", markdownToAdf("Ready."), { parentId: "10050" });
+    // Its thread is the mention's, already on the run: nothing to save.
+    expect((await apply.db.runs.getRun("run-t"))?.scratch?.notifier).toBeUndefined();
+  });
+
+  it("saves a top-level comment as the run's thread root, so a reply there answers it", async () => {
+    const { client } = ticket();
+    const apply = await setup(client);
+    await apply({ addLabels: ["needs-info"], comment: "Which format?" });
+    const run = await apply.db.runs.getRun("run-t");
+    expect(jiraThreadRootOf(run!)).toBe("10400");
+  });
+
+  it("adopts the comment a crashed attempt already landed in that thread, rather than posting it twice", async () => {
+    const { client } = ticket([{ id: "10060", author: "acct-bot", markdown: "Ready.", parentId: "10050" }]);
+    const apply = await setup(client, "10050");
+    expect(await apply({ addLabels: ["ready-for-agent"], comment: "Ready." })).toEqual({ ok: true, applied: ["+ready-for-agent", "comment"] });
+    expect(client.addComment).not.toHaveBeenCalled();
+  });
+
+  it("adopts a comment that fell back to top-level when Jira refused its thread, rather than posting it twice", async () => {
+    // A crashed attempt: Jira refused the threaded post, the client posted it top-level, and nothing was recorded.
+    const { client } = ticket([{ id: "10061", author: "acct-bot", markdown: "Ready." }]);
+    const apply = await setup(client, "10050");
+    expect(await apply({ addLabels: ["ready-for-agent"], comment: "Ready." })).toEqual({ ok: true, applied: ["+ready-for-agent", "comment"] });
+    expect(client.addComment).not.toHaveBeenCalled();
+  });
+
+  it("doesn't take a copy in another thread for a top-level post", async () => {
+    const { client } = ticket([{ id: "10062", author: "acct-bot", markdown: "Which format?", parentId: "10050" }]);
+    const apply = await setup(client);
+    await apply({ addLabels: ["needs-info"], comment: "Which format?" });
+    expect(client.addComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a failure rather than throwing, saying what it had already applied", async () => {
+    const refusing = ticket();
+    refusing.client.editLabels.mockRejectedValue(new Error("Jira 400"));
+    expect(await (await setup(refusing.client))({ addLabels: ["needs-info"], comment: "x" })).toEqual({ ok: false, error: "Jira 400", applied: [] });
+    const failingComment = ticket();
+    failingComment.client.addComment.mockRejectedValue(new Error("Jira 500"));
+    expect(await (await setup(failingComment.client))({ addLabels: ["needs-info"], comment: "x" })).toEqual({ ok: false, error: "Jira 500", applied: ["+needs-info"] });
+    expect(await (await setup(null))({ addLabels: ["needs-info"] })).toMatchObject({ ok: false, error: "no Jira ticket or client for this run" });
   });
 });

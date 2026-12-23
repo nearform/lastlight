@@ -21,7 +21,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearScripts, registerScript } from "agentic-pi/testing";
-import { definition as answer } from "#workflows/answer.js";
+import { definition as issueTriage } from "#workflows/issue-triage.js";
 import { definition as issueComment } from "#workflows/issue-comment.js";
 import { JIRA_BOT_ACCOUNT_ID, startHarness, type Harness, type HelperLlmResponder } from "./harness.js";
 import { jiraCommentCreated, jiraLabelAdded, type JiraActor } from "./payloads.js";
@@ -33,20 +33,26 @@ const MENTION = `[~accountid:${JIRA_BOT_ACCOUNT_ID}]`;
 const ASKED = { key: "KAN-1", summary: "Login is slow", description: "Logging in takes ~8s on staging." };
 const LABELLED = {
   key: "KAN-2",
-  summary: "Which OAuth library do we use?",
-  description: "Before we upgrade, which OAuth library does the login service depend on?",
+  summary: "Export fails on large reports",
+  description: "Exporting a report with more than ~10k rows fails.",
   labels: ["lastlight"],
+  issueType: "Bug",
+  priority: "High",
 };
 const REVIEW_ASK = { key: "KAN-3", summary: "Dark mode PR", description: "The dark mode PR is up." };
 
 const REPLY = "The slow step is the session lookup: it scans every session row. An index on `user_id` would fix it.";
 const FOLLOW_UP = "The `sessions` table.";
-const ANSWER = "The login service depends on `openid-client` (see `package.json`).";
+/** A triage turn's final message: its comment, the label block, and the sign-off. */
+const verdict = (comment: string, ...actions: string[]) =>
+  [comment, "", "```issue-actions", ...actions, "```", "TRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=1 commented=1"].join("\n");
+const NEEDS_INFO = "Which export format, and what error do you see? With that, someone can take it.";
+const READY = "That's enough to go on: the CSV export times out past 10k rows.";
 
-/** The screener says clean; a review ask classifies REVIEW, anything else QUESTION. */
+/** The screener says clean; a review ask classifies REVIEW, a triage ask TRIAGE, anything else QUESTION. */
 const helperLlm: HelperLlmResponder = ({ system, user }) => {
   if (/INJECTION:/.test(system)) return "INJECTION: NO\nREASON: NONE";
-  const intent = /review/i.test(user) ? "REVIEW" : "QUESTION";
+  const intent = /review/i.test(user) ? "REVIEW" : /triage/i.test(user) ? "TRIAGE" : "QUESTION";
   return `INTENT: ${intent}\nREPO: NONE\nISSUE: NONE\nREASON: NONE`;
 };
 
@@ -190,8 +196,8 @@ for (const twin of twins("jira-issue-comment", issueComment)) {
   });
 }
 
-for (const twin of twins("jira-answer", answer)) {
-  describe(`e2e: jira trigger label → answer (${twin.engine})`, () => {
+for (const twin of twins("jira-triage", issueTriage)) {
+  describe(`e2e: jira trigger label → triage (${twin.engine})`, () => {
     let h: Harness;
 
     beforeAll(async () => {
@@ -207,36 +213,85 @@ for (const twin of twins("jira-answer", answer)) {
       await h?.stop();
     });
 
-    it("answers a ticket given the trigger label, with its start message", async () => {
+    it("triages a ticket given the trigger label: the state label and a comment, applied by the harness (#501 phase 4)", async () => {
       const jira = h.jira!;
-      const turn = registerScript("answer", [{ text: ANSWER, usage: { input: 1500, output: 80 } }]);
+      const turn = registerScript("triage", [{ text: verdict(NEEDS_INFO, "add-label: needs-info"), usage: { input: 1500, output: 80 } }]);
 
       const res = await h.deliverJiraWebhook(jiraLabelAdded(LABELLED.key, "lastlight", ALICE));
       expect(res.status).toBe(200);
 
       const run = await h.waitForRun(
-        (runs) => runs.find((r) => r.workflowName === "answer" && ["succeeded", "failed"].includes(r.status)),
-        { label: "answer to finish" },
+        (runs) => runs.find((r) => r.workflowName === "issue-triage" && ["succeeded", "failed"].includes(r.status)),
+        { label: "issue-triage to finish" },
       );
       expect(run.status, JSON.stringify(run.context)).toBe("succeeded");
       expect(run.engine ?? "yaml").toBe(twin.engine);
       turn.assertConsumed();
       expect(run.triggerActorType).toBe("jira");
-      // The question is the ticket's summary and description.
+      // The turn reads the ticket, its type, priority and labels included.
       expect(turn.calls[0]!.prompt).toContain(LABELLED.description);
+      expect(turn.calls[0]!.prompt).toContain("Type: Bug · Priority: High · Status: To Do · Labels: lastlight");
 
-      // No comment started it, so no thread: both are top-level.
-      await eventually(
-        () =>
-          expect(jira.botRepliesOn(LABELLED.key)).toEqual([
-            { markdown: "Researching and drafting an answer..." },
-            { markdown: ANSWER },
-          ]),
-        "the start message and the answer on the ticket",
+      // No comment started it, so the comment is top-level; the label is on the ticket.
+      await eventually(() => expect(jira.botRepliesOn(LABELLED.key)).toEqual([{ markdown: NEEDS_INFO }]), "the triage comment");
+      expect(jira.labelsOf(LABELLED.key)).toEqual(["lastlight", "needs-info"]);
+    });
+
+    it("triages again when the reporter answers in its thread, keeping the mention Jira adds", async () => {
+      const jira = h.jira!;
+      const turn = registerScript("triage", [
+        { text: verdict(READY, "add-label: ready-for-agent", "remove-label: needs-info"), usage: { input: 1500, output: 80 } },
+      ]);
+      // The reply to triage's question: no "triage" in it, so only its thread makes it an answer.
+      const root = jira.botComments(LABELLED.key)[0]!.id;
+      const answer = `${MENTION} It's the CSV export, and it fails with a 500.`;
+      const asked = jira.addHumanComment(LABELLED.key, ALICE.accountId, answer, root);
+      const earlier = new Set((await h.runs()).map((r) => r.id));
+
+      await h.deliverJiraWebhook(jiraCommentCreated(LABELLED.key, { id: asked.id, body: answer, author: ALICE }));
+      const run = await h.waitForRun(
+        (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+        { label: "the re-triage to finish" },
       );
+      expect(run.workflowName).toBe("issue-triage");
+      expect(run.status).toBe("succeeded");
+      turn.assertConsumed();
+      // The ticket as it now stands, and the reporter's answer.
+      expect(turn.calls.at(-1)!.prompt).toContain("Labels: lastlight, needs-info");
+      expect(turn.calls.at(-1)!.prompt).toContain("It's the CSV export");
+
+      await eventually(
+        () => expect(jira.botRepliesOn(LABELLED.key).at(-1)).toEqual({ markdown: READY, parentId: root }),
+        "the re-triage, in triage's thread",
+      );
+      expect(jira.labelsOf(LABELLED.key)).toEqual(["lastlight", "ready-for-agent"]);
+    });
+
+    it("triages again when a mention asks for it, replying in that mention's thread", async () => {
+      const jira = h.jira!;
+      const STILL_READY = "Still ready: nothing has changed since the last triage.";
+      const turn = registerScript("triage", [{ text: verdict(STILL_READY), usage: { input: 1500, output: 40 } }]);
+      const asked = jira.addHumanComment(LABELLED.key, ALICE.accountId, `${MENTION} please triage this again`);
+      const earlier = new Set((await h.runs()).map((r) => r.id));
+
+      await h.deliverJiraWebhook(
+        jiraCommentCreated(LABELLED.key, { id: asked.id, body: `${MENTION} please triage this again`, author: ALICE }),
+      );
+      const run = await h.waitForRun(
+        (runs) => runs.find((r) => !earlier.has(r.id) && ["succeeded", "failed"].includes(r.status)),
+        { label: "the requested triage to finish" },
+      );
+      expect(run.workflowName).toBe("issue-triage");
+      expect(run.status).toBe("succeeded");
+      turn.assertConsumed();
+      await eventually(
+        () => expect(jira.botRepliesOn(LABELLED.key).at(-1)).toEqual({ markdown: STILL_READY, parentId: asked.id }),
+        "the requested triage, in the mention's thread",
+      );
+      expect(jira.labelsOf(LABELLED.key)).toEqual(["lastlight", "ready-for-agent"]);
 
       const history = await h.recordHistory();
-      expect(history.runs.map((r) => r.workflow)).toEqual(["answer"]);
+      expect(history.runs.map((r) => r.workflow)).toEqual(["issue-triage", "issue-triage", "issue-triage"]);
     });
   });
 }

@@ -6,9 +6,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { workflowTest, type WorkflowTestOptions } from "../support/step-names.js";
-import { definition, parseTriageReport } from "#workflows/issue-triage.js";
+import { definition, parseTriageReport, FAILURE_NOTE, JIRA_FAILURE_NOTE } from "#workflows/issue-triage.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
 import { ISSUE_ACTIONS_EFFECT } from "#src/workflows/durable/lib/issue-actions.js";
+import { JIRA_TICKET_ACTIONS_EFFECT } from "#src/workflows/durable/lib/jira.js";
 
 const vars = { owner: "acme", repo: "widgets", issueNumber: 7, taskId: "widgets-7-issue-triage-abc" };
 /** The harness's issue-actions effect, answering success. */
@@ -65,10 +66,52 @@ describe("issue-triage port: run", () => {
     ]);
   });
 
+  describe("on a Jira ticket (#501 phase 4)", () => {
+    const jiraVars = { owner: "acme", repo: "widgets", triggerId: "jira:acme.atlassian.net:KAN-7", jira: { key: "KAN-7", url: "https://acme.atlassian.net/browse/KAN-7" }, taskId: "widgets-kan-7-issue-triage-abc" };
+    const verdict = [
+      "Needs repro steps before anyone can take it.",
+      "",
+      "```issue-actions",
+      "add-label: needs-info",
+      "remove-label: needs-triage",
+      "```",
+      "TRIAGE_COMPLETE: repo=acme/widgets triaged=1 labelled=1 commented=1",
+    ].join("\n");
+
+    it("reads the ticket from its context, read-only on GitHub, and the Jira effect applies the verdict", async () => {
+      const jiraCalls: unknown[] = [];
+      const githubCalls: unknown[] = [];
+      const services = {
+        effects: {
+          [JIRA_TICKET_ACTIONS_EFFECT]: (async ({ args }: { args: unknown }) => (jiraCalls.push(args), { ok: true, applied: [] })) as never,
+          [ISSUE_ACTIONS_EFFECT]: (async ({ args }: { args: unknown }) => (githubCalls.push(args), { ok: true, applied: [] })) as never,
+        },
+      };
+      let access: unknown;
+      const t = workflowTest(definition, { vars: jiraVars, services, agents: { triage: (call) => ((access = call.opts.githubAccess), verdict) } });
+      expect((await t.run()).outcome?.success).toBe(true);
+      expect(t.executed()).toEqual(["triage", "apply"]);
+      expect(t.calls[0].text).toContain("KAN-7");
+      expect(t.calls[0].text).not.toContain("issueNumber:");
+      expect(access).toEqual({ owner: "acme", repo: "widgets", profile: "read" });
+      expect(jiraCalls).toEqual([{ addLabels: ["needs-info"], removeLabels: ["needs-triage"], comment: "Needs repro steps before anyone can take it." }]);
+      expect(githubCalls).toEqual([]);
+    });
+
+    it("fails the run when the ticket couldn't be updated", async () => {
+      const services = { effects: { [JIRA_TICKET_ACTIONS_EFFECT]: (async () => ({ ok: false, error: "Jira 400", applied: [] })) as never } };
+      const t = workflowTest(definition, { vars: jiraVars, services, agents: { triage: verdict } });
+      expect((await t.run()).outcome).toEqual({ success: false, summary: "Could not apply the triage to the ticket: Jira 400" });
+      // Asked for on the ticket, so the note says how to ask again.
+      expect(t.notifications).toEqual([JIRA_FAILURE_NOTE]);
+    });
+  });
+
   it("fails the run when the harness could not apply the triage", async () => {
     const services = { effects: { [ISSUE_ACTIONS_EFFECT]: (async () => ({ ok: false, error: "403", applied: [] })) as never } };
     const t = workflowTest(definition, { vars, services, agents: { triage: DONE } });
     expect((await t.run()).outcome).toEqual({ success: false, summary: "Could not apply the triage to the issue: 403" });
+    expect(t.notifications).toEqual([FAILURE_NOTE]);
   });
 
   it("leaves model and variant to the executor when the options are empty", async () => {
@@ -84,6 +127,8 @@ describe("issue-triage port: run", () => {
     expect(r.status).toBe("completed");
     expect(r.outcome?.success).toBe(false);
     expect(r.outcome?.summary).toContain('missing completion marker "TRIAGE_COMPLETE"');
+    // Not silent on the issue (the KAN-11 case: a turn that never signed off).
+    expect(t.notifications).toEqual([FAILURE_NOTE]);
   });
 
   it("fails on a failed turn, with its error", async () => {

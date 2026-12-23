@@ -64,6 +64,8 @@ describe("JiraClient issue reads/writes", () => {
         labels: ["lastlight"],
         components: [{ name: "Backend" }, {}],
         status: { name: "To Do" },
+        issuetype: { name: "Bug" },
+        priority: { name: "High" },
       },
     };
     const f = stubFetch([{ json: raw }]);
@@ -75,8 +77,10 @@ describe("JiraClient issue reads/writes", () => {
       labels: ["lastlight"],
       components: ["Backend"],
       status: "To Do",
+      issueType: "Bug",
+      priority: "High",
     });
-    expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status");
+    expect(f.calls[0].url).toContain("/rest/api/3/issue/PROJ-1?fields=summary,description,labels,components,status,issuetype,priority");
   });
 
   it("getRecentComments reads newest first and returns them oldest first, keeping a reply's thread", async () => {
@@ -104,6 +108,17 @@ describe("JiraClient issue reads/writes", () => {
     await new JiraClient(CREDS, { fetch: f.impl }).deleteComment("PROJ-1", "100");
     expect(f.calls[0].method).toBe("DELETE");
     expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1/comment/100");
+  });
+
+  it("editLabels adds and removes labels in one edit, and sends nothing for an empty edit", async () => {
+    const f = stubFetch([{ status: 204 }]);
+    const client = new JiraClient(CREDS, { fetch: f.impl });
+    await client.editLabels("PROJ-1", { add: ["needs-info"], remove: ["needs-triage"] });
+    await client.editLabels("PROJ-1", {});
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].method).toBe("PUT");
+    expect(f.calls[0].url).toBe("https://acme.atlassian.net/rest/api/3/issue/PROJ-1");
+    expect(f.calls[0].body).toEqual({ update: { labels: [{ add: "needs-info" }, { remove: "needs-triage" }] } });
   });
 
   it("addComment posts an ADF body and returns the new id", async () => {

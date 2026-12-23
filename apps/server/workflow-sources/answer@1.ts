@@ -100,11 +100,10 @@ export const definition = defineWorkflow({
   },
   // What it reacts to (#435 Phase 6, slice 2). A new issue the classifier
   // reads as a question; a Slack question naming a managed repo (none named:
-  // chat answers); a Jira ticket's trigger label.
+  // chat answers). (A Jira ticket's trigger label runs issue-triage, #501 phase 4.)
   on: [
     { event: "issue.opened", guard: issueIsQuestion },
     { intent: "question", in: ["slack"], guard: slackRepoTarget({ noRepo: "skip" }) },
-    { event: "ticket.labeled" },
   ],
   assets: { prompts: ["prompts/answer.md"], skills: ["issue-answer"] },
   run: (ctx) => run(ctx),

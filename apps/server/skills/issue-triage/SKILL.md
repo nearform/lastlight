@@ -1,6 +1,6 @@
 ---
 name: issue-triage
-description: Triage one GitHub issue through the canonical state machine — classify, deduplicate, request missing info, write agent briefs. Read-only: the harness applies the labels, comment and close your final message asks for.
+description: Triage one GitHub issue or Jira ticket through the canonical state machine — classify, deduplicate, request missing info, write agent briefs. Read-only: the harness applies the labels, comment and close your final message asks for.
 version: 3.0.0
 tags: [github, issues, triage]
 chat: true
@@ -64,6 +64,35 @@ issue only**, from your final message:
 | `wontfix` | `ffffff` | state |
 | `duplicate` | `cfd3d7` | dedupe |
 | `question` | `d876e3` | question |
+
+## When the subject is a Jira ticket
+
+If the context has a `jira` value (`key`, `url`), you are triaging Jira ticket
+`jira.key`, not a GitHub issue. The state machine and the decisions below are the
+same; what you can see and change differs:
+
+- **The ticket is in your context, and that's all of it you can see.** In
+  `contextSnapshot`, the issue title is its summary and the issue body its text
+  and latest comments, after a line with its `Type`, `Priority`, `Status` and
+  `Labels`. You have no Jira tools, so don't look for the ticket on GitHub. You
+  can read the mapped repo (`repo`) for context, read-only.
+- **State labels only.** Add and remove only `needs-triage`, `needs-info`,
+  `ready-for-agent`, `ready-for-human`, `wontfix` and `duplicate`, with the same
+  `issue-actions` block. Read the current ones from the `Labels` line, and remove
+  a superseded state label as you would on GitHub. Any other label is refused.
+- **No category label.** The ticket's issue type (`Type`) is its category: leave
+  it alone, and if it looks wrong (a bug filed as a Story), say so in your comment.
+- **No closing or reopening.** For a duplicate or invalid ticket, add `duplicate`
+  or `wontfix` and explain in your comment; a person closes it. Leave `close:`
+  and `reopen` out of the block.
+- **No duplicate search.** You can't search the project's tickets. Mark a
+  duplicate only when the ticket or its comments name the original.
+- **Run again?** A reply in your earlier triage's thread (the reporter answering
+  your `needs-info` questions) or a mention asking for triage runs you again: the
+  triggering comment is that reply or request. Re-read the whole ticket and
+  update the labels, as in [1a](#1a-reporter-answered-or-added-information). If
+  the reply asks you something back, answer it in your comment.
+- **Call the ticket by its key** (`KAN-1`), never by an issue number.
 
 ## 1. Triage a specific issue
 

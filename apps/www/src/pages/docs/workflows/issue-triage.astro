@@ -53,6 +53,7 @@ import DocsLayout from '../../../layouts/DocsLayout.astro';
 		<li><strong>GitHub webhook:</strong> <code>issue.opened</code> and <code>issue.reopened</code> events, and a reporter's re-triage comment, within <code>triageLimits</code></li>
 		<li><strong>Cron fallback:</strong> Every 15 minutes (only when webhooks are not configured)</li>
 		<li><strong>Slack:</strong> <code>triage cliftonc/repo</code></li>
+		<li><strong>Jira:</strong> the trigger label on a ticket, or a mention asking for triage (which always triages again). The harness applies the state label and the comment to the ticket; it doesn't close it, change its issue type or search for duplicates. See <a href="/docs/jira">Jira integration</a>.</li>
 		<li><strong>CLI:</strong> <code>npm run cli -- owner/repo#N</code></li>
 	</ul>
 

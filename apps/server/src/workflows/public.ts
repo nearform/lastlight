@@ -48,6 +48,7 @@ export {
   oneBuildPerIssue,
   oneBuildPerTicket,
   oneExplorationPerTicket,
+  oneTriagePerTicket,
   reporterRetriage,
   requestedFromBot,
   retryDependency,
@@ -79,7 +80,7 @@ export { phaseNote, postFinal, postPrLink } from "./durable/lib/phase-notes.js";
 export type { PhaseEvent, PhaseMessages } from "./durable/lib/phase-notes.js";
 export { phase, phaseIfAvailable, turnFailed } from "./durable/lib/phase.js";
 export type { PhaseOptions, PhaseTurn } from "./durable/lib/phase.js";
-export { githubAccess, isJiraRun, JIRA_POST_EFFECT } from "./durable/lib/jira.js";
+export { githubAccess, isJiraRun, JIRA_POST_EFFECT, JIRA_TICKET_ACTIONS_EFFECT } from "./durable/lib/jira.js";
 export { ISSUE_LABEL_EFFECT } from "./durable/lib/issue-label.js";
 export { SECURITY_SCAN_ANCHOR_EFFECT } from "./durable/lib/security-scan-anchor.js";
 export type { SecurityScanAnchorResult } from "./durable/lib/security-scan-anchor.js";
@@ -87,7 +88,7 @@ export { ISSUE_ACTIONS_EFFECT, PUBLISH_SPEC_EFFECT, parseIssueActions, hasIssueA
 export type { IssueActions, IssueActionsResult, PublishSpecResult } from "./durable/lib/issue-actions.js";
 export { DEPENDENCY_PR_ACTIONS_EFFECT, dependencyPrArgs, parseDependencyComments, dependencyMergeDecision } from "./durable/lib/dependency-merge.js";
 export type { DependencyPrArgs, DependencyPrResult } from "./durable/lib/dependency-merge.js";
-export type { JiraPostResult } from "./durable/lib/jira.js";
+export type { JiraPostResult, JiraTicketActionsResult } from "./durable/lib/jira.js";
 export { sandboxAvailable } from "./durable/lib/sandbox.js";
 export type { SandboxRequirement } from "./durable/lib/sandbox.js";
 export { textBrowserSynth } from "./durable/lib/text-browser-synth.js";

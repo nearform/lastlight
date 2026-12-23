@@ -790,9 +790,13 @@ Phase 6): an intent matcher with `in: ["jira"]`, or a `ticket.labeled` event.
 A mention that asks or discusses (chat / question / status) reaches
 **`issue-comment`**, the same workflow an issue mention reaches, with
 read-only GitHub access on a Jira run.
-Jira has no chat mode. The trigger label reaches **`answer`** (assess + reply)
-rather than `issue-triage`, because `issue-triage` assumes a GitHub-issue
-subject and a Jira ticket has none until the Jira-triage phase lands. A Jira
+Jira has no chat mode. The trigger label, and a mention asking for triage,
+reach **`issue-triage`** (#501 phase 4), one triage per ticket at a time: the
+turn reads the ticket from its context and the harness applies its verdict,
+the canonical state labels and one comment, through the Jira client
+(`JIRA_TICKET_ACTIONS_EFFECT`). It never closes a ticket, adds a category label
+(the issue type is the category) or touches the trigger label. A triage that
+fails says so on the ticket (or issue), with how to ask again on Jira. A Jira
 request no workflow declares is answered "`<intent>` isn't available from
 Jira yet". Disabling a workflow simply removes its triggers; nothing else has
 to be remapped.

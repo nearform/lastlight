@@ -7,6 +7,7 @@ import type { AppEffect, Json, WorkflowContext } from "lastlight-workflow-engine
 import type { JiraClient } from "../../../engine/jira/client.js";
 import { adfToMarkdown, markdownToAdf, restrictMentions, type AdfDoc } from "../../../engine/jira/adf.js";
 import { parseJiraTrigger } from "../../../notify/run-subject.js";
+import { notifierHandleSaver } from "../../../notify/transport-for.js";
 import type { StateDb } from "../../../state/db.js";
 import { logger } from "../../../logging/logger.js";
 
@@ -37,6 +38,29 @@ export const JIRA_POST_EFFECT = "jira:post-top-level";
 export type JiraPostResult = { ok: true; commentId: string; url: string } | { ok: false; error: string };
 
 /**
+ * The app effect that applies a triage verdict to the run's ticket (#501
+ * phase 4): labels added and removed, then one comment, in the thread of the
+ * mention that started the run, else top-level. The Jira counterpart of
+ * `ISSUE_ACTIONS_EFFECT`, without closing (a Jira close is a per-project
+ * workflow transition).
+ */
+export const JIRA_TICKET_ACTIONS_EFFECT = "jira:ticket-actions";
+
+/**
+ * The labels a turn may add to or remove from a ticket: the canonical triage
+ * state labels, and no others. Not the trigger label (adding it would run
+ * triage again) and no category labels (the ticket's issue type is its
+ * category). Jira labels drive nothing else in Last Light, so there is no
+ * stage or hold label to protect beyond that.
+ */
+export const JIRA_TRIAGE_LABELS: readonly string[] = ["needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix", "duplicate"];
+
+/** What {@link JIRA_TICKET_ACTIONS_EFFECT} answers: what it applied (and refused), or why it stopped. */
+export type JiraTicketActionsResult =
+  | { ok: true; applied: string[]; refused?: string[] }
+  | { ok: false; error: string; applied: string[]; refused?: string[] };
+
+/**
  * The app effects a Jira run's ports call. {@link JIRA_POST_EFFECT} posts
  * `args.markdown` as a top-level comment on the run's ticket (outside its
  * thread: a deliverable, such as an exploration's spec) and answers with a
@@ -55,16 +79,68 @@ export type JiraPostResult = { ok: true; commentId: string; url: string } | { ok
  */
 export function jiraEffects(deps: { client: JiraClient | null | undefined; db: StateDb }): Record<string, AppEffect> {
   return {
-    [JIRA_POST_EFFECT]: async ({ runId, args }) => (await postTopLevel(deps, runId, args)) as unknown as Json,
+    [JIRA_POST_EFFECT]: async ({ runId, args }) => {
+      const markdown = typeof (args as { markdown?: unknown })?.markdown === "string" ? (args as { markdown: string }).markdown : "";
+      return (await postOnTicket(deps, runId, markdown)) as unknown as Json;
+    },
+    [JIRA_TICKET_ACTIONS_EFFECT]: async ({ runId, input, args }) => {
+      const result = await applyTicketActions(deps, runId, input.vars, args);
+      if (!result.ok) log.warn("Could not apply the turn's actions to the Jira ticket", { runId, error: result.error, applied: result.applied });
+      return result as unknown as Json;
+    },
   };
 }
 
-async function postTopLevel(
+async function applyTicketActions(
   deps: { client: JiraClient | null | undefined; db: StateDb },
   runId: string,
+  vars: Record<string, Json>,
   args: Json,
+): Promise<JiraTicketActionsResult> {
+  const applied: string[] = [];
+  const a = (args ?? {}) as { addLabels?: unknown; removeLabels?: unknown; comment?: unknown };
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((l): l is string => typeof l === "string") : []);
+  const allowed = (l: string) => JIRA_TRIAGE_LABELS.includes(l.toLowerCase());
+  const add = list(a.addLabels).filter(allowed).map((l) => l.toLowerCase());
+  const remove = list(a.removeLabels).filter(allowed).map((l) => l.toLowerCase()).filter((l) => !add.includes(l));
+  const refused = [...list(a.addLabels).filter((l) => !allowed(l)).map((l) => `+${l}`), ...list(a.removeLabels).filter((l) => !allowed(l)).map((l) => `-${l}`)];
+  if (refused.length) log.warn("Refused labels a turn asked for on a Jira ticket", { runId, refused });
+  const withRefused = refused.length ? { refused } : {};
+  const run = await deps.db.runs.getRun(runId);
+  const ticket = run ? parseJiraTrigger(run.triggerId) : undefined;
+  if (!ticket || !deps.client) return { ok: false, error: "no Jira ticket or client for this run", applied, ...withRefused };
+  try {
+    if (add.length || remove.length) {
+      await deps.client.editLabels(ticket.key, { add, remove });
+      applied.push(...add.map((l) => `+${l}`), ...remove.map((l) => `-${l}`));
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err), applied, ...withRefused };
+  }
+  const comment = typeof a.comment === "string" ? a.comment : "";
+  if (comment.trim()) {
+    const jira = vars.jira as { threadRootId?: unknown } | undefined;
+    const thread = typeof jira?.threadRootId === "string" ? jira.threadRootId : undefined;
+    const posted = await postOnTicket(deps, runId, comment, thread);
+    if (!posted.ok) return { ok: false, error: posted.error, applied, ...withRefused };
+    applied.push("comment");
+    // A top-level comment roots the run's thread, as a label-started run's
+    // first post does (`jiraThreadRootOf`): a reply there is an answer to it.
+    if (!thread) await notifierHandleSaver(deps.db, runId, log).save({ jiraThreadRootId: posted.commentId });
+  }
+  return { ok: true, applied, ...withRefused };
+}
+
+/**
+ * Post `markdown` on the run's ticket, in the thread `parentId` roots or else
+ * top-level, once: a copy this run already landed is adopted, not posted again.
+ */
+async function postOnTicket(
+  deps: { client: JiraClient | null | undefined; db: StateDb },
+  runId: string,
+  markdown: string,
+  parentId?: string,
 ): Promise<JiraPostResult> {
-  const markdown = typeof (args as { markdown?: unknown })?.markdown === "string" ? (args as { markdown: string }).markdown : "";
   const run = await deps.db.runs.getRun(runId);
   const ticket = run ? parseJiraTrigger(run.triggerId) : undefined;
   const client = deps.client;
@@ -79,7 +155,7 @@ async function postTopLevel(
 
   // This run's own earlier attempt can only have posted since the run started.
   const since = Date.parse(run!.startedAt);
-  const landed = await alreadyPosted(client, ticket.key, body, since).catch((err: unknown) => {
+  const landed = await alreadyPosted(client, ticket.key, body, since, parentId).catch((err: unknown) => {
     // Can't tell, so post: a rare duplicate beats a spec that never lands.
     log.warn("Couldn't check the ticket for an earlier post; posting", { runId, key: ticket.key, err });
     return undefined;
@@ -89,9 +165,9 @@ async function postTopLevel(
     return posted(landed);
   }
   try {
-    return posted(await client.addComment(ticket.key, body));
+    return posted(await (parentId ? client.addComment(ticket.key, body, { parentId }) : client.addComment(ticket.key, body)));
   } catch (err) {
-    const after = await alreadyPosted(client, ticket.key, body, since).catch(() => undefined);
+    const after = await alreadyPosted(client, ticket.key, body, since, parentId).catch(() => undefined);
     if (after) {
       log.warn("Jira post errored but the comment landed", { runId, key: ticket.key, commentId: after, err });
       return posted(after);
@@ -112,16 +188,19 @@ function comparable(doc: AdfDoc): string {
 const NO_MENTIONS: ReadonlySet<string> = new Set();
 
 /**
- * The id of the bot's own top-level comment with this text, posted at or after
- * `since` (the run's start), among the ticket's latest, if there is one.
+ * The id of the bot's own comment with this text, in the thread `parentId`
+ * roots (top-level when there's none), posted at or after `since` (the run's
+ * start), among the ticket's latest, if there is one. A post aimed at a
+ * thread may also have landed top-level: `addComment` posts there when Jira
+ * refuses the thread, so a top-level copy counts too.
  * Compared as markdown, since Jira may hand back the document reshaped; the
  * bot's account is fetched only for a match.
  */
-async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc, since: number): Promise<string | undefined> {
+async function alreadyPosted(client: JiraClient, key: string, body: AdfDoc, since: number, parentId?: string): Promise<string | undefined> {
   const text = comparable(body);
   const same = (await client.getRecentComments(key, RECENT_COMMENTS)).filter(
     (c) =>
-      c.parentId === undefined &&
+      (c.parentId === parentId || (parentId !== undefined && c.parentId === undefined)) &&
       c.created !== undefined &&
       Date.parse(c.created) >= since &&
       comparable(c.body) === text,

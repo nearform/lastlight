@@ -17,8 +17,17 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 	<ul>
 		<li>
 			<strong>Answers questions.</strong> Mention the bot in a comment and it replies in that
-			comment's thread, reading the ticket and its recent comments. Adding the trigger label
-			(<code>lastlight</code> by default) to a ticket gets an assessment of it as a comment.
+			comment's thread, reading the ticket and its recent comments.
+		</li>
+		<li>
+			<strong>Triages.</strong> Add the trigger label (<code>lastlight</code> by default) to a
+			ticket and it triages it: one state label (<code>needs-info</code>,
+			<code>ready-for-agent</code>, <code>ready-for-human</code>, <code>needs-triage</code>,
+			<code>wontfix</code> or <code>duplicate</code>) and a comment saying why, or asking for what's
+			missing. Reply to its question in its thread (keeping the mention Jira adds) and it triages
+			again with your answer; or mention the bot and ask it to triage at any time. If a triage
+			fails, it says so on the ticket. It doesn't close tickets, change their issue type, or look
+			for duplicates.
 		</li>
 		<li>
 			<strong>Explores.</strong> Ask it to explore an idea and it works through it with you,
@@ -170,6 +179,35 @@ unset JIRA_ADMIN_TOKEN`} />
 		same comparison without changing anything, and exits non-zero when the webhook differs
 		from the config. Both look only at the webhook at <code>jira.webhook.url</code>; one created
 		there by hand in Jira (<strong>System → WebHooks</strong>) is adopted.
+	</p>
+
+	<h3>Creating the webhook by hand</h3>
+
+	<p>
+		Without the CLI, a Jira admin can create it in <strong>System → WebHooks</strong> with the same
+		settings <code>sync</code> applies:
+	</p>
+	<ul>
+		<li><strong>URL:</strong> <code>https://your-host/webhooks/jira</code>, with no trailing slash.</li>
+		<li><strong>Secret:</strong> the value of <code>JIRA_WEBHOOK_SECRET</code>.</li>
+		<li>
+			<strong>Events:</strong> all three of
+			<ul>
+				<li><strong>Issue: created</strong>, for a ticket created with the trigger label;</li>
+				<li><strong>Issue: updated</strong>, for the trigger label added to an existing ticket;</li>
+				<li><strong>Comment: created</strong>, for mentions, approvals and answers to the bot's questions.</li>
+			</ul>
+			A missing event fails silently: nothing arrives, so nothing is logged.
+		</li>
+		<li>
+			<strong>JQL filter:</strong> your mapped projects, e.g. <code>project in ("PROJ", "OPS")</code>.
+			Update it when you map another project.
+		</li>
+		<li><strong>Exclude body:</strong> leave it unticked, or every delivery arrives empty.</li>
+	</ul>
+	<p>
+		<code>lastlight jira webhook status</code> checks a hand-made webhook against these too (with
+		<code>jira.webhook.url</code> set), and reports any event, filter or body setting that differs.
 	</p>
 
 	<div class="docs-callout tip">

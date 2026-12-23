@@ -141,6 +141,8 @@ interface DepsSpec {
   builds?: string[];
   /** Trigger ids with a build in progress (queued, running or paused). */
   activeBuilds?: string[];
+  /** Trigger ids with a triage in progress. */
+  activeTriages?: string[];
   /** The GitHub client for dependency-PR signals. */
   github?: "clean" | "red" | "green-pending" | "throws";
   /** `resolveRepoPolicy` answer. */
@@ -161,7 +163,10 @@ function makeDeps(spec: DepsSpec = {}): RouterDeps {
         hasRunForTrigger: async (triggerId: string, workflow: string) =>
           workflow === "build" && !!spec.builds?.includes(triggerId),
         activeForTrigger: async (workflows: string[], triggerId: string) =>
-          workflows.includes("build") && spec.activeBuilds?.includes(triggerId) ? { id: `wr-build-${triggerId}` } : null,
+          (workflows.includes("build") && spec.activeBuilds?.includes(triggerId)) ||
+          (workflows.includes("issue-triage") && spec.activeTriages?.includes(triggerId))
+            ? { id: `wr-${workflows[0]}-${triggerId}` }
+            : null,
       },
     } as unknown as RouterDeps["db"];
   }
@@ -465,13 +470,15 @@ const CASES: Case[] = [
   { name: "jira: ticket.labeled without a ticket → ignored", envelope: { ...jira("ticket.labeled"), jira: undefined } },
   { name: "jira: a ticket mapped to no repo → reply", envelope: jira("ticket.labeled", { repo: undefined }) },
   { name: "jira: a ticket mapped to an unmanaged repo → reply", envelope: jira("ticket.labeled", { repo: UNMANAGED }) },
-  { name: "jira: ticket.labeled → answer (unclassified)", envelope: jira("ticket.labeled") },
+  { name: "jira: ticket.labeled → issue-triage (unclassified)", envelope: jira("ticket.labeled") },
   { name: "jira: ticket.labeled, screener flagged", envelope: jira("ticket.labeled"), screen: { flagged: true, reason: "x" } },
   { name: "jira: comment chat → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "chat" } },
   { name: "jira: comment question → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "question" } },
   { name: "jira: comment status → issue-comment", envelope: jira("ticket.comment"), comment: { intent: "status" } },
   { name: "jira: comment build → build", envelope: jira("ticket.comment"), comment: { intent: "build" } },
   { name: "jira: comment build with a build in progress → reply", envelope: jira("ticket.comment"), comment: { intent: "build" }, deps: { activeBuilds: ["jira:acme.atlassian.net:APP-9"] } },
+  { name: "jira: comment triage → issue-triage", envelope: jira("ticket.comment"), comment: { intent: "triage" } },
+  { name: "jira: ticket.labeled with a triage in progress → reply", envelope: jira("ticket.labeled"), deps: { activeTriages: ["jira:acme.atlassian.net:APP-9"] } },
   { name: "jira: comment review → not available reply", envelope: jira("ticket.comment"), comment: { intent: "review" } },
   { name: "jira: comment approve → not available reply", envelope: jira("ticket.comment"), comment: { intent: "approve" } },
   { name: "jira: comment, screener flagged", envelope: jira("ticket.comment"), comment: { intent: "chat" }, screen: { flagged: true, reason: "y" } },

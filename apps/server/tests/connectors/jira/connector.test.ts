@@ -35,6 +35,8 @@ const issue: JiraIssue = {
   labels: ["hold"],
   components: [],
   status: "To Do",
+  issueType: null,
+  priority: null,
 };
 
 function sign(body: string | Buffer): string {
