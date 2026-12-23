@@ -112,7 +112,7 @@
     "arctic": "^3.7.0",
     "croner": "^11.1.0",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23",
+    "hono": "^4.13.26",
     "lastlight-shared": "workspace:*",
     "lastlight-workflow-engine": "workspace:*",
     "octokit": "^5.0.7",
