@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, lstatSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { finalizeFromRunResult } from "#src/engine/executors/shared.js";
+import { finalizeFromRunResult, reportedToolError } from "#src/engine/executors/shared.js";
 import { RunResultAccumulator, stageSkillBundle, excludeFromGit, resetVerifyScript, VERIFY_SCRIPT_NAME, detectAccountError, reclassifySuccess, mapStopReason } from "#src/engine/agent-executor.js";
 
 /**
@@ -440,6 +440,77 @@ describe("finalizeFromRunResult — output-cap message", () => {
   it("leaves a capped final answer that carried its own text a success, as before", () => {
     const r = finalizeFromRunResult(result("A long answer that got cut"), "p", shim, Date.now(), undefined, undefined, undefined, false, "partial");
     expect(r.success).toBe(true);
+  });
+});
+
+describe("mustSucceed — a required tool's last call (#634)", () => {
+  const shim = { finalize() {}, flush: () => Promise.resolve() } as unknown as Parameters<typeof finalizeFromRunResult>[2];
+  const result = (finalText: string) =>
+    ({ ok: true, exitCode: 0, agentEnded: true, finalText, messages: [], sessionId: "s" }) as unknown as Parameters<typeof finalizeFromRunResult>[0];
+  const forbidden = "Resource not accessible by integration (403)";
+  const publish = (acc: RunResultAccumulator, isError: boolean) =>
+    acc.feed({ type: "tool_execution_end", toolName: "github_publish", isError, result: isError ? forbidden : { published: true } });
+
+  it("names a required tool whose last call errored", () => {
+    const acc = new RunResultAccumulator();
+    publish(acc, true);
+    acc.feed({ type: "tool_execution_end", toolName: "bash", isError: false, result: "ok" });
+    expect(acc.requiredToolFailure(["github_publish"])).toEqual({ tool: "github_publish", message: forbidden });
+  });
+
+  it("clears a failure the agent retried successfully, and never counts a tool not called or not required", () => {
+    const acc = new RunResultAccumulator();
+    publish(acc, true);
+    publish(acc, false);
+    expect(acc.requiredToolFailure(["github_publish"])).toBeUndefined();
+    const other = new RunResultAccumulator();
+    other.feed({ type: "tool_execution_end", toolName: "bash", isError: true, result: "exit 1" });
+    expect(other.requiredToolFailure(["github_publish"])).toBeUndefined();
+    publish(other, true);
+    expect(other.requiredToolFailure(undefined)).toBeUndefined();
+    expect(other.requiredToolFailure([])).toBeUndefined();
+  });
+
+  it("reads a GitHub tool's failure from its ordinary result (agentic-pi's safeRun shape), as #634's 403 came back", () => {
+    const text = (data: unknown) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }], details: {} });
+    const acc = new RunResultAccumulator();
+    acc.feed({
+      type: "tool_execution_end",
+      toolName: "github_publish",
+      isError: false,
+      result: text({ error: "Resource not accessible by integration", status: 403, transient: false, hint: null }),
+    });
+    expect(acc.requiredToolFailure(["github_publish"])).toEqual({
+      tool: "github_publish",
+      message: "Resource not accessible by integration (HTTP 403)",
+    });
+    acc.feed({ type: "tool_execution_end", toolName: "github_publish", isError: false, result: text({ published: true, sha: "abc" }) });
+    expect(acc.requiredToolFailure(["github_publish"])).toBeUndefined();
+    // "Nothing to publish" is a result, not a failure.
+    acc.feed({ type: "tool_execution_end", toolName: "github_publish", isError: false, result: text({ published: false, reason: "nothing to publish" }) });
+    expect(acc.requiredToolFailure(["github_publish"])).toBeUndefined();
+    expect(reportedToolError({ content: [{ type: "text", text: "plain output with error: in it" }] })).toBeUndefined();
+    expect(reportedToolError("not a result")).toBeUndefined();
+  });
+
+  it("fails a turn that otherwise succeeded, with the tool and its error", () => {
+    const answer = "Plan written, but I couldn't publish the .lastlight/ files (403).";
+    const r = finalizeFromRunResult(result(answer), "p", shim, Date.now(), undefined, undefined, undefined, false, "none", {
+      tool: "github_publish",
+      message: forbidden,
+    });
+    expect(r.success).toBe(false);
+    expect(r.stopReason).toBe("error_required_tool");
+    expect(r.error).toBe(`Tool \`github_publish\` failed, and wasn't retried successfully: ${forbidden}`);
+    expect(r.output).toBe(answer);
+  });
+
+  it("leaves a turn that failed for another reason with its own failure", () => {
+    const r = finalizeFromRunResult(result("Let me check."), "p", shim, Date.now(), undefined, undefined, undefined, true, "none", {
+      tool: "github_publish",
+      message: forbidden,
+    });
+    expect(r.stopReason).toBe("error_truncated");
   });
 });
 

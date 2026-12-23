@@ -589,6 +589,8 @@ export class RunResultAccumulator {
   private toolErrors = false;
   private maxStepsReached = false;
   private lastToolError?: { tool?: string; message: string };
+  // Each tool's most recent result, by name: what `mustSucceed` checks.
+  private lastByTool = new Map<string, { message: string } | null>();
   // True iff the MOST RECENT tool result errored. Distinct from a sticky
   // "some tool errored": a later successful tool clears it. Drives error_tool.
   private lastToolErrored = false;
@@ -674,9 +676,15 @@ export class RunResultAccumulator {
         }
         break;
       }
-      case "tool_execution_end":
+      case "tool_execution_end": {
         this.toolResults += 1;
         this.lastToolErrored = r.isError === true;
+        const tool =
+          typeof r.tool === "string"
+            ? r.tool
+            : typeof r.toolName === "string"
+            ? r.toolName
+            : undefined;
         if (r.isError === true) {
           this.toolErrors = true;
           // Keep the actual failure text (not just a boolean) so a run that
@@ -689,20 +697,23 @@ export class RunResultAccumulator {
             typeof raw === "string" ? raw : safeStringify(raw),
             4096,
           );
-          const tool =
-            typeof r.tool === "string"
-              ? r.tool
-              : typeof r.toolName === "string"
-              ? r.toolName
-              : undefined;
           if (message) this.lastToolError = { tool, message };
+          if (tool) this.lastByTool.set(tool, { message });
         } else {
+          // The GitHub tools never throw: a failure comes back as an ordinary
+          // result, `{ error, status, … }` (agentic-pi's `safeRun`), so a
+          // required tool's failure is read from the result too.
+          if (tool) {
+            const reported = reportedToolError(r.result);
+            this.lastByTool.set(tool, reported === undefined ? null : { message: truncateForLog(reported, 4096) });
+          }
           // A later successful tool means the run did NOT end on a failing tool.
           // Clear the stale error so toolError() names the LAST failing call
           // (or nothing), not one from earlier in the run.
           this.lastToolError = undefined;
         }
         break;
+      }
       case "agent_end":
         this.agentEnded = true;
         if (Array.isArray(r.messages)) this.messages = r.messages;
@@ -845,6 +856,19 @@ export class RunResultAccumulator {
   }
 
   /**
+   * The first of `tools` whose LAST call in the turn errored, with its error —
+   * or undefined. A later success clears an earlier failure, and a tool never
+   * called is no failure (`AgentStepOptions.mustSucceed`, #634).
+   */
+  requiredToolFailure(tools: readonly string[] | undefined): { tool: string; message: string } | undefined {
+    for (const tool of tools ?? []) {
+      const last = this.lastByTool.get(tool);
+      if (last) return { tool, message: last.message || "(no error text)" };
+    }
+    return undefined;
+  }
+
+  /**
    * True iff the run's final assistant turn ended on a tool call — meaning
    * the agent intended to keep going but the loop stopped before it could
    * respond to the tool result and write its answer. The signal a run was
@@ -931,6 +955,30 @@ function mcpServerStatuses(raw: unknown[]): { name: string; state: string; tools
     }));
 }
 
+/**
+ * The error a tool reported in an otherwise ordinary result: agentic-pi's
+ * GitHub tools catch every failure and return `{ error, status, transient,
+ * hint }` as their JSON text content. Undefined for any other result.
+ */
+export function reportedToolError(result: unknown): string | undefined {
+  const content = (result as { content?: unknown } | null | undefined)?.content;
+  if (!Array.isArray(content)) return undefined;
+  for (const part of content) {
+    const text = (part as { type?: unknown; text?: unknown } | null)?.type === "text" ? (part as { text?: unknown }).text : undefined;
+    if (typeof text !== "string" || !text.trimStart().startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown };
+      if (typeof parsed?.error === "string" && parsed.error) {
+        const status = (parsed as { status?: unknown }).status;
+        return typeof status === "number" ? `${parsed.error} (HTTP ${status})` : parsed.error;
+      }
+    } catch {
+      // Not JSON: not the GitHub tools' error shape.
+    }
+  }
+  return undefined;
+}
+
 export function finalizeFromRunResult(
   result: RunResult,
   _prompt: string,
@@ -941,6 +989,7 @@ export function finalizeFromRunResult(
   toolError?: { tool?: string; message: string },
   endedOnToolCall = false,
   outputCap: OutputCapStop = "none",
+  requiredToolFailure?: { tool: string; message: string },
 ): ExecutionResult {
   const durationMs = Date.now() - startTime;
   const stats = result.stats;
@@ -951,7 +1000,7 @@ export function finalizeFromRunResult(
   // workflow would silently advance with no output. See message scan below.
   const agentError = extractAgentError(result);
   const mappedStopReason = agentError?.stopReason ?? mapStopReason(result);
-  const stopReason = reclassifySuccess(mappedStopReason, {
+  const reclassified = reclassifySuccess(mappedStopReason, {
     hasAgentError: !!agentError,
     endedOnToolCall,
     // Only a capped turn with no text of its own is demoted: a long answer cut
@@ -959,6 +1008,13 @@ export function finalizeFromRunResult(
     endedOnOutputCap: outputCap === "no-answer",
     finalText: result.finalText,
   });
+  // A turn that otherwise finished, but whose required tool's last call
+  // errored (`mustSucceed`): the agent may have said so in its answer, but its
+  // work didn't land, so the step fails (#634).
+  const stopReason = reclassified === "success" && requiredToolFailure ? "error_required_tool" : reclassified;
+  const requiredToolText = requiredToolFailure && stopReason === "error_required_tool"
+    ? `Tool \`${requiredToolFailure.tool}\` failed, and wasn't retried successfully: ${requiredToolFailure.message}`
+    : undefined;
   // `truncated` == cut off mid-tool-call (see reclassifySuccess) — drives the
   // step-limit message below.
   const truncated = stopReason === "error_truncated";
@@ -1009,7 +1065,7 @@ export function finalizeFromRunResult(
     durationMs,
     apiErrorMessage:
       agentError?.errorMessage ??
-      (success ? undefined : (toolErrorText ?? (truncated ? truncationMessage : undefined))),
+      (success ? undefined : (requiredToolText ?? toolErrorText ?? (truncated ? truncationMessage : undefined))),
   });
   void shim.flush();
 
@@ -1024,6 +1080,7 @@ export function finalizeFromRunResult(
   const errorText =
     result.fatalError?.message ||
     agentError?.errorMessage ||
+    requiredToolText ||
     toolErrorText ||
     (truncated ? truncationMessage : result.finalText) ||
     // `unknown` means the agent exited cleanly but emitted no final text and no

@@ -781,6 +781,7 @@ export async function runAgentIn(
       acc.toolError(),
       acc.endedOnToolCall(),
       acc.outputCapStop(),
+      acc.requiredToolFailure(config.mustSucceed),
     );
     // finalizeFromRunResult queues the transcript's result line without
     // waiting for it; a turn isn't over until its transcript is on disk, or a
