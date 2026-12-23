@@ -35,7 +35,6 @@ describe("screenJiraDelivery — comments", () => {
         displayName: "Alice Example",
         commentId: "10100",
         commentText: "@last-light what does auth do?",
-        mentioned: true,
       },
     });
   });
@@ -45,10 +44,9 @@ describe("screenJiraDelivery — comments", () => {
     expect(r.ok && r.candidate.commentText).toBe("@Last-Light explain this");
   });
 
-  it("passes a comment that doesn't mention the bot on, marked, as it may answer a waiting question", () => {
+  it("drops a comment that doesn't mention the bot, whatever might be waiting on the ticket", () => {
     for (const body of ["looks good to me", "@last-lightning hi"]) {
-      const r = screenJiraDelivery(commentCreated({ body }), ctx);
-      expect(r).toMatchObject({ ok: true, candidate: { type: "ticket.comment", commentText: body, mentioned: false } });
+      expect(reason(commentCreated({ body }))).toBe("comment doesn't mention the bot");
     }
   });
 

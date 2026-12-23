@@ -1520,7 +1520,6 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
         honoApp: app,
         health,
         // A comment that doesn't mention the bot still answers a waiting question.
-        hasPendingReplyGate: async (triggerId) => !!(await db.approvals.getPendingReplyGateByTrigger(triggerId)),
       }),
     );
   }

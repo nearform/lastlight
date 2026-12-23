@@ -7,9 +7,9 @@
       "file": "workflows/explore.ts",
       "span": {
         "file": "workflows/explore.ts",
-        "line": 296,
+        "line": 299,
         "column": 27,
-        "endLine": 353,
+        "endLine": 356,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "explore",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 352,
+              "line": 355,
               "column": 8,
-              "endLine": 352,
+              "endLine": 355,
               "endColumn": 25
             }
           },
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 160,
+              "line": 163,
               "column": 5,
-              "endLine": 167,
+              "endLine": 170,
               "endColumn": 7
             },
             "subgraph": "s2"
@@ -133,9 +133,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 169,
+              "line": 172,
               "column": 7,
-              "endLine": 169,
+              "endLine": 172,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -497,9 +497,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 202,
+              "line": 205,
               "column": 7,
-              "endLine": 202,
+              "endLine": 205,
               "endColumn": 18
             },
             "subgraph": "s1"
@@ -576,9 +576,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 209,
+              "line": 212,
               "column": 7,
-              "endLine": 209,
+              "endLine": 212,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -664,9 +664,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 218,
+              "line": 221,
               "column": 5,
-              "endLine": 226,
+              "endLine": 229,
               "endColumn": 7
             },
             "subgraph": "s16"
@@ -734,9 +734,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 228,
+              "line": 231,
               "column": 7,
-              "endLine": 228,
+              "endLine": 231,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -800,9 +800,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 238,
+              "line": 241,
               "column": 7,
-              "endLine": 244,
+              "endLine": 247,
               "endColumn": 9
             },
             "subgraph": "s21"
@@ -870,9 +870,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 248,
+              "line": 251,
               "column": 7,
-              "endLine": 248,
+              "endLine": 251,
               "endColumn": 23
             },
             "subgraph": "s1"
@@ -883,9 +883,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 249,
+              "line": 252,
               "column": 7,
-              "endLine": 249,
+              "endLine": 252,
               "endColumn": 26
             },
             "subgraph": "s1"
@@ -905,9 +905,9 @@
             "callee": "ctx.effect",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 286,
+              "line": 289,
               "column": 25,
-              "endLine": 286,
+              "endLine": 289,
               "endColumn": 107
             },
             "subgraph": "s25"
@@ -918,9 +918,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 287,
+              "line": 290,
               "column": 7,
-              "endLine": 287,
+              "endLine": 290,
               "endColumn": 17
             },
             "subgraph": "s25"
@@ -940,9 +940,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 288,
+              "line": 291,
               "column": 11,
-              "endLine": 288,
+              "endLine": 291,
               "endColumn": 108
             },
             "subgraph": "s25"
@@ -962,9 +962,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 291,
+              "line": 294,
               "column": 9,
-              "endLine": 291,
+              "endLine": 294,
               "endColumn": 145
             },
             "subgraph": "s25"
@@ -984,9 +984,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 292,
+              "line": 295,
               "column": 9,
-              "endLine": 292,
+              "endLine": 295,
               "endColumn": 82
             },
             "subgraph": "s25"
@@ -1006,9 +1006,9 @@
             "callee": "ctx.effect",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 267,
+              "line": 270,
               "column": 25,
-              "endLine": 270,
+              "endLine": 273,
               "endColumn": 5
             },
             "subgraph": "s26"
@@ -1019,9 +1019,9 @@
             "label": "if",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 271,
+              "line": 274,
               "column": 7,
-              "endLine": 271,
+              "endLine": 274,
               "endColumn": 17
             },
             "subgraph": "s26"
@@ -1041,9 +1041,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 272,
+              "line": 275,
               "column": 11,
-              "endLine": 272,
+              "endLine": 275,
               "endColumn": 103
             },
             "subgraph": "s26"
@@ -1063,9 +1063,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 275,
+              "line": 278,
               "column": 9,
-              "endLine": 275,
+              "endLine": 278,
               "endColumn": 126
             },
             "subgraph": "s26"
@@ -1076,9 +1076,9 @@
             "label": "return",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 352,
+              "line": 355,
               "column": 17,
-              "endLine": 352,
+              "endLine": 355,
               "endColumn": 25
             }
           }
@@ -1524,16 +1524,16 @@
             "label": "run()",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 352,
+              "line": 355,
               "column": 17,
-              "endLine": 352,
+              "endLine": 355,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/explore.ts",
-              "line": 158,
+              "line": 161,
               "column": 1,
-              "endLine": 251,
+              "endLine": 254,
               "endColumn": 2
             }
           },
@@ -1544,9 +1544,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 159,
+              "line": 162,
               "column": 22,
-              "endLine": 168,
+              "endLine": 171,
               "endColumn": 4
             },
             "definition": {
@@ -1624,9 +1624,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 171,
+              "line": 174,
               "column": 11,
-              "endLine": 171,
+              "endLine": 174,
               "endColumn": 48
             },
             "definition": {
@@ -1644,9 +1644,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 172,
+              "line": 175,
               "column": 11,
-              "endLine": 172,
+              "endLine": 175,
               "endColumn": 50
             },
             "definition": {
@@ -1664,9 +1664,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 173,
+              "line": 176,
               "column": 11,
-              "endLine": 173,
+              "endLine": 176,
               "endColumn": 47
             },
             "definition": {
@@ -1684,9 +1684,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 178,
+              "line": 181,
               "column": 9,
-              "endLine": 178,
+              "endLine": 181,
               "endColumn": 44
             },
             "definition": {
@@ -1704,9 +1704,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 179,
+              "line": 182,
               "column": 22,
-              "endLine": 201,
+              "endLine": 204,
               "endColumn": 5
             },
             "definition": {
@@ -1724,9 +1724,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 203,
+              "line": 206,
               "column": 11,
-              "endLine": 203,
+              "endLine": 206,
               "endColumn": 48
             },
             "definition": {
@@ -1744,9 +1744,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 204,
+              "line": 207,
               "column": 11,
-              "endLine": 204,
+              "endLine": 207,
               "endColumn": 50
             },
             "definition": {
@@ -1764,9 +1764,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 205,
+              "line": 208,
               "column": 11,
-              "endLine": 205,
+              "endLine": 208,
               "endColumn": 47
             },
             "definition": {
@@ -1784,9 +1784,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 210,
+              "line": 213,
               "column": 11,
-              "endLine": 210,
+              "endLine": 213,
               "endColumn": 48
             },
             "definition": {
@@ -1804,9 +1804,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 214,
+              "line": 217,
               "column": 11,
-              "endLine": 214,
+              "endLine": 217,
               "endColumn": 48
             },
             "definition": {
@@ -1824,9 +1824,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 217,
+              "line": 220,
               "column": 23,
-              "endLine": 227,
+              "endLine": 230,
               "endColumn": 4
             },
             "definition": {
@@ -1904,9 +1904,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 229,
+              "line": 232,
               "column": 11,
-              "endLine": 229,
+              "endLine": 232,
               "endColumn": 47
             },
             "definition": {
@@ -1924,9 +1924,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 233,
+              "line": 236,
               "column": 25,
-              "endLine": 247,
+              "endLine": 250,
               "endColumn": 4
             },
             "definition": {
@@ -2004,16 +2004,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 249,
+              "line": 252,
               "column": 35,
-              "endLine": 249,
+              "endLine": 252,
               "endColumn": 71
             },
             "definition": {
               "file": "workflows/explore.ts",
-              "line": 285,
+              "line": 288,
               "column": 1,
-              "endLine": 294,
+              "endLine": 297,
               "endColumn": 2
             }
           },
@@ -2024,16 +2024,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/explore.ts",
-              "line": 250,
+              "line": 253,
               "column": 10,
-              "endLine": 250,
+              "endLine": 253,
               "endColumn": 52
             },
             "definition": {
               "file": "workflows/explore.ts",
-              "line": 266,
+              "line": 269,
               "column": 1,
-              "endLine": 277,
+              "endLine": 280,
               "endColumn": 2
             }
           }

@@ -34,13 +34,6 @@ export interface JiraConnectorConfig {
   health?: JiraHealth;
   /** Test seam: the waits between ticket-read attempts (default {@link TICKET_READ_RETRY_DELAYS_MS}). */
   retryDelaysMs?: readonly number[];
-  /**
-   * Whether a run on this trigger id (`jira:{site}:{KEY}`) is waiting at a
-   * reply gate. A comment that doesn't mention the bot is read only when one
-   * is (it may be the answer); otherwise it is dropped before the ticket is
-   * read, as every unmentioned comment was before. Unset: always dropped.
-   */
-  hasPendingReplyGate?: (triggerId: string) => Promise<boolean>;
 }
 
 /**
@@ -124,21 +117,6 @@ export class JiraWebhookConnector extends EventEmitter implements Connector {
       return;
     }
     const { candidate } = screened;
-    if (candidate.mentioned === false) {
-      // Only an answer to a waiting question gets further (the router checks
-      // the thread); anything else said on the ticket costs nothing.
-      const triggerId = `jira:${new URL(jira.siteUrl).host}:${candidate.key}`;
-      const waiting = this.cfg.hasPendingReplyGate
-        ? await this.cfg.hasPendingReplyGate(triggerId).catch((err: unknown) => {
-            log.warn("Couldn't look up a pending reply gate", { deliveryId, key: candidate.key, err });
-            return false;
-          })
-        : false;
-      if (!waiting) {
-        log.info("Dropped Jira event", { deliveryId, reason: "comment doesn't mention the bot" });
-        return;
-      }
-    }
     const delays = this.cfg.retryDelaysMs ?? TICKET_READ_RETRY_DELAYS_MS;
     let issue;
     let recentComments;

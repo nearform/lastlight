@@ -111,7 +111,10 @@ export const READ_MESSAGES: PhaseMessages = {
 /** The `socratic` loop's YAML `gate_message`. */
 export const GATE_MESSAGE =
   "{{#if externalizeArtifacts}}_You can view or edit the research context doc I'm working from here: [explore-context.md]({{artifactUrl explore-context.md}})._\n" +
-  "{{/if}}_Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up._\n" +
+  // On Jira an answer must keep the mention Jira adds to a reply (#501): one
+  // without it is taken as meant for someone else.
+  "{{/if}}{{#if jira}}_Reply in this thread with your answers, keeping the mention Jira adds. I'll keep going until we have enough to write this up._\n{{/if}}" +
+  "{{#if !jira}}_Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up._\n{{/if}}" +
   "_Say `we're done` at any point to jump straight to the spec draft._\n";
 
 /** The `synthesize` phase's messages. */
