@@ -604,13 +604,23 @@ when the gate names a step.
 the run waits for learns there's something to answer, so unlike a progress
 update it isn't best effort. The notifier reports what each transport did
 (`ProgressNotifier.deliver`, through `checklist.deliver`), and the message
-counts as delivered when **any** of the run's surfaces took it. Otherwise
-`DurableBridge` retries it (three attempts, `GATE_RETRY_DELAYS_MS`: 2 s then
-8 s), then posts a short plain note (`gateFallbackNote`: no formatting, since
+counts as delivered when **any** of the run's surfaces took it. The first
+attempt runs inside the gate's request step, as the post always did. If it
+fails, `DurableBridge` carries on in the background, since together the
+attempts can outlast the step's one-minute timeout: it retries (three attempts
+in all, `GATE_RETRY_DELAYS_MS`: 2 s then 8 s), then posts a short plain note (`gateFallbackNote`: no formatting, since
 the failure seen in practice was a formatting rejection) saying a question or
 approval request couldn't be posted and linking the run's dashboard page, logs
 at `error`, and records the failure on the gate (`message_error`, shown on the
-dashboard as "Message not delivered"). The run keeps waiting either way: a
+dashboard as "Message not delivered"). Once the gate is no longer pending
+(answered, rejected, timed out), it stops: no more attempts, no fallback,
+nothing recorded. **A possible duplicate is accepted, by decision:** an
+attempt that landed but reported a failure (a timeout after the surface stored
+the message) is retried, so the person may see it twice. A duplicate question
+beats a missing one, and telling them apart would need a per-transport "did it
+land?" check (as Jira's `postOnTicket` has). A message any surface took is
+not retried, so a surface that got it never gets it again, and a retried
+request step finds its pending gate and posts nothing. The run keeps waiting either way: a
 failure note would go out through the channel that just failed, and the gate
 is still answerable (an approve gate from the dashboard; a reply gate by a
 reply on its surface). A run with nowhere to post records that instead, without

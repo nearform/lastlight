@@ -122,6 +122,20 @@ const yieldLoop = () => new Promise<void>((r) => setImmediate(r));
 /** The waits between a gate message's attempts (#635): three attempts in all. */
 export const GATE_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
 
+/** One try at a gate's message: what the transports did, or what the send threw. */
+interface DeliveryAttempt {
+  delivery?: NoteDelivery;
+  thrown?: unknown;
+}
+
+async function attemptDelivery(send: () => Promise<NoteDelivery>): Promise<DeliveryAttempt> {
+  try {
+    return { delivery: await send() };
+  } catch (thrown) {
+    return { thrown };
+  }
+}
+
 /** What a gate message's failure was, for the gate row: the transports' errors, capped. */
 function describeFailure(errors: unknown[]): string {
   const text = errors
@@ -653,7 +667,8 @@ export class DurableBridge {
 
   /**
    * Persist the gate (idempotent: a retried request step finds its own pending
-   * row), pause the run, then post the message.
+   * row), pause the run, then post the message: the first attempt inside the
+   * step, as always, and any retries in the background (#635).
    */
   private async request(req: ApprovalRequest): Promise<{ approvalId: string }> {
     const existing = (await this.db.approvals.listForWorkflow(req.runId)).find(
@@ -702,10 +717,21 @@ export class DurableBridge {
   /**
    * A gate's message is the only way the person it waits for learns there's
    * something to answer, so unlike a progress update it isn't best effort
-   * (#635). Retried, then a short plain note pointing at the run, and the
-   * failure recorded on the gate (`message_error`, shown on the dashboard)
-   * and logged at `error`. The run keeps waiting either way: a failure note
-   * would go out through the same channel that just failed.
+   * (#635). The first attempt runs inside the gate's request step, as the
+   * post always did. If it fails, the retries, the short plain note pointing
+   * at the run, the `error` log and the failure on the gate (`message_error`,
+   * shown on the dashboard) run in the background: together they can outlast
+   * the step's one-minute timeout, and nothing in the run waits on them. The
+   * run keeps waiting either way (a failure note would use the channel that
+   * just failed). Once the gate is no longer pending (answered, rejected,
+   * timed out, the run cancelled), they stop: no more attempts, no fallback,
+   * nothing recorded. A crash before they finish loses the message, as a
+   * crash during the step always did.
+   *
+   * A decision, not an oversight: an attempt that landed but reported a
+   * failure (a timeout after the surface stored it) is retried, so the person
+   * may see the message twice. A duplicate question beats a missing one, and
+   * telling the two apart would need a per-transport "did it land?" check.
    */
   private async deliverGateMessage(
     run: WorkflowRun,
@@ -714,34 +740,39 @@ export class DurableBridge {
     message: string,
     send: () => Promise<NoteDelivery>,
   ): Promise<void> {
-    const fields = { runId: run.id, gate: req.gate, kind: req.kind };
-    let delivery: NoteDelivery | undefined;
-    let thrown: unknown;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        delivery = await send();
-        thrown = undefined;
-      } catch (err) {
-        delivery = undefined;
-        thrown = err;
-      }
-      if (delivery && (delivery.delivered > 0 || delivery.attempted === 0)) break;
-      const wait = this.gateRetryDelaysMs[attempt];
-      if (wait === undefined) break;
-      this.log.warn("A gate's message didn't post; retrying", { ...fields, attempt: attempt + 1, err: thrown ?? delivery?.errors[0] });
-      await new Promise((r) => setTimeout(r, wait));
-    }
-    if (delivery && delivery.delivered > 0) return;
+    const first = await attemptDelivery(send);
+    if (first.delivery && first.delivery.delivered > 0) return;
     if (!message.trim()) return;
-    if (delivery && delivery.attempted === 0) {
+    if (first.delivery && first.delivery.attempted === 0) {
       // Nowhere to post (a run with no issue, PR, ticket or thread): the
       // dashboard is the only place to answer it, and says so.
-      this.log.info("A gate's message has nowhere to post; it can be answered from the dashboard", fields);
+      this.log.info("A gate's message has nowhere to post; it can be answered from the dashboard", { runId: run.id, gate: req.gate, kind: req.kind });
       await this.recordMessageError(approvalId, "There was nowhere to post this gate's message: answer it here.");
       return;
     }
-    const cause = describeFailure(thrown !== undefined ? [thrown] : (delivery?.errors ?? []));
-    this.log.error("A gate's message couldn't be posted: nobody has been asked", { ...fields, err: thrown ?? delivery?.errors[0] });
+    this.track(this.retryGateMessage(run, req, approvalId, send, first));
+  }
+
+  /** {@link deliverGateMessage}'s background half: the retries, then the fallback. */
+  private async retryGateMessage(
+    run: WorkflowRun,
+    req: ApprovalRequest,
+    approvalId: string,
+    send: () => Promise<NoteDelivery>,
+    first: DeliveryAttempt,
+  ): Promise<void> {
+    const fields = { runId: run.id, gate: req.gate, kind: req.kind };
+    let last = first;
+    for (const wait of this.gateRetryDelaysMs) {
+      this.log.warn("A gate's message didn't post; retrying", { ...fields, err: last.thrown ?? last.delivery?.errors[0] });
+      await new Promise((r) => setTimeout(r, wait));
+      if (!(await this.stillPending(approvalId))) return;
+      last = await attemptDelivery(send);
+      if (last.delivery && last.delivery.delivered > 0) return;
+    }
+    if (!(await this.stillPending(approvalId))) return;
+    const cause = describeFailure(last.thrown !== undefined ? [last.thrown] : (last.delivery?.errors ?? []));
+    this.log.error("A gate's message couldn't be posted: nobody has been asked", { ...fields, err: last.thrown ?? last.delivery?.errors[0] });
     const fallback = gateFallbackNote(run, req.kind, this.publicUrl);
     const fell = await this.deliverNote(run, fallback).catch((err: unknown): NoteDelivery => ({ attempted: 1, delivered: 0, errors: [err] }));
     if (fell.delivered === 0) this.log.error("The gate's fallback note couldn't be posted either", { ...fields, err: fell.errors[0] });
@@ -749,6 +780,12 @@ export class DurableBridge {
       approvalId,
       `${cause}${fell.delivered > 0 ? " (a short note pointing here was posted instead)" : " (a short fallback note failed too)"}`,
     );
+  }
+
+  /** Whether the gate still waits for an answer; a failed read counts as yes (keep trying). */
+  private async stillPending(approvalId: string): Promise<boolean> {
+    const gate = await this.db.approvals.getById(approvalId).catch(() => undefined);
+    return gate === undefined || gate?.status === "pending";
   }
 
   private async recordMessageError(approvalId: string, error: string): Promise<void> {
