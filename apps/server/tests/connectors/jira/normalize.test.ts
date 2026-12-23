@@ -89,6 +89,15 @@ describe("screenJiraDelivery — the trigger label", () => {
     expect(reason(issueUpdated({ from: "", to: "[lastlight-ish]" }))).toMatch(/not added/);
   });
 
+  it("reads space-separated labels that start and end with bracketed ones as space-separated", () => {
+    // The admin webhook's form, labels with brackets at both ends: not the displayed [a, b] list.
+    expect(screenJiraDelivery(issueUpdated({ from: "[P1] [x]", to: "[P1] lastlight [x]" }), ctx).ok).toBe(true);
+    expect(reason(issueUpdated({ from: "[P1] lastlight [x]", to: "[P1] lastlight [x] bug" }))).toMatch(/not added/);
+    // And the displayed forms still read as lists.
+    expect(screenJiraDelivery(issueUpdated({ from: "[bug]", to: "[bug, lastlight]" }), ctx).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[lastlight]" }), ctx).ok).toBe(true);
+  });
+
   it("keeps a comma inside a label in either form: only the displayed form's ', ' separates", () => {
     const comma = { ...ctx, triggerLabel: "foo,bar" };
     expect(screenJiraDelivery(issueUpdated({ from: "", to: "bug foo,bar" }), comma).ok).toBe(true);

@@ -199,12 +199,20 @@ function labelAdded(changelog: RawDelivery["changelog"], label: string): boolean
  * (#501 phase 6), joined by ", ". A label can't contain a space, so each form
  * splits on what separates its labels, and a comma inside a label (`foo,bar`)
  * survives either way.
+ *
+ * Labels can contain brackets too, so brackets around the value don't make it
+ * the displayed form on their own: `[P1] lastlight [x]` is three space-separated
+ * labels. It's the displayed form only when no piece between its ", " has a
+ * space in it. (A single label written with brackets, alone, reads as the
+ * displayed form: the two can't be told apart.)
  */
 function words(v: unknown): string[] {
   if (typeof v !== "string") return [];
   const s = v.trim();
-  const bracketed = /^\[(.*)\]$/s.exec(s);
-  return (bracketed ? bracketed[1]!.split(/,\s+/) : s.split(/\s+/)).map((l) => l.trim()).filter(Boolean);
+  const inner = /^\[(.*)\]$/s.exec(s)?.[1];
+  const displayed = inner?.split(/,\s+/);
+  const pieces = displayed && displayed.every((l) => !/\s/.test(l.trim())) ? displayed : s.split(/\s+/);
+  return pieces.map((l) => l.trim()).filter(Boolean);
 }
 
 function drop(reason: string): Screened {
