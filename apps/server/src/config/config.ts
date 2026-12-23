@@ -1701,6 +1701,17 @@ export function loadConfig(opts: LoadConfigOptions = {}): LastLightConfig {
             ? webhookSecret?.trim() ? null : "jira.enabled requires JIRA_WEBHOOK_SECRET"
             : jiraWebhookSecretProblem(webhookSecret);
         if (secretProblem) throw new Error(secretProblem);
+        // A label it can never match fails here, not silently at every delivery
+        // (#501 phase 6): Jira labels can't contain whitespace, and a label
+        // wrapped in brackets reads the same as Automation's displayed list of
+        // one (`[lastlight]`), so it couldn't be told apart.
+        const triggerLabel = fileCfg.jira.triggerLabel;
+        if (/\s/.test(triggerLabel)) {
+          throw new Error(`jira.triggerLabel "${triggerLabel}" contains whitespace, which a Jira label can't — pick a single word, e.g. lastlight`);
+        }
+        if (/^\[.*\]$/s.test(triggerLabel)) {
+          throw new Error(`jira.triggerLabel "${triggerLabel}" is wrapped in brackets, which Jira Automation can't tell apart from a list of labels — drop the brackets`);
+        }
         // A url needs a name (what sync creates it as) — fail here rather than at
         // the first sync. No url at all is fine: no managed webhook.
         const { url: webhookUrl, name: webhookName } = fileCfg.jira.webhook;

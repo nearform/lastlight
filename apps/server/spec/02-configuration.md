@@ -135,7 +135,7 @@ interface JiraConfig {                      // the Jira connector (#501); presen
   email: string;                           // JIRA_EMAIL \ basic auth for the bot account
   apiToken: string;                        // JIRA_API_TOKEN /
   webhookSecret: string;                   // JIRA_WEBHOOK_SECRET — HMAC secret the webhook is signed with
-  triggerLabel: string;                    // Jira label that opts a ticket in (default `lastlight`)
+  triggerLabel: string;                    // Jira label that opts a ticket in (default `lastlight`); whitespace or a [bracketed] whole fails the boot
   allowedAccountIds: string[];             // accountIds allowed to trigger/comment/approve; EMPTY = nobody
   projects: Record<string, { repo: string; components?: Record<string, string> }>;
   transitions: { started?: string; prOpened?: string; merged?: string };  // target STATUS names a build's ticket moves to (engine/jira/sync.ts); each optional
