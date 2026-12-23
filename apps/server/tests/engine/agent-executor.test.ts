@@ -493,6 +493,24 @@ describe("mustSucceed — a required tool's last call (#634)", () => {
     expect(reportedToolError("not a result")).toBeUndefined();
   });
 
+  it("reads the same error from a result already flattened to a string (the Claude Code transcript's form)", () => {
+    const acc = new RunResultAccumulator();
+    acc.feed({ type: "tool_execution_end", toolName: "github_publish", isError: false, result: JSON.stringify({ error: "Forbidden", status: 403 }) });
+    expect(acc.requiredToolFailure(["github_publish"])).toEqual({ tool: "github_publish", message: "Forbidden (HTTP 403)" });
+  });
+
+  it("counts a call nested in a codemode script: it's the only way a tool is reached in codemode's `only` mode", () => {
+    const text = (data: unknown) => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
+    const acc = new RunResultAccumulator();
+    acc.feed({ type: "tool_execution_end", toolCallId: "n1", parentToolCallId: "s1", toolName: "github_publish", isError: false, result: text({ error: "Forbidden", status: 403 }) });
+    // The script caught it and finished cleanly: the publish still didn't land.
+    acc.feed({ type: "tool_execution_end", toolCallId: "s1", toolName: "codemode", isError: false, result: text({ ok: true }) });
+    expect(acc.requiredToolFailure(["github_publish"])?.message).toBe("Forbidden (HTTP 403)");
+    // A retry inside the script that succeeds clears it.
+    acc.feed({ type: "tool_execution_end", toolCallId: "n2", parentToolCallId: "s2", toolName: "github_publish", isError: false, result: text({ published: true }) });
+    expect(acc.requiredToolFailure(["github_publish"])).toBeUndefined();
+  });
+
   it("fails a turn that otherwise succeeded, with the tool and its error", () => {
     const answer = "Plan written, but I couldn't publish the .lastlight/ files (403).";
     const r = finalizeFromRunResult(result(answer), "p", shim, Date.now(), undefined, undefined, undefined, false, "none", {

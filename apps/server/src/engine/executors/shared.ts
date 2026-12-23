@@ -703,6 +703,11 @@ export class RunResultAccumulator {
           // The GitHub tools never throw: a failure comes back as an ordinary
           // result, `{ error, status, … }` (agentic-pi's `safeRun`), so a
           // required tool's failure is read from the result too.
+          // A call nested in a codemode script (`parentToolCallId`) counts like
+          // any other, on purpose: in codemode's `only` mode tools are reached
+          // only from scripts, so skipping them would switch `mustSucceed`
+          // off, and a failure the script caught still left the work undone.
+          // A retry that succeeds clears it, as everywhere.
           if (tool) {
             const reported = reportedToolError(r.result);
             this.lastByTool.set(tool, reported === undefined ? null : { message: truncateForLog(reported, 4096) });
@@ -958,19 +963,25 @@ function mcpServerStatuses(raw: unknown[]): { name: string; state: string; tools
 /**
  * The error a tool reported in an otherwise ordinary result: agentic-pi's
  * GitHub tools catch every failure and return `{ error, status, transient,
- * hint }` as their JSON text content. Undefined for any other result.
+ * hint }` as their JSON text content. The text is read from pi's
+ * `{ content: [{ type: "text", text }] }` result or from a result already
+ * flattened to a string (the Claude Code transcript's form). Undefined for
+ * any other result.
  */
 export function reportedToolError(result: unknown): string | undefined {
+  const texts: unknown[] = typeof result === "string" ? [result] : [];
   const content = (result as { content?: unknown } | null | undefined)?.content;
-  if (!Array.isArray(content)) return undefined;
-  for (const part of content) {
-    const text = (part as { type?: unknown; text?: unknown } | null)?.type === "text" ? (part as { text?: unknown }).text : undefined;
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if ((part as { type?: unknown } | null)?.type === "text") texts.push((part as { text?: unknown }).text);
+    }
+  }
+  for (const text of texts) {
     if (typeof text !== "string" || !text.trimStart().startsWith("{")) continue;
     try {
-      const parsed = JSON.parse(text) as { error?: unknown };
+      const parsed = JSON.parse(text) as { error?: unknown; status?: unknown };
       if (typeof parsed?.error === "string" && parsed.error) {
-        const status = (parsed as { status?: unknown }).status;
-        return typeof status === "number" ? `${parsed.error} (HTTP ${status})` : parsed.error;
+        return typeof parsed.status === "number" ? `${parsed.error} (HTTP ${parsed.status})` : parsed.error;
       }
     } catch {
       // Not JSON: not the GitHub tools' error shape.
