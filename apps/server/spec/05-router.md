@@ -63,12 +63,15 @@ classifier call is made at most once whatever number of guards ask. A guard
 that **throws** skips its own candidate only (logged at error with the
 workflow and guard; skip reason `guard <name> failed`): one broken overlay
 guard never stops the other workflows reacting to the event. But a **request**
-it would have taken, a classified intent or a typed command on GitHub, Slack or
-Jira, isn't handed to anything else (#641). The intent tiers stop at the tier
-whose guard threw, so a `fallback` (`issue-comment`, chat, Jira's "isn't
+that was its own, a typed command it takes or a classified intent its matcher
+**names**, on GitHub, Slack or Jira, isn't handed to anything else (#641). The
+intent tiers stop at the tier where such a guard threw, so a `fallback` (`issue-comment`, chat, Jira's "isn't
 available from Jira yet") never answers it as something it wasn't, and the
 person is told `GUARD_FAILED_REPLY` ("I couldn't start that just now. Please
-try again in a moment."), where a command used to be ignored silently.
+try again in a moment."), where a command used to be ignored silently. A **wildcard** matcher's failure
+(`intent: "*"`, as `security-feedback`'s claim) doesn't stop the tiers: it takes
+requests that are mostly another workflow's, so `build` still routes when
+`securityScanSummary` throws, and the surface's usual fallback still applies.
 Workflows reacting to the same event for their own reasons (`event:` matchers)
 are unaffected. Every routing names the workflows whose guard threw on the way
 (`Routing.guardFailures`, on any action), so a dropped workflow is visible even

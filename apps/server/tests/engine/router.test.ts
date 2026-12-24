@@ -2433,6 +2433,37 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     expect(ok.action === 'handlers' && ok.routes.map((r) => r.handler)).toEqual(['deployer']);
   });
 
+  it('a throwing wildcard claim guard doesn\'t block the intent\'s own workflow: it still routes', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy' });
+    // As security-feedback claims every issue intent with `*`.
+    useCatalog({
+      extra: [extra('scanner', [{ intent: '*', in: ['issue'], tier: 'claim', guard: boom }]), extra('deployer', [{ intent: 'deploy', in: ['issue'] }])],
+    });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light deploy this', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(routing.action === 'handlers' && routing.routes.map((r) => r.handler)).toEqual(['deployer']);
+    expect(routing.guardFailures).toEqual(['scanner']);
+  });
+
+  it('a throwing wildcard guard, and no workflow names the intent: the tiers go on, so the fallback answers', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy' });
+    useCatalog({ extra: [extra('scanner', [{ intent: '*', in: ['issue'], tier: 'claim', guard: boom }]), catchAll(['issue'])] });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light deploy this', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(routing.action === 'handlers' && routing.routes.map((r) => r.handler)).toContain('catchall');
+    expect(routing.guardFailures).toEqual(['scanner']);
+  });
+
+  it('on Slack, a throwing wildcard guard with nothing else taking the request leaves it to chat, as before', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy', repo: 'cliftonc/drizzle-cube' });
+    useCatalog({ extra: [extra('scanner', [{ intent: '*', in: ['slack'], tier: 'claim', guard: boom }])] });
+    const routing = await routeEventRaw(makeEnvelope({ type: 'message', body: 'deploy cliftonc/drizzle-cube' }));
+    expect(routing.action === 'handlers' && routing.routes.map((r) => r.handler)).toEqual(['chat']);
+    expect(routing.guardFailures).toEqual(['scanner']);
+  });
+
   it('a typed command whose guard throws gets the honest reply, not silence', async () => {
     useCatalog({ extra: [extra('zapper', [{ command: 'zap', in: ['issue'], guard: boom }])] });
     const routing = await routeEventRaw(

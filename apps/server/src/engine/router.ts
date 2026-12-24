@@ -359,10 +359,12 @@ function merge(a: Evaluation, b: Evaluation): Evaluation {
 /**
  * Classified requests by tier: a `claim` that runs or replies suppresses the
  * normal and fallback matchers; a `fallback` runs only when nothing else ran
- * or replied. A tier whose workflow's guard threw stops there (#641): the
- * request was that workflow's, so a lower tier must not answer it as
- * something else (`build` failing over to `issue-comment` answered "build
- * this" as a question).
+ * or replied. A tier where a workflow whose matcher NAMES the intent had its
+ * guard throw stops there (#641): the request was that workflow's, so a lower
+ * tier must not answer it as something else (`build` failing over to
+ * `issue-comment` answered "build this" as a question). A wildcard's failure
+ * doesn't stop the tiers: a `*` claim takes requests that are mostly another
+ * workflow's.
  */
 async function evaluateIntent(
   scope: Scope,
@@ -377,15 +379,23 @@ async function evaluateIntent(
     ["named", all.filter((c) => c.matcher.tier === undefined)],
     ["fallback", all.filter((c) => c.matcher.tier === "fallback")],
   ];
+  // The request is a workflow's own when its matcher names the intent; a
+  // wildcard (`*`, security-feedback's claim) takes requests that are mostly
+  // someone else's, so its failure mustn't decide them (#641).
+  const names = (m: IntentMatcher) => (Array.isArray(m.intent) ? m.intent.includes(intent) : m.intent === intent);
   let skipped: string[] = [];
   for (const [via, cands] of tiers) {
     const e = await evaluate(scope, cands, { surface, intent, ...request }, (c) =>
       contextOf(c as Candidate<IntentMatcher>, via),
     );
     if (handled(e)) return e;
-    if (e.failed?.length) return { ...e, skips: [...skipped, ...e.skips] };
     skipped = [...skipped, ...e.skips];
+    const own = (e.failed ?? []).filter((name) => cands.some((c) => c.workflow.name === name && names(c.matcher)));
+    if (own.length) return { ...EMPTY, skips: skipped, failed: own };
   }
+  // Nothing answered, and no failed guard was the request's own: the surface's
+  // usual fallback applies (chat, Jira's "not available", an ignore). A
+  // wildcard's failure stays in `Routing.guardFailures` and the log.
   return { ...EMPTY, skips: skipped };
 }
 
