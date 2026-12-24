@@ -179,12 +179,11 @@ function prepareBundleDir(root: string, bundleRoot: string, key: string, create:
  * other's bundle: only the phase's own `<phaseKey>` subtree is cleared, so a
  * clean slate per phase doesn't disturb a sibling phase mid-run.
  *
- * `mode` controls how each skill lands:
- *   - "symlink": one symlink per skill → host source. gondolin/none, where pi
- *     reads skill files host-side / through the cwd mount. Zero-copy.
- *   - "copy": recursive copy. docker, where the agent's tools run inside the
- *     container and host symlink targets wouldn't resolve; the copy lands
- *     under the bind-mounted workspace.
+ * Every backend gets a recursive copy (#650). A container's tools couldn't
+ * resolve a link to a host path, gondolin mounts only cwd, and on `none` a
+ * link looked like an empty folder to a search that doesn't follow links (an
+ * agent's `find .lastlight-skills -name SKILL.md`), which once had a triage
+ * conclude its skill wasn't staged. A few tens of KB per turn.
  *
  * Returns `undefined` when the phase declares no skills (after clearing its
  * bundle), so a phase with no `skills:` gets no catalogue at all.
@@ -193,18 +192,13 @@ export function stageSkillBundle(
   workspaceRoot: string,
   phaseKey: string,
   skillPaths: string[] | undefined,
-  mode: "symlink" | "copy",
 ): string[] | undefined {
   const bundleDir = prepareBundleDir(workspaceRoot, SKILL_BUNDLE_ROOT, phaseKey, Boolean(skillPaths?.length));
   if (!skillPaths?.length) return undefined;
   const staged: string[] = [];
   for (const hostPath of skillPaths) {
     const dest = join(bundleDir, basename(hostPath));
-    if (mode === "symlink") {
-      symlinkSync(hostPath, dest, "dir");
-    } else {
-      copyIntoBundle(hostPath, workspaceRoot, `${SKILL_BUNDLE_ROOT}/${phaseKey}/${basename(hostPath)}`);
-    }
+    copyIntoBundle(hostPath, workspaceRoot, `${SKILL_BUNDLE_ROOT}/${phaseKey}/${basename(hostPath)}`);
     staged.push(dest);
   }
   return staged;

@@ -582,7 +582,7 @@ describe("stageSkillBundle", () => {
       const ws = join(tmp, "workspace");
       mkdirSync(ws, { recursive: true });
 
-      const staged = stageSkillBundle(ws, "reviewer", [src], "copy");
+      const staged = stageSkillBundle(ws, "reviewer", [src]);
 
       const bundle = join(ws, ".lastlight-skills", "reviewer", "pr-review");
       expect(staged).toEqual([bundle]);
@@ -599,11 +599,11 @@ describe("stageSkillBundle", () => {
       const ws = join(tmp, "workspace");
       mkdirSync(ws, { recursive: true });
 
-      stageSkillBundle(ws, "architect", [src], "copy");
-      stageSkillBundle(ws, "executor", [src], "copy");
+      stageSkillBundle(ws, "architect", [src]);
+      stageSkillBundle(ws, "executor", [src]);
       // Re-staging architect must not disturb executor's bundle — the
       // isolation that makes parallel phases in one workspace safe.
-      stageSkillBundle(ws, "architect", [src], "copy");
+      stageSkillBundle(ws, "architect", [src]);
 
       const skillsRoot = join(ws, ".lastlight-skills");
       expect(readdirSync(skillsRoot).sort()).toEqual(["architect", "executor"]);
@@ -620,27 +620,11 @@ describe("stageSkillBundle", () => {
       const ws = join(tmp, "workspace");
       mkdirSync(ws, { recursive: true });
 
-      stageSkillBundle(ws, "triage", [src], "copy");
-      const cleared = stageSkillBundle(ws, "triage", [], "copy");
+      stageSkillBundle(ws, "triage", [src]);
+      const cleared = stageSkillBundle(ws, "triage", []);
 
       expect(cleared).toBeUndefined();
       expect(existsSync(join(ws, ".lastlight-skills", "triage"))).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("symlinks the skill dir in symlink mode (gondolin/none)", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "skillbundle-"));
-    try {
-      const src = makeSkillSource(join(tmp, "sources"), "explore");
-      const ws = join(tmp, "workspace");
-      mkdirSync(ws, { recursive: true });
-
-      const staged = stageSkillBundle(ws, "read_context", [src], "symlink");
-      expect(staged).toHaveLength(1);
-      expect(lstatSync(staged![0]).isSymbolicLink()).toBe(true);
-      expect(existsSync(join(staged![0], "SKILL.md"))).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
