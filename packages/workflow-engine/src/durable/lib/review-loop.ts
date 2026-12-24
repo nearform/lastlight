@@ -27,9 +27,13 @@
  * no `VERDICT:` marker recovers its verdict from `reviewer-verdict.md` when
  * the app wires a reader (the YAML loop's `verdictReader`).
  *
- * A review or re-review turn that still failed (a hard failure, or a soft one
- * with no verdict to recover) is run once more (`<review step>_retry`): a
- * provider error or a timeout is often transient. If that fails too, the loop
+ * A review or re-review turn that didn't complete (it failed, even after the
+ * file fallback, or it ended without a verdict: no marker, nothing the loose
+ * parse reads as one, no verdict file it wrote) is run once more
+ * (`<review step>_retry`): a provider error or a timeout is often transient.
+ * The retry is told why the attempt failed (the error, capped, or that it gave
+ * no verdict), never what it decided, so it can learn from the failure but
+ * reviews afresh. If that fails too, the loop
  * ends with `reviewIncomplete` (#655): its row failed, no phase-history entry,
  * no fix. A failed turn's output is not a review, and reading a verdict from
  * it turned a crashed reviewer into REQUEST_CHANGES (a fix cycle on findings
@@ -38,7 +42,7 @@
  * REQUEST_CHANGES and fixed as ever.
  */
 
-import { parseReviewerVerdict, type ReviewerVerdict } from "../../core/verdict.js";
+import { hasReviewerVerdict, parseReviewerVerdict, type ReviewerVerdict } from "../../core/verdict.js";
 import type { AgentResult, AgentStepOptions, NotifyMeta, WorkflowContext } from "../context.js";
 import type { Json } from "../step.js";
 
@@ -102,6 +106,19 @@ export async function reviewLoop(ctx: WorkflowContext<unknown>, opts: ReviewLoop
     ...(review ? { verdictFallback: true } : {}),
     ...(step ? { deferPhaseRecord: true } : {}),
   });
+  /** A review turn that gave a verdict: it succeeded and its output carries one (#655). */
+  const completed = (r: AgentResult) => r.success && hasReviewerVerdict(r.output);
+  /**
+   * The retry of a review that didn't complete: the same options, plus a note
+   * on why the attempt failed (not what it said, so it reviews afresh).
+   */
+  const retry = (o: AgentStepOptions, failed: AgentResult): AgentStepOptions => ({
+    ...o,
+    appendPrompt: async (env) => {
+      const own = o.appendPrompt ? await o.appendPrompt(env) : "";
+      return [own, retryNote(failed)].filter(Boolean).join("\n\n");
+    },
+  });
   /** The checklist row of cycle `c`'s review: the step itself, then `<step>_recheck_<c-1>`. */
   const reviewKey = (c: number) => (c === 1 ? step! : `${step}_recheck_${c - 1}`);
   const note = (key: string, message: string, vars: Record<string, Json>, meta?: NotifyMeta) =>
@@ -109,10 +126,10 @@ export async function reviewLoop(ctx: WorkflowContext<unknown>, opts: ReviewLoop
 
   if (step) await ctx.notify(`${opts.name}:cycle-start:1`, opts.messages?.cycleStart ?? "", { cycle: 1, maxCycles: max }, { step, status: "running" });
   let review = await ctx.agent(opts.name, turn(opts.review, true));
-  if (!review.success) review = await ctx.agent(`${opts.name}_retry`, turn(opts.review, true));
+  if (!completed(review)) review = await ctx.agent(`${opts.name}_retry`, retry(turn(opts.review, true), review));
   for (let cycle = 1; ; cycle++) {
     const rowKey = step ? reviewKey(cycle) : "";
-    if (!review.success) {
+    if (!completed(review)) {
       await note(`${opts.name}:review-incomplete:${cycle}`, opts.messages?.reviewIncomplete ?? "Reviewer couldn't finish", { cycle, maxCycles: max }, {
         step: rowKey,
         status: "failed",
@@ -177,6 +194,24 @@ export async function reviewLoop(ctx: WorkflowContext<unknown>, opts: ReviewLoop
     }
     const reReview = turn({ ...opts.reReview, vars: { ...opts.reReview.vars, fixCycle: cycle } }, true);
     review = await ctx.agent(`${opts.name}_recheck_${cycle}`, reReview);
-    if (!review.success) review = await ctx.agent(`${opts.name}_recheck_${cycle}_retry`, reReview);
+    if (!completed(review)) review = await ctx.agent(`${opts.name}_recheck_${cycle}_retry`, retry(reReview, review));
   }
+}
+
+/** Most of a failed attempt's error a retry is told. */
+const RETRY_REASON_MAX = 300;
+
+/**
+ * What a review's retry is told about the attempt that didn't complete: why
+ * (its error, capped, or that it gave no verdict), never its output.
+ */
+export function retryNote(failed: Pick<AgentResult, "success" | "error" | "stopReason">): string {
+  const raw = failed.success ? "" : (failed.error || failed.stopReason || "").replace(/\s+/g, " ").trim();
+  const capped = raw.length > RETRY_REASON_MAX ? `${raw.slice(0, RETRY_REASON_MAX)}…` : raw;
+  const why = failed.success ? "it ended without a verdict (no `VERDICT:` line)" : capped ? `it failed: ${capped}` : "it failed";
+  return [
+    `NOTE: a previous attempt at this review didn't complete — ${why}.`,
+    "Review from scratch: don't rely on anything that attempt may have left. If a reviewer-verdict.md is already there, it may be from that attempt, so write it fresh.",
+    "End with the VERDICT line your instructions ask for.",
+  ].join(" ");
 }

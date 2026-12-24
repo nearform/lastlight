@@ -73,7 +73,8 @@ describe("reviewer-verdict.md fallback (repo mode)", () => {
 
   it("reads a regular verdict file", () => {
     writeFileSync(join(issueDir, "reviewer-verdict.md"), "VERDICT: REQUEST_CHANGES\n");
-    expect(read()).toMatchObject({ verdict: "REQUEST_CHANGES", viaFallback: false });
+    // With the file's text, so the step can tell a file the turn wrote from one it found (#655).
+    expect(read()).toEqual({ verdict: "REQUEST_CHANGES", viaFallback: false, text: "VERDICT: REQUEST_CHANGES\n" });
   });
 
   it("refuses a symlinked verdict file", () => {

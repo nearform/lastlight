@@ -429,10 +429,16 @@ fenced code blocks and `>` quotes (`parseReviewerVerdict`,
 `packages/workflow-engine/src/core/verdict.ts`), so an echoed or superseded
 marker is never the verdict.
 Every review sets `verdictFallback`, so a soft turn with no marker recovers
-its verdict from `reviewer-verdict.md`. A review or re-review turn that still
-failed (a hard failure, or a soft one with no verdict to recover) is not read
-for a verdict: it is run once more (`<review step>_retry`, since a provider
-error or timeout is often transient), and if that fails too the loop stops
+its verdict from `reviewer-verdict.md`, but only a file the turn wrote: the
+step reads the file before the turn too, and one whose text is unchanged is
+an earlier attempt's or cycle's verdict, not recovered. A review or re-review
+turn that didn't complete (it failed, even after that fallback, or it ended
+cleanly without a verdict: no marker and nothing the loose parse reads as one,
+`hasReviewerVerdict`) is not read for a verdict: it is run once more
+(`<review step>_retry`, since a provider error or timeout is often transient),
+its prompt told why the attempt didn't complete (the error, capped, or the
+missing verdict; `retryNote`) but never what it said, so it learns from the
+failure and still reviews afresh. If that fails too the loop stops
 with `reviewIncomplete` (#655), its row failed with
 `messages.reviewIncomplete`, no phase-history entry and no fix. (Before, the
 failed turn read as REQUEST_CHANGES: a fix cycle on findings nobody made,

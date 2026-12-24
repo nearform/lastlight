@@ -307,5 +307,11 @@ export const noopLogger: LoggerPort = {
  * path), which is safe.
  */
 export interface VerdictArtifactReader {
-  read(input: { config: ExecutorConfig; repo: string; issueDir: string; taskId: string }): ParsedVerdict | undefined;
+  /**
+   * The verdict the file carries, or undefined. `text` is the file's raw
+   * text: the step reads the file before the turn as well, and recovers a
+   * verdict only from a file the turn changed, never one left by an earlier
+   * attempt or cycle (#655).
+   */
+  read(input: { config: ExecutorConfig; repo: string; issueDir: string; taskId: string }): (ParsedVerdict & { text?: string }) | undefined;
 }

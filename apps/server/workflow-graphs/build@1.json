@@ -1377,9 +1377,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 110,
+              "line": 127,
               "column": 7,
-              "endLine": 110,
+              "endLine": 127,
               "endColumn": 11
             },
             "subgraph": "s42"
@@ -1399,9 +1399,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 110,
+              "line": 127,
               "column": 19,
-              "endLine": 110,
+              "endLine": 127,
               "endColumn": 151
             },
             "subgraph": "s42"
@@ -1421,9 +1421,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 111,
+              "line": 128,
               "column": 22,
-              "endLine": 111,
+              "endLine": 128,
               "endColumn": 67
             },
             "subgraph": "s42"
@@ -1434,10 +1434,10 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 112,
+              "line": 129,
               "column": 7,
-              "endLine": 112,
-              "endColumn": 22
+              "endLine": 129,
+              "endColumn": 25
             },
             "subgraph": "s42"
           },
@@ -1456,10 +1456,10 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 112,
-              "column": 39,
-              "endLine": 112,
-              "endColumn": 95
+              "line": 129,
+              "column": 42,
+              "endLine": 129,
+              "endColumn": 113
             },
             "subgraph": "s42"
           },
@@ -1469,9 +1469,9 @@
             "label": "for (let cycle = 1; ; cycle++)",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 113,
+              "line": 130,
               "column": 3,
-              "endLine": 181,
+              "endLine": 198,
               "endColumn": 4
             },
             "subgraph": "s42"
@@ -1482,10 +1482,10 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 115,
+              "line": 132,
               "column": 9,
-              "endLine": 115,
-              "endColumn": 24
+              "endLine": 132,
+              "endColumn": 27
             },
             "subgraph": "s42"
           },
@@ -1504,9 +1504,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 108,
+              "line": 125,
               "column": 5,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             },
             "subgraph": "s43"
@@ -1517,9 +1517,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 132,
+              "line": 149,
               "column": 9,
-              "endLine": 132,
+              "endLine": 149,
               "endColumn": 31
             },
             "subgraph": "s42"
@@ -1539,9 +1539,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 108,
+              "line": 125,
               "column": 5,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             },
             "subgraph": "s44"
@@ -1552,9 +1552,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 136,
+              "line": 153,
               "column": 9,
-              "endLine": 136,
+              "endLine": 153,
               "endColumn": 20
             },
             "subgraph": "s42"
@@ -1574,9 +1574,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 108,
+              "line": 125,
               "column": 5,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             },
             "subgraph": "s45"
@@ -1587,9 +1587,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 140,
+              "line": 157,
               "column": 11,
-              "endLine": 140,
+              "endLine": 157,
               "endColumn": 47
             },
             "subgraph": "s42"
@@ -1609,9 +1609,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 140,
+              "line": 157,
               "column": 55,
-              "endLine": 140,
+              "endLine": 157,
               "endColumn": 112
             },
             "subgraph": "s42"
@@ -1622,9 +1622,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 145,
+              "line": 162,
               "column": 9,
-              "endLine": 145,
+              "endLine": 162,
               "endColumn": 13
             },
             "subgraph": "s42"
@@ -1644,9 +1644,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 145,
+              "line": 162,
               "column": 21,
-              "endLine": 145,
+              "endLine": 162,
               "endColumn": 115
             },
             "subgraph": "s42"
@@ -1657,9 +1657,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 146,
+              "line": 163,
               "column": 9,
-              "endLine": 146,
+              "endLine": 163,
               "endColumn": 26
             },
             "subgraph": "s42"
@@ -1679,9 +1679,9 @@
             "callee": "ctx.approval",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 147,
+              "line": 164,
               "column": 30,
-              "endLine": 153,
+              "endLine": 170,
               "endColumn": 9
             },
             "subgraph": "s42"
@@ -1692,9 +1692,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 154,
+              "line": 171,
               "column": 11,
-              "endLine": 154,
+              "endLine": 171,
               "endColumn": 29
             },
             "subgraph": "s42"
@@ -1714,9 +1714,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 108,
+              "line": 125,
               "column": 5,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             },
             "subgraph": "s46"
@@ -1727,9 +1727,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 158,
+              "line": 175,
               "column": 9,
-              "endLine": 158,
+              "endLine": 175,
               "endColumn": 13
             },
             "subgraph": "s42"
@@ -1749,9 +1749,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 159,
+              "line": 176,
               "column": 13,
-              "endLine": 163,
+              "endLine": 180,
               "endColumn": 9
             },
             "subgraph": "s42"
@@ -1771,9 +1771,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 165,
+              "line": 182,
               "column": 23,
-              "endLine": 165,
+              "endLine": 182,
               "endColumn": 136
             },
             "subgraph": "s42"
@@ -1784,9 +1784,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 166,
+              "line": 183,
               "column": 9,
-              "endLine": 166,
+              "endLine": 183,
               "endColumn": 21
             },
             "subgraph": "s42"
@@ -1806,9 +1806,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 108,
+              "line": 125,
               "column": 5,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             },
             "subgraph": "s47"
@@ -1819,9 +1819,9 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 170,
+              "line": 187,
               "column": 9,
-              "endLine": 170,
+              "endLine": 187,
               "endColumn": 13
             },
             "subgraph": "s42"
@@ -1841,9 +1841,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 171,
+              "line": 188,
               "column": 13,
-              "endLine": 171,
+              "endLine": 188,
               "endColumn": 120
             },
             "subgraph": "s42"
@@ -1863,9 +1863,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 172,
+              "line": 189,
               "column": 13,
-              "endLine": 176,
+              "endLine": 193,
               "endColumn": 9
             },
             "subgraph": "s42"
@@ -1885,9 +1885,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 179,
+              "line": 196,
               "column": 20,
-              "endLine": 179,
+              "endLine": 196,
               "endColumn": 72
             },
             "subgraph": "s42"
@@ -1898,10 +1898,10 @@
             "label": "if",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 180,
+              "line": 197,
               "column": 9,
-              "endLine": 180,
-              "endColumn": 24
+              "endLine": 197,
+              "endColumn": 27
             },
             "subgraph": "s42"
           },
@@ -1920,10 +1920,10 @@
             "callee": "ctx.agent",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 180,
-              "column": 41,
-              "endLine": 180,
-              "endColumn": 99
+              "line": 197,
+              "column": 44,
+              "endLine": 197,
+              "endColumn": 117
             },
             "subgraph": "s42"
           },
@@ -2737,7 +2737,7 @@
             "from": "n78",
             "to": "n79",
             "kind": "branch",
-            "label": "!review.success"
+            "label": "!completed(review)"
           },
           {
             "from": "n79",
@@ -2748,7 +2748,7 @@
             "from": "n78",
             "to": "n80",
             "kind": "branch",
-            "label": "review.success"
+            "label": "completed(review)"
           },
           {
             "from": "n80",
@@ -2759,13 +2759,13 @@
             "from": "n81",
             "to": "n82",
             "kind": "branch",
-            "label": "!review.success"
+            "label": "!completed(review)"
           },
           {
             "from": "n81",
             "to": "n83",
             "kind": "branch",
-            "label": "review.success"
+            "label": "completed(review)"
           },
           {
             "from": "n83",
@@ -2912,7 +2912,7 @@
             "from": "n104",
             "to": "n105",
             "kind": "branch",
-            "label": "!review.success"
+            "label": "!completed(review)"
           },
           {
             "from": "n105",
@@ -2923,7 +2923,7 @@
             "from": "n104",
             "to": "n80",
             "kind": "back",
-            "label": "review.success"
+            "label": "completed(review)"
           },
           {
             "from": "n82",
@@ -3932,9 +3932,9 @@
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 94,
+              "line": 98,
               "column": 1,
-              "endLine": 182,
+              "endLine": 199,
               "endColumn": 2
             }
           },
@@ -3945,16 +3945,16 @@
             "parent": "s42",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 116,
+              "line": 133,
               "column": 13,
-              "endLine": 119,
+              "endLine": 136,
               "endColumn": 9
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 107,
+              "line": 124,
               "column": 16,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             }
           },
@@ -3965,16 +3965,16 @@
             "parent": "s42",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 133,
+              "line": 150,
               "column": 13,
-              "endLine": 133,
+              "endLine": 150,
               "endColumn": 152
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 107,
+              "line": 124,
               "column": 16,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             }
           },
@@ -3985,16 +3985,16 @@
             "parent": "s42",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 139,
+              "line": 156,
               "column": 13,
-              "endLine": 139,
+              "endLine": 156,
               "endColumn": 113
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 107,
+              "line": 124,
               "column": 16,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             }
           },
@@ -4005,16 +4005,16 @@
             "parent": "s42",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 156,
+              "line": 173,
               "column": 11,
-              "endLine": 156,
+              "endLine": 173,
               "endColumn": 160
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 107,
+              "line": 124,
               "column": 16,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             }
           },
@@ -4025,16 +4025,16 @@
             "parent": "s42",
             "span": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 167,
+              "line": 184,
               "column": 13,
-              "endLine": 167,
+              "endLine": 184,
               "endColumn": 158
             },
             "definition": {
               "file": "../../packages/workflow-engine/src/durable/lib/review-loop.ts",
-              "line": 107,
+              "line": 124,
               "column": 16,
-              "endLine": 108,
+              "endLine": 125,
               "endColumn": 60
             }
           },

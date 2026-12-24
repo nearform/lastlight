@@ -59,3 +59,16 @@ export function parseReviewerVerdict(output: string): ParsedVerdict {
     viaFallback: true,
   };
 }
+
+/**
+ * Whether `output` gives a verdict at all: the marker, or what
+ * {@link parseReviewerVerdict}'s loose fallback reads as one (a
+ * `REQUEST_CHANGES` anywhere, or `APPROVED` at the start). Without one, that
+ * parse defaults to REQUEST_CHANGES, which is no verdict but looks like one:
+ * the review loop treats such a turn as a review that didn't complete (#655).
+ */
+export function hasReviewerVerdict(output: string): boolean {
+  if (lastMarker(output)) return true;
+  const upper = output.toUpperCase();
+  return /\bREQUEST_CHANGES\b/.test(upper) || /^APPROVED\b/.test(upper);
+}
