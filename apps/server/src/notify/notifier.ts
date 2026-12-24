@@ -27,6 +27,16 @@ import { logger } from "../logging/logger.js";
 
 const log = logger("notifier");
 
+/** What {@link ProgressNotifier.deliver} did with a note, per transport. */
+export interface NoteDelivery {
+  /** Transports the note went to (0 for an empty note, or none to send to). */
+  attempted: number;
+  /** Transports that took it. */
+  delivered: number;
+  /** What the others threw. */
+  errors: unknown[];
+}
+
 export class ProgressNotifier implements ProgressReporter {
   private model: ProgressModel | null = null;
   private readonly transports: NotifierTransport[];
@@ -116,19 +126,43 @@ export class ProgressNotifier implements ProgressReporter {
   }
 
   noteApproval(markdown: string, meta: ApprovalNoteMeta): Promise<void> {
-    return this.enqueue(async () => {
-      if (!markdown.trim() || this.transports.length === 0) return;
+    return this.deliver(markdown, meta).then(() => undefined);
+  }
+
+  /**
+   * {@link note} (or, with `approval`, {@link noteApproval}) that says what
+   * happened: how many transports took the note and what the others threw.
+   * Still best effort per transport, each failure logged. For a message that
+   * must reach someone, such as a gate's (#635), where the caller retries or
+   * falls back.
+   */
+  deliver(markdown: string, approval?: ApprovalNoteMeta): Promise<NoteDelivery> {
+    const op = async (): Promise<NoteDelivery> => {
+      const result: NoteDelivery = { attempted: 0, delivered: 0, errors: [] };
+      if (!markdown.trim()) return result;
+      result.attempted = this.transports.length;
       await Promise.all(
         this.transports.map((t) =>
           // Rich surfaces render interactive controls; the rest post plain text.
-          (t.noteApproval ? t.noteApproval(markdown, meta) : t.note(markdown)).catch(
+          (approval && t.noteApproval ? t.noteApproval(markdown, approval) : t.note(markdown)).then(
+            () => {
+              result.delivered += 1;
+            },
             (err: unknown) => {
-              log.warn("noteApproval failed", { err });
+              log.warn(approval ? "noteApproval failed" : "note failed", { err });
+              result.errors.push(err);
             },
           ),
         ),
       );
-    });
+      return result;
+    };
+    const p = this.chain.then(op, op);
+    this.chain = p.then(
+      () => undefined,
+      () => undefined,
+    );
+    return p;
   }
 
   noteTerminal(markdown: string): Promise<void> {

@@ -92,6 +92,13 @@
       "when": 1797294858147,
       "tag": "0012_usage_gate_overrides",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798040566687,
+      "tag": "0013_soft_gladiator",
+      "breakpoints": true
     }
   ]
 }

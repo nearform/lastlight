@@ -42,7 +42,7 @@
 
 import type { LoggerPort, StepStatus } from "lastlight-workflow-engine";
 import type { Json, NotifyMeta, WorkflowDefinition } from "lastlight-workflow-engine/durable";
-import { ProgressNotifier, type NotifierState, type ProgressModel } from "../../notify/index.js";
+import { ProgressNotifier, type NoteDelivery, type NotifierState, type ProgressModel } from "../../notify/index.js";
 import { progressModelFor, runDashboardUrl, setStep, upsertBefore } from "../../notify/model.js";
 import { collapseDetail } from "../../notify/render.js";
 import { notifierHandleSaver, transportFor, type TransportDeps } from "../../notify/transport-for.js";
@@ -72,6 +72,13 @@ export interface DurableChecklist {
    * checklist surface, a plain post.
    */
   noteApproval(run: WorkflowRun, def: WorkflowDefinition, message: string): Promise<void>;
+  /**
+   * A message that must reach someone (a gate's, #635): a note beside the
+   * checklist (`approval`: as {@link noteApproval}), or a plain post without
+   * one, saying what happened instead of only logging a failure. No surface to
+   * post to at all is `attempted: 0`.
+   */
+  deliver(run: WorkflowRun, def: WorkflowDefinition, message: string, approval: boolean): Promise<NoteDelivery>;
   /** The run ended (`succeeded` / `failed`): fail what was running or awaiting a gate, then the completion ping. */
   finish(run: WorkflowRun, def: WorkflowDefinition, outcome: { status: "succeeded" | "failed"; prNumber?: number }): Promise<void>;
   /** Drop a run's cached surface (a cancelled run). */
@@ -237,6 +244,34 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
       const p = surface.chain.then(() => surface.notifier.noteApproval(message, { workflowRunId: run.id }));
       surface.chain = p.catch((err: unknown) => log.warn("checklist approval note failed", { runId: run.id, err }));
       await surface.chain;
+    },
+
+    async deliver(run, def, message, approval) {
+      if (!message.trim()) return { attempted: 0, delivered: 0, errors: [] };
+      const surface = surfaceOf(run, def);
+      if (!surface) {
+        const { plain } = transportFor(
+          durableRunSubject(run),
+          deps.transport,
+          { workflowName: run.workflowName, runId: () => run.id, log },
+          "dispatch",
+        );
+        if (!plain) return { attempted: 0, delivered: 0, errors: [] };
+        try {
+          await plain.post(message);
+          return { attempted: 1, delivered: 1, errors: [] };
+        } catch (err) {
+          return { attempted: 1, delivered: 0, errors: [err] };
+        }
+      }
+      const p = surface.chain.then(() =>
+        surface.notifier.deliver(message, approval ? { workflowRunId: run.id } : undefined),
+      );
+      surface.chain = p.then(
+        () => undefined,
+        (err: unknown) => log.warn("checklist note failed", { runId: run.id, err }),
+      );
+      return p;
     },
 
     async finish(run, def, outcome) {
