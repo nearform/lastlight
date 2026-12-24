@@ -204,6 +204,7 @@ export const REVIEW_MESSAGES = {
     "**Review: REQUEST_CHANGES** — [reviewer-verdict.md]({{artifactUrl reviewer-verdict.md}}) — fixing issues (cycle {{cycle}}/{{maxCycles}})...",
   fixStart: "**Starting fix loop** (cycle {{cycle}}/{{maxCycles}}) — addressing reviewer feedback...",
   fixFailed: "Fix cycle {{cycle}} failed. Proceeding to PR with known issues.",
+  reviewIncomplete: "**Reviewer couldn't finish** — the review didn't complete (it was retried once), so the change hasn't been reviewed. No PR was opened.",
   maxCycles:
     "**Review: REQUEST_CHANGES** after {{maxCycles}} fix cycles — see [reviewer-verdict.md]({{artifactUrl reviewer-verdict.md}}). Proceeding with remaining issues noted.",
   maxCyclesNote: true,
@@ -403,6 +404,13 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
     messages: REVIEW_MESSAGES,
   });
   if (loop.rejected) return { success: false, summary: `Rejected: ${loop.verdict}` };
+  // A review that didn't complete, even retried, reviewed nothing (#655): no
+  // PR, which in an `on_merge: auto` stage would also ask for auto-merge on
+  // unreviewed code.
+  if (loop.reviewIncomplete) {
+    await phaseNote(ctx, "pr", "skipped");
+    return { success: false, summary: `review didn't complete: ${turnFailed("reviewer", loop.last).summary}` };
+  }
   // `output_var: review`: what the PR prompt renders as `{{review.*}}`.
   const review = { approved: loop.verdict === "APPROVED", cycles: loop.cycles };
 

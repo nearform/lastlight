@@ -29,7 +29,7 @@ const loop = (ctx: Ctx) =>
     fix: { prompt: "fix" },
     maxCycles: ctx.options.maxCycles,
     approvalGate: ctx.options.gate ? { gate: "fix_cycle" } : undefined,
-  }).then((r) => `${r.verdict}:${r.cycles}:${r.rejected}:${r.fixFailed}`);
+  }).then((r) => `${r.verdict}:${r.cycles}:${r.rejected}:${r.fixFailed}${r.reviewIncomplete ? ":review-incomplete" : ""}`);
 
 describe("reviewLoop", () => {
   it("stops at the first APPROVED review", async () => {
@@ -93,6 +93,39 @@ describe("reviewLoop", () => {
     });
     expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:true");
   });
+
+  const crashed = { success: false, output: "", error: "provider 529 overloaded", stopReason: "error_fatal" } as const;
+
+  it("a failed review is retried once; a retry that completes is the review (#655)", async () => {
+    const t = harness(loop, { agents: { reviewer: crashed, reviewer_retry: "VERDICT: APPROVED" } });
+    expect((await t.run()).outcome?.summary).toBe("APPROVED:0:false:false");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_retry"]);
+  });
+
+  it("a review that fails twice stops the loop before any fix: its output is not a review (#655)", async () => {
+    const t = harness(loop, { agents: { reviewer: crashed, reviewer_retry: crashed } });
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:0:false:false:review-incomplete");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_retry"]);
+  });
+
+  it("a failed review whose partial output says APPROVED is still a failure, not an approval (#655)", async () => {
+    const said = { ...crashed, output: "VERDICT: APPROVED" };
+    const t = harness(loop, { agents: { reviewer: said, reviewer_retry: said } });
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:0:false:false:review-incomplete");
+  });
+
+  it("a re-review is retried the same way, and stops the loop when its retry fails too", async () => {
+    const ok = harness(loop, {
+      agents: { reviewer: "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "fixed", reviewer_recheck_1: crashed, reviewer_recheck_1_retry: "VERDICT: APPROVED" },
+    });
+    expect((await ok.run()).outcome?.summary).toBe("APPROVED:1:false:false");
+    expect(ok.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1", "reviewer_recheck_1_retry"]);
+    const t = harness(loop, {
+      agents: { reviewer: "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "fixed", reviewer_recheck_1: crashed, reviewer_recheck_1_retry: crashed },
+    });
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:false:review-incomplete");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1", "reviewer_recheck_1_retry"]);
+  });
 });
 
 describe("reviewLoop with a checklist step (the YAML loop messages)", () => {
@@ -104,6 +137,7 @@ describe("reviewLoop with a checklist step (the YAML loop messages)", () => {
     maxCycles: "gave up after {{maxCycles}}",
     maxCyclesNote: true,
     fixFailed: "fix {{cycle}} failed",
+    reviewIncomplete: "review {{cycle}} incomplete",
   };
   const stepLoop = (ctx: Ctx) =>
     reviewLoop(ctx, {
@@ -142,6 +176,18 @@ describe("reviewLoop with a checklist step (the YAML loop messages)", () => {
     const t = harness(stepLoop, { options: { maxCycles: 1 }, agents: { "reviewer*": "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "fixed" } });
     expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false:false");
     expect(t.notifyCalls.slice(-2)).toEqual([n("gave up after 1", "blocked", "reviewer_recheck_1", { ledger: "phase" }), { message: "gave up after 1" }]);
+  });
+
+  it("a review that didn't complete, retried, marks its row failed with reviewIncomplete and records no phase entry; a re-review its own row", async () => {
+    const t = harness(stepLoop, { agents: { reviewer: { success: false, error: "boom" }, reviewer_retry: { success: false, error: "boom" } } });
+    await t.run();
+    expect(t.notifyCalls).toEqual([n("cycle 1", "running"), n("review 1 incomplete", "failed")]);
+    const r = harness(stepLoop, {
+      agents: { reviewer: "VERDICT: REQUEST_CHANGES", reviewer_fix_1: "fixed", reviewer_recheck_1: { success: false }, reviewer_recheck_1_retry: { success: false } },
+    });
+    await r.run();
+    expect(r.notifyCalls.at(-1)).toEqual(n("review 2 incomplete", "failed", "reviewer_recheck_1"));
+    expect(r.notifyCalls.filter((c) => c.meta?.step === "reviewer_recheck_1" && c.meta.ledger)).toEqual([]);
   });
 
   it("a failed fix marks its row failed with on_fix_failed and records no phase entry", async () => {
@@ -195,15 +241,20 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
     expect(r.reads).toHaveLength(1);
   });
 
-  it("a hard failure is never masked by a (stale) file", async () => {
+  it("a hard failure is never masked by a (stale) file: the loop stops as a failed review (#655)", async () => {
     const r = reader("APPROVED");
     const t = harness(loop, {
       vars,
       services: { verdictReader: r.verdictReader },
-      agents: { reviewer: { success: false, output: "", error: "sandbox died", stopReason: "error_fatal" }, reviewer_fix_1: "ok", reviewer_recheck_1: "VERDICT: APPROVED" },
+      agents: {
+        reviewer: { success: false, output: "", error: "sandbox died", stopReason: "error_fatal" },
+        reviewer_retry: { success: false, output: "", error: "sandbox died", stopReason: "error_fatal" },
+        reviewer_fix_1: "ok",
+        reviewer_recheck_1: "VERDICT: APPROVED",
+      },
     });
-    expect((await t.run()).outcome?.summary).toBe("APPROVED:1:true");
-    expect(t.calls.map((c) => c.step)).toContain("reviewer_fix_1");
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:0:false");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_retry"]);
     expect(r.reads).toEqual([]);
   });
 
@@ -237,7 +288,9 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
         "reviewer_recheck_*": { success: false, output: "", error: "terminated", stopReason: "error_fatal" },
       },
     });
-    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:2:false");
+    // The first re-review that fails twice ends the loop (#655): no second fix.
+    expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1", "reviewer_recheck_1_retry"]);
     expect(r.reads).toEqual([]);
   });
 });

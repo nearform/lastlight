@@ -26,6 +26,16 @@
  * Every review and re-review turn asks for `verdictFallback`: a soft turn with
  * no `VERDICT:` marker recovers its verdict from `reviewer-verdict.md` when
  * the app wires a reader (the YAML loop's `verdictReader`).
+ *
+ * A review or re-review turn that still failed (a hard failure, or a soft one
+ * with no verdict to recover) is run once more (`<review step>_retry`): a
+ * provider error or a timeout is often transient. If that fails too, the loop
+ * ends with `reviewIncomplete` (#655): its row failed, no phase-history entry,
+ * no fix. A failed turn's output is not a review, and reading a verdict from
+ * it turned a crashed reviewer into REQUEST_CHANGES (a fix cycle on findings
+ * nobody made, whose next re-review happened to act as the retry) or, by
+ * chance, into APPROVED. A review that FINISHED and found problems is
+ * REQUEST_CHANGES and fixed as ever.
  */
 
 import { parseReviewerVerdict, type ReviewerVerdict } from "../../core/verdict.js";
@@ -58,6 +68,8 @@ export interface ReviewLoopOptions {
     /** With `step`, also posted as a note beside the checklist (the YAML `alsoNote`). */
     maxCyclesNote?: boolean;
     fixFailed?: string;
+    /** A review or re-review turn failed, and so did its retry (#655), rendered with `{ cycle, maxCycles }`. */
+    reviewIncomplete?: string;
   };
 }
 
@@ -69,6 +81,13 @@ export interface ReviewLoopResult {
   rejected: boolean;
   /** True when a fix turn failed and the loop stopped. */
   fixFailed: boolean;
+  /**
+   * True when a review or re-review turn failed, and so did its retry, and the
+   * loop stopped (#655): the review didn't complete, so `verdict` is
+   * REQUEST_CHANGES and `last` is the failed retry (its `error` says why). Not
+   * a review that found problems: that's a REQUEST_CHANGES verdict.
+   */
+  reviewIncomplete: boolean;
   last: AgentResult;
 }
 
@@ -90,17 +109,26 @@ export async function reviewLoop(ctx: WorkflowContext<unknown>, opts: ReviewLoop
 
   if (step) await ctx.notify(`${opts.name}:cycle-start:1`, opts.messages?.cycleStart ?? "", { cycle: 1, maxCycles: max }, { step, status: "running" });
   let review = await ctx.agent(opts.name, turn(opts.review, true));
+  if (!review.success) review = await ctx.agent(`${opts.name}_retry`, turn(opts.review, true));
   for (let cycle = 1; ; cycle++) {
+    const rowKey = step ? reviewKey(cycle) : "";
+    if (!review.success) {
+      await note(`${opts.name}:review-incomplete:${cycle}`, opts.messages?.reviewIncomplete ?? "Reviewer couldn't finish", { cycle, maxCycles: max }, {
+        step: rowKey,
+        status: "failed",
+      });
+      return { verdict: "REQUEST_CHANGES", cycles: cycle - 1, rejected: false, fixFailed: false, reviewIncomplete: true, last: review };
+    }
     const { verdict } = parseReviewerVerdict(review.output);
     const done = (extra: Partial<ReviewLoopResult> = {}): ReviewLoopResult => ({
       verdict,
       cycles: cycle - 1,
       rejected: false,
       fixFailed: false,
+      reviewIncomplete: false,
       last: review,
       ...extra,
     });
-    const rowKey = step ? reviewKey(cycle) : "";
     if (verdict === "APPROVED") {
       await note(`${opts.name}:approved:${cycle}`, opts.messages?.approved ?? "Approved", { cycle }, { step: rowKey, status: "done", ledger: "phase" });
       return done();
@@ -147,6 +175,8 @@ export async function reviewLoop(ctx: WorkflowContext<unknown>, opts: ReviewLoop
         insert: { label: `${opts.stepLabel ?? step} (cycle ${cycle + 1})` },
       });
     }
-    review = await ctx.agent(`${opts.name}_recheck_${cycle}`, turn({ ...opts.reReview, vars: { ...opts.reReview.vars, fixCycle: cycle } }, true));
+    const reReview = turn({ ...opts.reReview, vars: { ...opts.reReview.vars, fixCycle: cycle } }, true);
+    review = await ctx.agent(`${opts.name}_recheck_${cycle}`, reReview);
+    if (!review.success) review = await ctx.agent(`${opts.name}_recheck_${cycle}_retry`, reReview);
   }
 }

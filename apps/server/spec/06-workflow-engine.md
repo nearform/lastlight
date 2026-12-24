@@ -429,7 +429,17 @@ fenced code blocks and `>` quotes (`parseReviewerVerdict`,
 `packages/workflow-engine/src/core/verdict.ts`), so an echoed or superseded
 marker is never the verdict.
 Every review sets `verdictFallback`, so a soft turn with no marker recovers
-its verdict from `reviewer-verdict.md`. With `step` the loop drives the
+its verdict from `reviewer-verdict.md`. A review or re-review turn that still
+failed (a hard failure, or a soft one with no verdict to recover) is not read
+for a verdict: it is run once more (`<review step>_retry`, since a provider
+error or timeout is often transient), and if that fails too the loop stops
+with `reviewIncomplete` (#655), its row failed with
+`messages.reviewIncomplete`, no phase-history entry and no fix. (Before, the
+failed turn read as REQUEST_CHANGES: a fix cycle on findings nobody made,
+whose next re-review happened to act as the retry.) A review that finished
+and found problems is REQUEST_CHANGES, fixed as ever. `build` then fails
+the run without opening the PR, since nothing was reviewed (and in an
+`on_merge: auto` stage the PR would ask for auto-merge). With `step` the loop drives the
 checklist, inserting one row per fix and re-review.
 
 **`iterate(ctx, opts)`** (`…/durable/lib/iterate.ts`) — run an agent up to
