@@ -2396,11 +2396,15 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     throw new Error('guard exploded');
   });
 
-  it('a throwing guard skips only its own workflow; the others still route', async () => {
+  it('a throwing guard skips only its own workflow; the others still route, and the result names the one dropped (#641)', async () => {
     useCatalog({ extra: [extra('audit', [{ event: 'pr.opened', guard: boom }])] });
     const routing = await routeEventRaw(makeEnvelope({ type: 'pr.opened', prNumber: 4, issueNumber: 4 }));
     expect(routing.action).toBe('handlers');
     if (routing.action === 'handlers') expect(routing.routes.map((r) => r.handler)).toEqual(['pr-review']);
+    expect(routing.guardFailures).toEqual(['audit']);
+    // No guard threw: no field at all.
+    useCatalog({ extra: [extra('audit', [{ event: 'pr.opened' }])] });
+    expect((await routeEventRaw(makeEnvelope({ type: 'pr.opened', prNumber: 4, issueNumber: 4 }))).guardFailures).toBeUndefined();
   });
 
   it('a throwing guard alone is an ignore naming the guard', async () => {
@@ -2408,6 +2412,7 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     const routing = await routeEventRaw(makeEnvelope({ type: 'issue.labeled', issueNumber: 4, addedLabel: 'x' }));
     expect(routing.action).toBe('ignore');
     if (routing.action === 'ignore') expect(routing.reason.split('; ')).toContain('guard boom failed');
+    expect(routing.guardFailures).toEqual(['audit']);
   });
 
   // #641: a request whose workflow's guard threw is answered honestly, never by another workflow.
@@ -2419,7 +2424,7 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     const routing = await routeEventRaw(
       makeEnvelope({ type: 'comment.created', body: '@last-light deploy this', authorAssociation: 'OWNER', issueNumber: 6 }),
     );
-    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY, guardFailures: ['deployer'] });
     // The guard working, the same request routes to its workflow; the fallback still takes what isn't deploy.
     useCatalog({ extra: [extra('deployer', [{ intent: 'deploy', in: ['issue'] }]), catchAll(['issue'])] });
     const ok = await routeEventRaw(
@@ -2433,14 +2438,14 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     const routing = await routeEventRaw(
       makeEnvelope({ type: 'comment.created', body: '@last-light zap it', authorAssociation: 'OWNER', issueNumber: 6 }),
     );
-    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY, guardFailures: ['zapper'] });
   });
 
   it('a Slack request whose guard throws gets the honest reply, not a chat answer', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'deploy', repo: 'cliftonc/drizzle-cube' });
     useCatalog({ extra: [extra('deployer', [{ intent: 'deploy', in: ['slack'], guard: boom }])] });
     const routing = await routeEventRaw(makeEnvelope({ type: 'message', body: 'deploy cliftonc/drizzle-cube' }));
-    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY, guardFailures: ['deployer'] });
   });
 
   it('a Jira request whose guard throws gets the honest reply, not "isn\'t available from Jira yet"', async () => {
@@ -2459,7 +2464,7 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
       }),
       { db: { approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) }, runs: { activeForTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] },
     );
-    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY, guardFailures: ['deployer'] });
   });
 
   it("a mention-path reply survives a comment event matcher's route", async () => {

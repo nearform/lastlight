@@ -70,7 +70,10 @@ available from Jira yet") never answers it as something it wasn't, and the
 person is told `GUARD_FAILED_REPLY` ("I couldn't start that just now. Please
 try again in a moment."), where a command used to be ignored silently.
 Workflows reacting to the same event for their own reasons (`event:` matchers)
-are unaffected.
+are unaffected. Every routing names the workflows whose guard threw on the way
+(`Routing.guardFailures`, on any action), so a dropped workflow is visible even
+when others still routed, to a caller and to a test (a test fake missing a
+lookup once silently changed what a router test expected).
 
 **Every matching workflow runs.** The router first applies the global gates
 (the hold, the reply gates, Jira's managed-repo gate, the mention and

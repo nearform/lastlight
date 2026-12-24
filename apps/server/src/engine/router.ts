@@ -53,7 +53,7 @@ export interface HandlerRoute {
  * and whose guard lets it runs, so `handlers` carries one route per workflow,
  * in catalog name order. The router itself performs no side effects.
  */
-export type Routing =
+export type Routing = (
   | {
       action: "handlers";
       routes: HandlerRoute[];
@@ -69,7 +69,17 @@ export type Routing =
    * it when the bot already posted the reply with that key there (#534).
    */
   | { action: "reply"; message: string; once?: string }
-  | { action: "ignore"; reason: string };
+  | { action: "ignore"; reason: string }
+) & {
+  /**
+   * The workflows whose trigger guard threw while routing this event, on any
+   * action (#641). A request one of them would have taken is answered with
+   * {@link GUARD_FAILED_REPLY}; an event matcher's failure is otherwise only
+   * here and in the log, so a test (or a caller) can see that a workflow was
+   * dropped, not just which ones ran.
+   */
+  guardFailures?: string[];
+};
 
 /**
  * The single-handler shorthand: what a caller that forces one handler (the
@@ -247,6 +257,8 @@ interface Scope {
    * workflow runs at most once per event however many of its matchers fit.
    */
   ran: Set<string>;
+  /** Every workflow whose guard threw in this routing, for `Routing.guardFailures` (#641). */
+  failedGuards: string[];
 }
 
 /** What evaluating a set of candidates produced. */
@@ -310,6 +322,7 @@ async function evaluate(
       });
       out.skips.push(`guard ${guard?.guardName ?? "(unnamed)"} failed`);
       out.failed = [...(out.failed ?? []), c.workflow.name];
+      scope.failedGuards.push(c.workflow.name);
       continue;
     }
     if ("reply" in verdict) {
@@ -404,7 +417,9 @@ function decide(e: Evaluation, none: string): Routing {
 
 const noneReacts = (type: string) => `no workflow reacts to ${type}`;
 
-function logRouting(envelope: EventEnvelope, routing: Routing): Routing {
+/** The routing as returned: with the guards that threw on the way (`guardFailures`), and logged. */
+function logRouting(envelope: EventEnvelope, routed: Routing, scope: Scope): Routing {
+  const routing: Routing = scope.failedGuards.length ? { ...routed, guardFailures: [...new Set(scope.failedGuards)] } : routed;
   if (routing.action === "handlers") {
     log.info("Event routed", {
       type: envelope.type,
@@ -443,6 +458,7 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
     defs,
     deps,
     ran: new Set(),
+    failedGuards: [],
     catalog: guardCatalog(defs),
     facts: createEventFacts(envelope, {
       issueIntent: classifyIssueIntent,
@@ -452,12 +468,12 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
 
   switch (envelope.type) {
     case "comment.created":
-      return logRouting(envelope, await routeComment(scope, bot));
+      return logRouting(envelope, await routeComment(scope, bot), scope);
     case "message":
-      return logRouting(envelope, await routeMessage(scope));
+      return logRouting(envelope, await routeMessage(scope), scope);
     case "ticket.labeled":
     case "ticket.comment":
-      return logRouting(envelope, await routeJiraTicket(scope));
+      return logRouting(envelope, await routeJiraTicket(scope), scope);
     case "pr_review.submitted":
     case "pr_review_comment.created":
       return { action: "ignore", reason: "PR review events not yet handled" };
@@ -471,7 +487,7 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
     candidates(defs, { kind: "event", type, addedLabel: envelope.addedLabel }),
   );
   const e = await evaluate(scope, cands, {}, () => eventContext(envelope));
-  return logRouting(envelope, decide({ ...e, skips: [...skips, ...e.skips] }, noneReacts(type)));
+  return logRouting(envelope, decide({ ...e, skips: [...skips, ...e.skips] }, noneReacts(type)), scope);
 }
 
 const LABEL_EVENT_TYPES: ReadonlySet<string> = new Set(["issue.labeled", "pr.labeled"]);
