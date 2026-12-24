@@ -380,6 +380,15 @@ export interface AgentStepOptions<P = never> {
   sandboxImage?: "default" | "qa";
   commandPolicy?: ExecutorConfig["commandPolicy"];
   /**
+   * Tools whose LAST call in the turn must not have errored: one that did
+   * fails the step, naming the tool and its error, however the turn ended.
+   * For the call that is the step's job (`github_publish` on a step that
+   * publishes), so a failure the agent only reports in its answer doesn't
+   * pass as success (#634). A retry that succeeds clears an earlier failure;
+   * a tool never called is no failure.
+   */
+  mustSucceed?: readonly string[];
+  /**
    * Text appended after the rendered prompt, computed INSIDE the step, so a
    * file it reads is read once, when the step first runs, never on replay.
    */
@@ -898,6 +907,7 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
         if (opts.webSearch !== undefined) config.webSearch = opts.webSearch;
         if (opts.sandboxImage !== undefined) config.sandboxImage = opts.sandboxImage;
         if (opts.commandPolicy !== undefined) config.commandPolicy = opts.commandPolicy;
+        if (opts.mustSucceed?.length) config.mustSucceed = [...opts.mustSucceed];
         const result = await exec.runAgent(prompt, config, {
           taskId,
           timeoutSeconds: opts.timeoutSeconds,

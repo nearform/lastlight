@@ -527,7 +527,7 @@ class DockerSandbox implements Sandbox {
     if (!this.sbx) throw new Error("DockerSandbox.stageSkills before provision");
     // Copy (not symlink): the agent's tools run inside the container and host
     // symlink targets wouldn't resolve there. Map host dests → in-container paths.
-    const staged = stageSkillBundle(this.sbx.workDir, phaseKey, skillPaths, "copy");
+    const staged = stageSkillBundle(this.sbx.workDir, phaseKey, skillPaths);
     if (!staged) return undefined;
     return staged.map((d) => `${DOCKER_WORKSPACE_DIR}/${relative(this.sbx!.workDir, d)}`);
   }
@@ -665,7 +665,7 @@ class SmolSandbox implements Sandbox {
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
-    const staged = stageSkillBundle(this.hostWorkspaceDir, phaseKey, skillPaths, "copy");
+    const staged = stageSkillBundle(this.hostWorkspaceDir, phaseKey, skillPaths);
     if (!staged) return undefined;
     return staged.map((d) => `${SMOL_WORKSPACE_DIR}/${relative(this.hostWorkspaceDir, d)}`);
   }
@@ -782,17 +782,16 @@ class InProcessSandbox implements Sandbox {
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
-    // none: stage at the workspace ROOT (host FS fully visible), by symlink —
-    // the host resolves it and it's the cheap/CI path. gondolin mounts ONLY cwd
-    // into the guest, so its bundle is staged under the repo (inside the mount)
-    // AND must be COPIED, not symlinked: a symlink's target is the skill source
-    // in the install tree (outside cwd), which isn't mounted, so it would dangle
-    // in the guest and the agent couldn't read SKILL.md. Copying (dereferenced)
-    // lands the real files inside the mount, exactly as docker does. The bundle
-    // is added to the checkout's local `.git/info/exclude` so it's never committed.
+    // Copied, on both modes, as docker does (#650). none: at the workspace ROOT
+    // (host FS fully visible). A link there resolved, but an agent's search that
+    // doesn't follow links (`find`) saw an empty folder and concluded its skill
+    // wasn't staged. gondolin mounts ONLY cwd into the guest, so its bundle is
+    // staged under the repo (inside the mount): a link's target, the skill source
+    // in the install tree, isn't mounted and would dangle. The gondolin bundle is
+    // added to the checkout's local `.git/info/exclude` so it's never committed.
     const gondolin = this.mode === "gondolin";
     const skillRoot = gondolin ? this.agentCwd : this.hostWorkspaceDir;
-    const staged = stageSkillBundle(skillRoot, phaseKey, skillPaths, gondolin ? "copy" : "symlink");
+    const staged = stageSkillBundle(skillRoot, phaseKey, skillPaths);
     if (staged && gondolin) excludeFromGit(this.agentCwd, SKILL_BUNDLE_ROOT);
     return staged; // paths inside cwd → agentic-pi maps them into the guest's /workspace
   }
@@ -1150,7 +1149,8 @@ export class FakeSandbox implements Sandbox {
   }
 
   stageSkills(phaseKey: string, skillPaths: string[] | undefined): string[] | undefined {
-    this.stagedSkillDirs = stageSkillBundle(this.hostWorkspaceDir, phaseKey, skillPaths, "symlink");
+    // Copied, as every real backend does (#650).
+    this.stagedSkillDirs = stageSkillBundle(this.hostWorkspaceDir, phaseKey, skillPaths);
     return this.stagedSkillDirs;
   }
 

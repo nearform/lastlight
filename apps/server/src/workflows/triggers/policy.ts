@@ -152,6 +152,8 @@ export function botMatchers(handle: string) {
   return {
     /** Bare mention gate — case-insensitive. */
     mention: new RegExp(`@${h}\\b`, "i"),
+    /** The mention at the start of a message, with what separates it from the rest: addressing, not content. */
+    leadingMention: new RegExp(`^\\s*@${h}\\b[\\s,:]*`, "i"),
     command: (pattern: string) => new RegExp(`@${h}\\s+${pattern}`, "i"),
   };
 }

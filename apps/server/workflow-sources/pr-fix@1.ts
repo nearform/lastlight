@@ -58,6 +58,7 @@ export function run(ctx: WorkflowContext<PrFixOptions>, opts: PrFixOptions = ctx
     diagnoseMessages: DIAGNOSE_MESSAGES,
     fixMessages: FIX_MESSAGES,
     fixPrompt: "prompts/pr-fix.md",
+    mustSucceed: ["github_publish"],
   });
 }
 

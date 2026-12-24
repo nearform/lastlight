@@ -4,8 +4,10 @@
  *   a mention classified EXPLORE → explore, its checklist one comment in the
  *   mention's thread → round 1's question in the same thread, the run parked
  *   on its reply gate → restartServer() → an unrelated top-level comment is
- *   no answer (ignored) → a second request is pointed at the first → a plain
- *   reply in the thread (no mention) answers → READY → synthesize → publish:
+ *   no answer (dropped) → a second request is pointed at the first → a reply
+ *   in the thread without the mention is no answer either (leaving it out is
+ *   deliberate) → a reply in the thread with it answers → READY → synthesize →
+ *   publish:
  *   the spec posted top-level, a closing note in the thread linking to it.
  *
  * The checklist is edited in place without emailing watchers, except its
@@ -116,7 +118,7 @@ for (const twin of twins("jira-explore", definition)) {
       await h?.stop();
     });
 
-    it("asks in the mention's thread, takes an unmentioned reply there as the answer, and posts the spec top-level", async () => {
+    it("asks in the mention's thread, takes a mentioned reply there as the answer, and posts the spec top-level", async () => {
       const jira = h.jira!;
       const deliver = (id: string, body: string) =>
         h.deliverJiraWebhook(jiraCommentCreated(TICKET.key, { id, body, author: ALICE }));
@@ -134,16 +136,17 @@ for (const twin of twins("jira-explore", definition)) {
       expect(checklist!.markdown).toContain(`explore for ${TICKET.key}`);
       expect(question).toMatchObject({ parentId: asked.id });
       expect(question!.markdown).toContain(QUESTION);
+      // On Jira the answer keeps the mention, and the question says so.
+      expect(question!.markdown).toContain("keeping the mention Jira adds");
+      expect(question!.markdown).not.toContain("no need to @mention me");
 
       await h.restartServer();
       const outcomes = () => h.dispatches.filter((d) => d.source === "jira");
       const before = outcomes().length;
 
-      // An unrelated top-level comment, no mention: not the answer.
+      // An unrelated top-level comment, no mention: dropped by the connector, never dispatched.
       const aside = jira.addHumanComment(TICKET.key, ALICE.accountId, "Unrelated: the logo is the wrong blue");
       await deliver(aside.id, "Unrelated: the logo is the wrong blue");
-      await eventually(() => expect(outcomes().length).toBe(before + 1), "the aside to be handled");
-      expect(outcomes().at(-1)).toMatchObject({ kind: "ignored", reason: "comment doesn't mention the bot" });
 
       // A second exploration while this one waits: pointed at it.
       const again = jira.addHumanComment(TICKET.key, ALICE.accountId, `${MENTION} explore audit logging too`);
@@ -155,10 +158,16 @@ for (const twin of twins("jira-explore", definition)) {
       const pointer = jira.botRepliesOn(TICKET.key).find((c) => c.markdown.includes("already in progress"))!;
       expect(pointer.markdown).toContain(`focusedCommentId=${asked.id}`);
       expect((await h.runs()).filter((r) => r.workflowName === "explore")).toHaveLength(1);
+      // Only the request reached dispatch: the aside never did.
+      expect(outcomes().length).toBe(before + 1);
 
-      // The answer: a plain reply in the exploration's thread.
-      const answer = jira.addHumanComment(TICKET.key, ALICE.accountId, ANSWER, asked.id);
-      await deliver(answer.id, ANSWER);
+      // A reply in the exploration's thread with the mention removed: deliberate, so no answer.
+      const aside2 = jira.addHumanComment(TICKET.key, ALICE.accountId, "(not for the bot) Okta is cheaper, I think", asked.id);
+      await deliver(aside2.id, "(not for the bot) Okta is cheaper, I think");
+
+      // The answer: a reply in the exploration's thread, keeping the mention Jira adds.
+      const answer = jira.addHumanComment(TICKET.key, ALICE.accountId, `${MENTION} ${ANSWER}`, asked.id);
+      await deliver(answer.id, `${MENTION} ${ANSWER}`);
       const done = await h.waitForRun(
         (runs) => runs.find((r) => r.id === parked.id && ["succeeded", "failed"].includes(r.status)),
         { label: "explore to finish", timeoutMs: 120_000 },
@@ -202,7 +211,7 @@ for (const twin of twins("jira-explore-label", definition)) {
       await h?.stop();
     });
 
-    it("roots its thread at its checklist, asks there, and takes a reply there as the answer", async () => {
+    it("roots its thread at its checklist, asks there, and takes a mentioned reply there as the answer", async () => {
       const jira = h.jira!;
       expect((await h.deliverJiraWebhook(jiraLabelAdded(TICKET.key, "lastlight", ALICE))).status).toBe(200);
 
@@ -215,8 +224,8 @@ for (const twin of twins("jira-explore-label", definition)) {
       expect(checklist!.parentId).toBeUndefined();
       expect(question).toMatchObject({ parentId: checklist!.id });
 
-      const answer = jira.addHumanComment(TICKET.key, ALICE.accountId, ANSWER, checklist!.id);
-      await h.deliverJiraWebhook(jiraCommentCreated(TICKET.key, { id: answer.id, body: ANSWER, author: ALICE }));
+      const answer = jira.addHumanComment(TICKET.key, ALICE.accountId, `${MENTION} ${ANSWER}`, checklist!.id);
+      await h.deliverJiraWebhook(jiraCommentCreated(TICKET.key, { id: answer.id, body: `${MENTION} ${ANSWER}`, author: ALICE }));
       const done = await h.waitForRun(
         (runs) => runs.find((r) => r.id === parked.id && ["succeeded", "failed"].includes(r.status)),
         { label: "explore to finish", timeoutMs: 120_000 },

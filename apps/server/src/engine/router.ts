@@ -761,11 +761,19 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
   const comment = envelope.body.trim();
   const triggerId = `jira:${jira.site}:${jira.key}`;
 
+  // Every comment needs the mention, an answer to a waiting question included
+  // (#501): Jira puts it in a reply to the bot, so leaving it out is
+  // deliberate. (The connector drops such comments already; this keeps the
+  // rule here too.)
+  const bot = botMatchers(getBotName());
+  if (isComment && !bot.mention.test(comment)) {
+    return { action: "ignore", reason: "comment doesn't mention the bot" };
+  }
   // A run waiting for an answer on this ticket (an exploration's question):
-  // a comment in that run's thread is the answer, mention or not, ahead of
-  // classification, as on GitHub. One elsewhere on the ticket isn't, and is
-  // routed as any comment is. A run with no thread (started by the label,
-  // its checklist not yet posted) takes any comment, as GitHub does.
+  // a comment in that run's thread is the answer, ahead of classification, its
+  // leading mention dropped (addressing, not the answer). One elsewhere on the
+  // ticket isn't, and is routed as any comment is. A run with no thread
+  // (started by the label, its checklist not yet posted) takes any comment.
   if (isComment && deps.db) {
     const pending = await deps.db.approvals.getPendingReplyGateByTrigger(triggerId);
     const waiting = pending ? await deps.db.runs.getRun(pending.workflowRunId) : null;
@@ -775,19 +783,13 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
         return one("explore-reply", {
           repo: gate.repo,
           sender: envelope.sender,
-          reply: comment,
+          reply: comment.replace(bot.leadingMention, "").trim() || comment,
           workflowRunId: pending.workflowRunId,
           source: envelope.source,
           triggerId,
         });
       }
     }
-  }
-  // Only an answer may skip the mention (the connector lets such a comment
-  // through only while a run waits); anything else needs one.
-  const bot = botMatchers(getBotName());
-  if (isComment && !bot.mention.test(comment)) {
-    return { action: "ignore", reason: "comment doesn't mention the bot" };
   }
   // The harness's own gate commands, as on GitHub: `@<bot> approve` /
   // `@<bot> reject [reason]` (the connector writes Jira's account mention as

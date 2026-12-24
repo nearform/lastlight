@@ -273,6 +273,7 @@ ctx.agent(name, {
   access?: GitAccessProfile;
   unrestrictedEgress?: boolean; webSearch?: boolean; sandboxImage?: "default" | "qa";
   commandPolicy?: CommandPolicy;
+  mustSucceed?: string[];          // tools whose LAST call must not have errored, else the step fails
   appendPrompt?: (env) => string;  // computed INSIDE the step: a file it reads is read once
   deferPhaseRecord?: boolean;      // the port records the phase-history entry later (a gated phase)
   verdictFallback?: boolean;       // reviewer turn: recover VERDICT from reviewer-verdict.md on a soft outcome
@@ -302,6 +303,18 @@ ctx.agent(name, {
   that one process ([Sandbox → LLM provider routing](/spec/09-sandbox)).
   No step output, run input, option, prompt snapshot or span ever holds a
   key; the redaction middleware (below) is the backstop.
+- **`mustSucceed` holds the step to its own job** (#634). A tool the agent
+  calls can fail while the turn still finishes cleanly: the agent reads the
+  error, says so in its answer, and the step would pass. Listed tools are
+  checked when the turn ends: if a tool's **last** call failed, the step fails
+  (`stopReason: "error_required_tool"`, `error` naming the tool and what it
+  returned). A retry that succeeds clears an earlier failure, and a tool never
+  called is no failure. A failure is a result marked `isError`, or one of
+  agentic-pi's GitHub tools returning its `{ error, status, … }` shape, since
+  those tools never throw. `build`'s publishing steps and `pr-fix`'s fix
+  rounds list `github_publish`; `dependabot-ci-fix` doesn't, because
+  `github_publish` refuses a bot-owned branch by design and the agent then
+  takes the bot's own update route.
 - **Egress, web search and image** are per step: `unrestrictedEgress: true`
   routes the turn through the open egress path, `webSearch: true` turns on
   agentic-pi's `web_search` / `web_fetch`, `sandboxImage: "qa"` runs it on the
