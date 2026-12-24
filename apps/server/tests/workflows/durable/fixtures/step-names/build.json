@@ -280,6 +280,28 @@
       "notify:notify:pr:success"
     ]
   ],
+  "build port: architect, executor, reviewer, pr > a pr step whose answer names no PR fails the step and the run: no PR was opened (#634)": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:failure"
+    ]
+  ],
   "build port: architect, executor, reviewer, pr > an executor failure skips reviewer and pr": [
     [
       "notify:notify:guardrails:start",
@@ -420,6 +442,36 @@
       "notify:notify:reviewer:cycle-start:1",
       "agent:reviewer",
       "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link"
+    ]
+  ],
+  "build port: architect, executor, reviewer, pr > the steps that publish must have their last github_publish succeed; the review turns and the pr step don't (#634)": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:reviewed:1",
+      "notify:notify:reviewer:request-changes:1",
+      "notify:notify:reviewer:fix-start:1",
+      "agent:reviewer_fix_1",
+      "notify:notify:reviewer:fixed:1",
+      "notify:notify:reviewer:cycle-start:2",
+      "agent:reviewer_recheck_1",
+      "notify:notify:reviewer:approved:2",
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
