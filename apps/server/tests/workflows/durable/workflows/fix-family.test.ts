@@ -153,6 +153,10 @@ for (const [name, port] of PORTS) {
       ]);
       expect(t.hooks).toEqual(["diagnose", "fix_iter_1"]);
       expect(fixPrompt).toBe(name === "pr-fix" ? "prompts/pr-fix.md" : "prompts/dependabot-ci-fix.md");
+      // pr-fix's round must publish (#634); dependabot-ci-fix's may meet the
+      // bot-owned-branch refusal by design, so it doesn't require it.
+      expect(fix.config.mustSucceed).toEqual(name === "pr-fix" ? ["github_publish"] : undefined);
+      expect(t.calls[0]!.config.mustSucceed).toBeUndefined();
     });
 
     it("not pushed → the gate is red → round 2 pushes; the check runs the YAML command in the checkout under gate.timeoutSeconds", async () => {

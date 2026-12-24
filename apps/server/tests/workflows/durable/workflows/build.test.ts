@@ -304,6 +304,29 @@ describe("build port: architect, executor, reviewer, pr", () => {
     expect(t.notifyCalls.at(-1)).toEqual(note("pr", "done", "", "phase"));
   });
 
+  it("the steps that publish must have their last github_publish succeed; the review turns and the pr step don't (#634)", async () => {
+    const t = make({ reviewer: CHANGES, reviewer_fix_1: "Fixed", reviewer_recheck_1: APPROVED });
+    await t.run();
+    const must = Object.fromEntries(t.calls.map((c) => [c.step, c.config.mustSucceed]));
+    expect(must).toEqual({
+      guardrails: ["github_publish"],
+      guardrails_gate: undefined,
+      architect: ["github_publish"],
+      executor: ["github_publish"],
+      reviewer: undefined,
+      reviewer_fix_1: ["github_publish"],
+      reviewer_recheck_1: undefined,
+      pr: undefined,
+    });
+  });
+
+  it("a pr step whose answer names no PR fails the step and the run: no PR was opened (#634)", async () => {
+    const t = make({ pr: "I couldn't create the pull request: GitHub returned 403." });
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: false, summary: "pr: no pull request was opened" });
+    expect(t.notifyCalls.slice(-2)).toEqual([note("pr", "running", PR_MESSAGES.onStart), note("pr", "failed")]);
+  });
+
   it("an executor failure skips reviewer and pr", async () => {
     const t = make({ executor: { success: false, error: "oom" } });
     expect((await t.run()).outcome).toEqual({ success: false, summary: "oom" });

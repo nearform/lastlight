@@ -210,6 +210,8 @@ export interface ExecutorConfig {
    * to suppress auto-enable for non-explore workflows.
    */
   webSearch?: boolean;
+  /** Tools whose last call in the turn must not have errored (`AgentStepOptions.mustSucceed`). */
+  mustSucceed?: string[];
   /**
    * Force a specific web-search provider. When unset, agentic-pi picks
    * one based on which API key env var is present (Tavily > Exa > Brave).

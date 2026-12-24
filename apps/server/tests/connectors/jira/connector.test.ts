@@ -237,23 +237,16 @@ describe("JiraWebhookConnector", () => {
   });
 });
 
-describe("JiraWebhookConnector — a comment that doesn't mention the bot (#501, 2b)", () => {
-  function setup(opts: { waiting?: boolean | Error; recent?: unknown[]; comment?: unknown } = {}) {
+describe("JiraWebhookConnector — a comment that doesn't mention the bot", () => {
+  function setup(opts: { comment?: unknown } = {}) {
     const app = new Hono();
     const client = {
       myself: vi.fn().mockResolvedValue({ accountId: BOT }),
       getIssue: vi.fn().mockResolvedValue(issue),
-      getRecentComments: vi.fn().mockResolvedValue(opts.recent ?? []),
+      getRecentComments: vi.fn().mockResolvedValue([]),
       getComment: vi.fn().mockResolvedValue(opts.comment ?? { id: "10100", body: { type: "doc", version: 1, content: [] } }),
       addComment: vi.fn().mockResolvedValue("1"),
     };
-    const hasPendingReplyGate =
-      opts.waiting === undefined
-        ? undefined
-        : vi.fn(async () => {
-            if (opts.waiting instanceof Error) throw opts.waiting;
-            return opts.waiting as boolean;
-          });
     const events: EventEnvelope[] = [];
     const connector = new JiraWebhookConnector({
       jira,
@@ -261,7 +254,6 @@ describe("JiraWebhookConnector — a comment that doesn't mention the bot (#501,
       botName: "last-light",
       honoApp: app,
       retryDelaysMs: [0, 0],
-      ...(hasPendingReplyGate ? { hasPendingReplyGate } : {}),
     });
     connector.on("event", (e: EventEnvelope) => events.push(e));
     const post = (payload: unknown) => {
@@ -272,32 +264,21 @@ describe("JiraWebhookConnector — a comment that doesn't mention the bot (#501,
         body,
       });
     };
-    return { client, events, post, hasPendingReplyGate };
+    return { client, events, post };
   }
-  const answer = () => commentCreated({ body: "Postgres, please" });
   const settle = () => new Promise((r) => setTimeout(r, 20));
 
-  it("is read and emitted while a run on the ticket waits for an answer", async () => {
-    const s = setup({ waiting: true });
-    await s.post(answer());
-    await vi.waitFor(() => expect(s.events).toHaveLength(1));
-    expect(s.hasPendingReplyGate).toHaveBeenCalledWith("jira:acme.atlassian.net:KAN-1");
-    expect(s.events[0]).toMatchObject({ type: "ticket.comment", body: "Postgres, please" });
+  it("is dropped before the ticket is read, even an answer to a waiting question (the mention is required)", async () => {
+    const s = setup();
+    await s.post(commentCreated({ body: "Postgres, please" }));
+    await settle();
+    expect(s.events).toHaveLength(0);
+    expect(s.client.getIssue).not.toHaveBeenCalled();
   });
 
-  it("is dropped before the ticket is read when nothing waits, the lookup fails, or none is wired", async () => {
-    for (const waiting of [false, new Error("db down"), undefined]) {
-      const s = setup({ waiting });
-      await s.post(answer());
-      await settle();
-      expect(s.events).toHaveLength(0);
-      expect(s.client.getIssue).not.toHaveBeenCalled();
-    }
-  });
-
-  it("reads the triggering comment on its own when it's outside the latest read, for its thread", async () => {
-    const s = setup({ waiting: true, comment: { id: "10100", parentId: "10001", body: { type: "doc", version: 1, content: [] } } });
-    await s.post(answer());
+  it("reads a mentioned reply's own comment when it's outside the latest read, for its thread", async () => {
+    const s = setup({ comment: { id: "10100", parentId: "10001", body: { type: "doc", version: 1, content: [] } } });
+    await s.post(commentCreated({ body: `[~accountid:${BOT}] Postgres, please` }));
     await vi.waitFor(() => expect(s.events).toHaveLength(1));
     expect(s.client.getComment).toHaveBeenCalledWith("KAN-1", "10100");
     expect(s.events[0]!.jira?.threadRootId).toBe("10001");

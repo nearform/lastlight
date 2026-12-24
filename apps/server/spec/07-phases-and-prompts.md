@@ -142,8 +142,8 @@ a prompt string" (`packages/workflow-engine/src/durable/context.ts`):
    variant, access, egress, web search, image, command policy and timeout;
    `telemetry.phaseName` is the step name, which keys the skill bundle.
 6. The executor stages the resolved skills into
-   `<workspaceRoot>/.lastlight-skills/<step>/<name>/` (symlink in `none`,
-   recursive copy in docker/gondolin — gondolin mounts only cwd, so there
+   `<workspaceRoot>/.lastlight-skills/<step>/<name>/` (a recursive copy on
+   every backend — gondolin mounts only cwd, so there
    the bundle sits under the repo and is excluded from git), hands the
    run's composed agent context to the agent as text, and runs the
    [Sandbox](/spec/09-sandbox) with cwd = the pre-cloned repo (the workspace

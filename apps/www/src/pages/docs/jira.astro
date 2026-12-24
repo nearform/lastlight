@@ -31,7 +31,8 @@ import DocsLayout from '../../layouts/DocsLayout.astro';
 		</li>
 		<li>
 			<strong>Explores.</strong> Ask it to explore an idea and it works through it with you,
-			asking its questions in a thread on the ticket. Answer in that thread, no mention needed.
+			asking its questions in a thread on the ticket. Answer in that thread, keeping the mention Jira
+			adds when you reply.
 			The resulting spec is posted to the ticket.
 		</li>
 		<li>
@@ -304,8 +305,9 @@ unset JIRA_ADMIN_TOKEN`} />
 	<ul>
 		<li>
 			<strong>Mention it</strong> by picking its account from Jira's <code>@</code> list, or type
-			its GitHub handle (<code>@&lt;bot name&gt;</code>); both work. Comments that don't mention
-			it are ignored, except answers in an exploration's thread.
+			its GitHub handle (<code>@&lt;bot name&gt;</code>); both work. Jira adds the mention when you
+			reply to the bot, so keep it: a comment without it is taken as not meant for Last Light, and
+			ignored, an answer to its question included.
 		</li>
 		<li>
 			<strong>Say what you want</strong>: a question, "explore …", "build this". The work is in

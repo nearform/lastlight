@@ -237,6 +237,16 @@ export function isBootstrapTask(vars: { issueLabels?: unknown; issueTitle?: unkn
 /** The YAML engine's `contains_BLOCKED` test: anywhere in the output, any case. */
 const saysBlocked = (output: string) => output.toUpperCase().includes("BLOCKED");
 
+/**
+ * The steps whose job includes `github_publish`: a publish whose last call
+ * errored fails the step rather than going on with work that never reached
+ * the branch (#634). An auto-merge the PR step can't enable is NOT a failure
+ * (its prompt says to leave the PR for a human).
+ */
+const PUBLISH = ["github_publish"] as const;
+/** A PR number in the `pr` step's answer, as `postPrLink` reads it. */
+const PR_NUMBER = /#\d+/;
+
 type Later = "guardrails_gate" | "architect" | "executor" | "reviewer" | "pr";
 
 /**
@@ -302,6 +312,7 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
       variant: opts.guardrailsVariant || undefined,
       timeoutSeconds,
       access: "repo-write",
+      mustSucceed: PUBLISH,
       deferPhaseRecord: true,
     }),
   );
@@ -326,6 +337,7 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
     model: opts.architectModel || undefined,
     variant: opts.architectVariant || undefined,
     access: "repo-write",
+    mustSucceed: PUBLISH,
     deferPhaseRecord: true,
   });
   if (!architect.success) {
@@ -363,6 +375,7 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
         variant: opts.executorVariant || undefined,
         timeoutSeconds,
         access: "repo-write",
+        mustSucceed: PUBLISH,
         deferPhaseRecord: true,
       }),
     { ledger: "phase" },
@@ -380,7 +393,9 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
     stepLabel: "Reviewer",
     review: { ...turn, prompt: "prompts/reviewer.md", model: opts.reviewerModel || undefined, variant: opts.reviewerVariant || undefined },
     reReview: { ...turn, prompt: "prompts/re-reviewer.md", model: opts.reviewerModel || undefined, variant: opts.reviewerVariant || undefined },
-    fix: { ...turn, prompt: "prompts/fix.md", model: opts.fixModel || undefined, variant: opts.fixVariant || undefined },
+    // Only the fix: `reviewLoop` reads a verdict from a review turn whatever
+    // its outcome, so a review's `mustSucceed` would change nothing.
+    fix: { ...turn, prompt: "prompts/fix.md", model: opts.fixModel || undefined, variant: opts.fixVariant || undefined, mustSucceed: PUBLISH },
     maxCycles: opts.maxCycles,
     approvalGate: opts.approvalGates.post_reviewer
       ? { gate: "post_reviewer", artifact: "reviewer-verdict.md", message: REVIEW_GATE_MESSAGE }
@@ -405,9 +420,13 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
         deferPhaseRecord: true,
         vars: { review, autonomyMerge: { ...opts.autonomyMerge } },
       }),
-    { ledger: "phase" },
+    // No PR number in its answer: no PR was opened, whatever the turn said
+    // (#634). Not `mustSucceed` on the create call: a PR that already exists
+    // fails it, and the agent then rightly names that one.
+    { ledger: "phase", ok: (r) => PR_NUMBER.test(r.output) },
   );
   if (!pr.success) return turnFailed("pr", pr);
+  if (!PR_NUMBER.test(pr.output)) return { success: false, summary: "pr: no pull request was opened" };
   // A failed fix still reaches the PR ("Proceeding to PR with known issues"),
   // but, as in the YAML run, the failed turn fails the run: no terminal marker.
   if (loop.fixFailed) return { success: false, summary: `reviewer fix cycle ${loop.cycles} failed` };

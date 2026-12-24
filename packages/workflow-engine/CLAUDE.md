@@ -150,6 +150,11 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      `deferPhaseRecord` on an agent/bash step +
                      `NotifyMeta.ledger` let a port choose where its
                      phase-history entry is written.
+                     `mustSucceed` on an agent step is only carried to
+                     the executor (`ExecutorConfig.mustSucceed`): core
+                     fails the turn when a listed tool's last call failed
+                     (#634). `workflowTest` doesn't enforce it; assert the
+                     step's config.
   testing/           The `./durable/testing` export (never in a prod graph):
                      `MemoryDurableEngine` (fake clock, unbuffered signals,
                      retries, cancel, crash + replay, determinism check), the

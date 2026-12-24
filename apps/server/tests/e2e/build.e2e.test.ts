@@ -241,4 +241,65 @@ describe(`e2e: build-blocked (${twin.engine}: guardrails BLOCKED)`, () => {
     expect(history.runs[0]!.executions.map((e) => e.skill)).toEqual(["build:guardrails"]);
   }, 240_000);
 });
+
+describe(`e2e: build-publish-failed (${twin.engine}: a failed github_publish fails the step, #634)`, () => {
+  let h: Harness;
+  let script: ScriptHandle;
+
+  beforeAll(async () => {
+    h = await startHarness({
+      scenario: "build-publish-failed",
+      files: FILES,
+      github: { issues: [ISSUE], existingLabels: LABELS },
+      config: { ...twin.options.config, autonomy: AUTONOMY },
+    });
+    // The publish is refused (a bot-owned branch, refused before any request),
+    // and the agent says so in an otherwise ordinary answer, as on #634's run.
+    script = registerScript("guardrails", [
+      {
+        toolCalls: [
+          { name: "bash", args: { command: `mkdir -p ${DIR} && printf '# Guardrails report\\n' > ${DIR}/guardrails-report.md` } },
+        ],
+        usage: usage(1000, 40),
+      },
+      {
+        toolCalls: [
+          {
+            name: "github_publish",
+            args: { owner: h.owner, repo: h.repo, message: "docs: guardrails check", branch: "dependabot/npm/x", include: [".lastlight"] },
+          },
+        ],
+        usage: usage(1100, 30),
+      },
+      { text: "GATE_PENDING — gate written, but I couldn't publish the .lastlight/ files.", usage: usage(1200, 20) },
+    ]);
+  });
+
+  afterAll(async () => {
+    clearScripts();
+    await h?.stop();
+  });
+
+  it("fails at guardrails naming the publish error: no gate, no architect, nothing parked, nothing on the branch", async () => {
+    await h.deliverWebhook("issues", issueLabeled({ owner: h.owner, repo: h.repo }, ISSUE, "ready-for-agent"));
+    const done = await h.waitForRun(
+      (runs) => runs.find((r) => r.workflowName === "build" && ["failed", "succeeded", "paused"].includes(r.status)),
+      { label: "build to stop at guardrails", timeoutMs: 120_000 },
+    );
+    expect(done.status).toBe("failed");
+    script.assertConsumed();
+    const skippedRows = (body = "") => body.split("\n").filter((l) => l.startsWith("- ➖")).length;
+    await h.waitForRun((runs) => (skippedRows(h.github.commentsOn(ISSUE.number)[0]) === 5 ? runs[0] : undefined), {
+      label: "the later steps skipped",
+    });
+    const history = await h.recordHistory();
+    const [guardrails, ...rest] = history.runs[0]!.executions;
+    expect(rest).toEqual([]);
+    expect(guardrails).toMatchObject({ skill: "build:guardrails", success: false });
+    // The step's row names the tool and GitHub's refusal, not the agent's account.
+    const [row] = await h.db.executions.recentExecutions("build:guardrails", 1);
+    expect(row?.error).toMatch(/^Tool `github_publish` failed, and wasn't retried successfully: .*dependabot/);
+    expect(h.github.calls.some((c) => c.path.includes("graphql"))).toBe(false);
+  }, 240_000);
+});
 }

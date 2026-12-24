@@ -28,12 +28,6 @@ export interface JiraCandidate {
   commentId?: string;
   /** The comment text with the bot mention normalised to `@<handle>`. */
   commentText?: string;
-  /**
-   * False for a comment that doesn't mention the bot: it only counts as the
-   * answer to a pending reply gate on the ticket, which the connector checks
-   * before reading the ticket (`hasPendingReplyGate`).
-   */
-  mentioned?: boolean;
   /** `jira:issue_created` only: the trigger label is checked on the fetched ticket. */
   needsTriggerLabel?: boolean;
 }
@@ -43,8 +37,9 @@ export type Screened = { ok: true; candidate: JiraCandidate } | { ok: false; rea
 /**
  * The cheap gates, on the payload alone: event kind, own account, allowlist,
  * mapped project, then the trigger (a bot mention, or the trigger label added).
- * A comment that doesn't mention the bot passes marked `mentioned: false`: it
- * can only answer a pending reply gate, which the connector checks next.
+ * A comment that doesn't mention the bot is dropped, whatever waits on the
+ * ticket: Jira puts the mention in a reply to the bot, so leaving it out is
+ * deliberate (#501: explorations' answers too, as triage's and everything else).
  * An empty allowlist drops everything — identity fails closed.
  */
 export function screenJiraDelivery(payload: unknown, ctx: JiraScreenContext): Screened {
@@ -69,14 +64,9 @@ export function screenJiraDelivery(payload: unknown, ctx: JiraScreenContext): Sc
     case "comment_created": {
       const text = typeof p.comment?.body === "string" ? p.comment.body : "";
       const mentioned = normaliseMention(text, ctx);
+      if (mentioned === null) return drop("comment doesn't mention the bot");
       const commentId = String(p.comment?.id ?? "");
-      return {
-        ok: true,
-        candidate:
-          mentioned === null
-            ? { ...base, type: "ticket.comment", commentId, commentText: text, mentioned: false }
-            : { ...base, type: "ticket.comment", commentId, commentText: mentioned, mentioned: true },
-      };
+      return { ok: true, candidate: { ...base, type: "ticket.comment", commentId, commentText: mentioned } };
     }
     case "jira:issue_created":
       return { ok: true, candidate: { ...base, type: "ticket.labeled", needsTriggerLabel: true } };
