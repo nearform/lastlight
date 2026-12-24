@@ -76,12 +76,12 @@
         },
         {
           "from": "bot",
-          "markdown": "Which IdP should we start with: Okta or Azure AD?\n\n---\n\n*Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up.* *Say *`we're done`* at any point to jump straight to the spec draft.*",
+          "markdown": "Which IdP should we start with: Okta or Azure AD?\n\n---\n\n*Reply in this thread with your answers, keeping the mention Jira adds. I'll keep going until we have enough to write this up.* *Say *`we're done`* at any point to jump straight to the spec draft.*",
           "inThread": 0
         },
         {
           "from": "acct-alice",
-          "markdown": "Okta first, please",
+          "markdown": "@acct-bot Okta first, please",
           "inThread": 0
         },
         {

@@ -76,12 +76,12 @@
         },
         {
           "from": "bot",
-          "markdown": "### 🤖 explore for KAN-7\n\n**Single sign-on for the admin app**\n\nLive run: [watch on the dashboard](http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore)\n\n- ✅ **Read existing context** — Context doc written to `.lastlight/jira-kan-7/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link).\n- ✅ **Socratic questioning**\n- ✅ **Synthesize spec** — Writing up the spec from our conversation...\n- ✅ **Publish spec** — Spec posted on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20007)\n\n✅ **explore complete**.",
+          "markdown": "### 🤖 explore for KAN-7\n\n**Single sign-on for the admin app**\n\nLive run: [watch on the dashboard](http://127.0.0.1/admin/?run=<id>&tab=runs&wf=explore)\n\n- ✅ **Read existing context** — Context doc written to `.lastlight/jira-kan-7/explore-context.md` (local to this run — set `buildAssets.location: server` to get a viewable/editable link).\n- ✅ **Socratic questioning**\n- ✅ **Synthesize spec** — Writing up the spec from our conversation...\n- ✅ **Publish spec** — Spec posted on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20008)\n\n✅ **explore complete**.",
           "inThread": 0
         },
         {
           "from": "bot",
-          "markdown": "Which IdP should we start with: Okta or Azure AD?\n\n---\n\n*Just reply to this thread with your answers — no need to @mention me. I'll keep going until we have enough to write this up.* *Say *`we're done`* at any point to jump straight to the spec draft.*",
+          "markdown": "Which IdP should we start with: Okta or Azure AD?\n\n---\n\n*Reply in this thread with your answers, keeping the mention Jira adds. I'll keep going until we have enough to write this up.* *Say *`we're done`* at any point to jump straight to the spec draft.*",
           "inThread": 0
         },
         {
@@ -99,7 +99,12 @@
         },
         {
           "from": "acct-alice",
-          "markdown": "Okta first, please",
+          "markdown": "(not for the bot) Okta is cheaper, I think",
+          "inThread": 0
+        },
+        {
+          "from": "acct-alice",
+          "markdown": "@acct-bot Okta first, please",
           "inThread": 0
         },
         {
@@ -108,7 +113,7 @@
         },
         {
           "from": "bot",
-          "markdown": "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20007).",
+          "markdown": "Thanks — that's everything I needed. I've written it up as a spec and posted it on the ticket: [the spec](https://<jira>/browse/KAN-7?focusedCommentId=20008).",
           "inThread": 0
         }
       ]
