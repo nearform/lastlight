@@ -2446,6 +2446,26 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     expect(routing.guardFailures).toEqual(['scanner']);
   });
 
+  it('one workflow with a wildcard and a named matcher: only its wildcard guard throws, and the tiers go on', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy' });
+    // Both matchers in the claim tier; the named one has a guard that skips, the wildcard's throws.
+    const skips = defineGuard('skips', () => ({ run: false as const, reason: 'not this time' }));
+    useCatalog({
+      extra: [
+        extra('scanner', [
+          { intent: '*', in: ['issue'], tier: 'claim', guard: boom },
+          { intent: 'deploy', in: ['issue'], tier: 'claim', guard: skips },
+        ]),
+        extra('deployer', [{ intent: 'deploy', in: ['issue'] }]),
+      ],
+    });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light deploy this', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(routing.action === 'handlers' && routing.routes.map((r) => r.handler)).toEqual(['deployer']);
+    expect(routing.guardFailures).toEqual(['scanner']);
+  });
+
   it('a throwing wildcard guard, and no workflow names the intent: the tiers go on, so the fallback answers', async () => {
     mockClassifyComment.mockResolvedValue({ intent: 'deploy' });
     useCatalog({ extra: [extra('scanner', [{ intent: '*', in: ['issue'], tier: 'claim', guard: boom }]), catchAll(['issue'])] });

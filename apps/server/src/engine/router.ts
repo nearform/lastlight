@@ -268,6 +268,8 @@ interface Evaluation {
   skips: string[];
   /** Workflows whose guard threw (each also in `skips`): a request they'd have taken isn't answered by another (#641). */
   failed?: string[];
+  /** The candidates (workflow AND matcher) whose guard threw: which matcher failed decides a request's fate (#641). */
+  failedCandidates?: Candidate[];
   /** A candidate's workflow already runs for this event (an earlier evaluation took it). */
   taken?: boolean;
 }
@@ -322,6 +324,7 @@ async function evaluate(
       });
       out.skips.push(`guard ${guard?.guardName ?? "(unnamed)"} failed`);
       out.failed = [...(out.failed ?? []), c.workflow.name];
+      out.failedCandidates = [...(out.failedCandidates ?? []), c];
       scope.failedGuards.push(c.workflow.name);
       continue;
     }
@@ -390,7 +393,9 @@ async function evaluateIntent(
     );
     if (handled(e)) return e;
     skipped = [...skipped, ...e.skips];
-    const own = (e.failed ?? []).filter((name) => cands.some((c) => c.workflow.name === name && names(c.matcher)));
+    // By the matcher that failed, not the workflow: one with both a `*` and a
+    // named matcher whose wildcard guard threw is no failure of the request's own.
+    const own = (e.failedCandidates ?? []).filter((c) => names(c.matcher as IntentMatcher)).map((c) => c.workflow.name);
     if (own.length) return { ...EMPTY, skips: skipped, failed: own };
   }
   // Nothing answered, and no failed guard was the request's own: the surface's
