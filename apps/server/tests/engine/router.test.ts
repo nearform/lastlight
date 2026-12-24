@@ -15,7 +15,7 @@ vi.mock('#src/engine/screen/screen.js', async () => {
   };
 });
 
-import { routeEvent as routeEventRaw, type Route, type RouterDeps } from '#src/engine/router.js';
+import { GUARD_FAILED_REPLY, routeEvent as routeEventRaw, type Route, type RouterDeps } from '#src/engine/router.js';
 import { classifyComment, classifyCommentAddsInfo, classifyIssueIntent } from '#src/engine/screen/classifier.js';
 import { resetWorkflowCatalogForTest, setWorkflowCatalog } from '#src/workflows/catalog.js';
 import { builtInDurableWorkflows } from '#src/workflows/durable/registry.js';
@@ -2408,6 +2408,58 @@ describe('routeEvent — overlay edge cases (#435 Phase 6 review fixes)', () => 
     const routing = await routeEventRaw(makeEnvelope({ type: 'issue.labeled', issueNumber: 4, addedLabel: 'x' }));
     expect(routing.action).toBe('ignore');
     if (routing.action === 'ignore') expect(routing.reason.split('; ')).toContain('guard boom failed');
+  });
+
+  // #641: a request whose workflow's guard threw is answered honestly, never by another workflow.
+  const catchAll = (surfaces: string[]) => extra('catchall', [{ intent: '*', in: surfaces as never, tier: 'fallback' }]);
+
+  it('a classified request whose guard throws gets an honest reply, not a fallback workflow\'s answer', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy' });
+    useCatalog({ extra: [extra('deployer', [{ intent: 'deploy', in: ['issue'], guard: boom }]), catchAll(['issue'])] });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light deploy this', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+    // The guard working, the same request routes to its workflow; the fallback still takes what isn't deploy.
+    useCatalog({ extra: [extra('deployer', [{ intent: 'deploy', in: ['issue'] }]), catchAll(['issue'])] });
+    const ok = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light deploy this', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(ok.action === 'handlers' && ok.routes.map((r) => r.handler)).toEqual(['deployer']);
+  });
+
+  it('a typed command whose guard throws gets the honest reply, not silence', async () => {
+    useCatalog({ extra: [extra('zapper', [{ command: 'zap', in: ['issue'], guard: boom }])] });
+    const routing = await routeEventRaw(
+      makeEnvelope({ type: 'comment.created', body: '@last-light zap it', authorAssociation: 'OWNER', issueNumber: 6 }),
+    );
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+  });
+
+  it('a Slack request whose guard throws gets the honest reply, not a chat answer', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy', repo: 'cliftonc/drizzle-cube' });
+    useCatalog({ extra: [extra('deployer', [{ intent: 'deploy', in: ['slack'], guard: boom }])] });
+    const routing = await routeEventRaw(makeEnvelope({ type: 'message', body: 'deploy cliftonc/drizzle-cube' }));
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
+  });
+
+  it('a Jira request whose guard throws gets the honest reply, not "isn\'t available from Jira yet"', async () => {
+    mockClassifyComment.mockResolvedValue({ intent: 'deploy' });
+    useCatalog({ extra: [extra('deployer', [{ intent: 'deploy', in: ['jira'], guard: boom }])] });
+    const routing = await routeEventRaw(
+      makeEnvelope({
+        source: 'jira',
+        type: 'ticket.comment',
+        repo: 'cliftonc/drizzle-cube',
+        sender: 'Ada',
+        title: 'Ship it',
+        body: '@last-light deploy this',
+        labels: [],
+        jira: { site: 'acme.atlassian.net', key: 'KAN-1', url: 'https://acme.atlassian.net/browse/KAN-1', accountId: 'acc-1', description: 'Ship it to prod.', comments: [] },
+      }),
+      { db: { approvals: { getPendingReplyGateByTrigger: vi.fn().mockResolvedValue(null) }, runs: { activeForTrigger: vi.fn().mockResolvedValue(null) } } as unknown as RouterDeps['db'] },
+    );
+    expect(routing).toEqual({ action: 'reply', message: GUARD_FAILED_REPLY });
   });
 
   it("a mention-path reply survives a comment event matcher's route", async () => {

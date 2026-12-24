@@ -60,9 +60,17 @@ policy the event alone cannot express — `issueIsQuestion` / `issueIsWork`,
 the Slack repo-target guards, `oneExplorationPerTicket` and `oneBuildPerTicket` (Jira: one active run of the workflow per ticket), `oneBuildPerIssue` and `slackBuildTarget` (one build per GitHub issue, #633) — and returns run (with extra context), skip with
 a reason, or a reply. Guards share one memoised `EventFacts` per event, so a
 classifier call is made at most once whatever number of guards ask. A guard
-that **throws** skips its own candidate only (logged at warn with the
+that **throws** skips its own candidate only (logged at error with the
 workflow and guard; skip reason `guard <name> failed`): one broken overlay
-guard never stops the other workflows reacting to the event.
+guard never stops the other workflows reacting to the event. But a **request**
+it would have taken, a classified intent or a typed command on GitHub, Slack or
+Jira, isn't handed to anything else (#641). The intent tiers stop at the tier
+whose guard threw, so a `fallback` (`issue-comment`, chat, Jira's "isn't
+available from Jira yet") never answers it as something it wasn't, and the
+person is told `GUARD_FAILED_REPLY` ("I couldn't start that just now. Please
+try again in a moment."), where a command used to be ignored silently.
+Workflows reacting to the same event for their own reasons (`event:` matchers)
+are unaffected.
 
 **Every matching workflow runs.** The router first applies the global gates
 (the hold, the reply gates, Jira's managed-repo gate, the mention and
