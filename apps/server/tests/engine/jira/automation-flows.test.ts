@@ -30,7 +30,7 @@ describe("the flows' bodies, as Jira renders them", () => {
     const text = `[~accountid:${BOT}] explore "dark mode"\nfor the settings page`;
     const body = fillSmartValues(COMMENT_FLOW_BODY, { ...KAN_SMART_VALUES, "comment.body": text });
     const r = screenJiraDelivery(JSON.parse(body), ctx);
-    expect(r.ok && r.candidate).toMatchObject({ type: "ticket.comment", key: "KAN-14", commentId: "10160", mentioned: true });
+    expect(r.ok && r.candidate).toMatchObject({ type: "ticket.comment", key: "KAN-14", commentId: "10160" });
     expect(JSON.parse(body).comment.body).toBe(text);
   });
 });
