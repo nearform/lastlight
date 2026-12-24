@@ -244,3 +244,62 @@ for (const twin of twins("jira-explore-label", definition)) {
     }, 300_000);
   });
 }
+
+for (const twin of twins("jira-explore-undelivered", definition)) {
+  describe(`e2e: explore whose question Jira refuses (${twin.engine}, #635)`, () => {
+    let h: Harness;
+    let scripts: ScriptHandle[] = [];
+
+    beforeAll(async () => {
+      h = await startHarness(harnessOptions(twin));
+      scripts = exploreScripts();
+    }, 120_000);
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("retries, posts a short note pointing at the run instead, flags the gate, and still takes the answer", async () => {
+      const jira = h.jira!;
+      jira.refuseCommentsContaining(QUESTION);
+      const asked = jira.addHumanComment(TICKET.key, ALICE.accountId, `${MENTION} explore how we'd add SSO`);
+      await h.deliverJiraWebhook(jiraCommentCreated(TICKET.key, { id: asked.id, body: `${MENTION} explore how we'd add SSO`, author: ALICE }));
+
+      const parked = await h.waitForRun((runs) => runs.find((r) => r.workflowName === "explore" && r.status === "paused"), {
+        label: "explore to park on its question",
+        timeoutMs: 120_000,
+      });
+      // Three refused attempts (about ten seconds apart in all), then the note.
+      await eventually(() => expect(jira.botComments(TICKET.key)).toHaveLength(2), "the fallback note", 60_000);
+      const [checklist, note] = jira.botComments(TICKET.key);
+      expect(checklist!.markdown).toContain(`explore for ${TICKET.key}`);
+      expect(note).toMatchObject({ parentId: asked.id });
+      expect(note!.markdown).not.toContain(QUESTION);
+      expect(note!.markdown).toContain("couldn't post my question here");
+      expect(note!.markdown).toContain(`run=${parked.id}`);
+      // The checklist, three attempts (each a threaded reply, then the client's
+      // top-level copy of a refused reply), then the note.
+      expect(jira.calls.filter((c) => c.method === "POST" && c.path.endsWith("/comment")).length).toBe(1 + 3 * 2 + 1);
+
+      // The gate says nobody was asked, and why; the run still waits.
+      const [gate] = await h.db.approvals.listForWorkflow(parked.id);
+      expect(gate).toMatchObject({ status: "pending", kind: "reply" });
+      expect(gate!.messageError).toBe(
+        `The message couldn't be posted: Jira POST /rest/api/3/issue/${TICKET.key}/comment failed: 400 (a short note pointing here was posted instead)`,
+      );
+
+      // Answered in the thread anyway (read from the run's page), it carries on.
+      jira.refuseCommentsContaining(undefined);
+      const answer = jira.addHumanComment(TICKET.key, ALICE.accountId, `${MENTION} ${ANSWER}`, asked.id);
+      await h.deliverJiraWebhook(jiraCommentCreated(TICKET.key, { id: answer.id, body: `${MENTION} ${ANSWER}`, author: ALICE }));
+      const done = await h.waitForRun(
+        (runs) => runs.find((r) => r.id === parked.id && ["succeeded", "failed"].includes(r.status)),
+        { label: "explore to finish", timeoutMs: 120_000 },
+      );
+      expect(done.status, JSON.stringify(done.context)).toBe("succeeded");
+      for (const s of scripts) s.assertConsumed();
+      await h.recordHistory();
+    }, 300_000);
+  });
+}

@@ -812,6 +812,11 @@ export interface WorkflowApproval {
   kind?: "approve" | "reply";
   /** Handoff doc filename this gate is asking the reviewer to approve. */
   artifact?: string;
+  /**
+   * Why the gate's message never reached anyone, even after retries (#635).
+   * Absent once it was posted.
+   */
+  messageError?: string;
   requestedBy?: string;
   /** Who approved/rejected (GitHub login / Slack user id / "admin"). */
   respondedBy?: string;

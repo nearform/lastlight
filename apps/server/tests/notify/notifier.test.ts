@@ -132,6 +132,31 @@ describe("ProgressNotifier", () => {
     await expect(n.note("x")).resolves.toBeUndefined();
   });
 
+  it("deliver says how many transports took a note and what the others threw (#635)", async () => {
+    const ok = fakeTransport();
+    const broken: NotifierTransport = { publish: vi.fn(async () => {}), note: vi.fn(async () => { throw new Error("400 INVALID_INPUT"); }) };
+    const n = new ProgressNotifier([ok.t, broken]);
+    const r = await n.deliver("question?");
+    expect(r.attempted).toBe(2);
+    expect(r.delivered).toBe(1);
+    expect((r.errors[0] as Error).message).toBe("400 INVALID_INPUT");
+    expect(ok.notes).toEqual(["question?"]);
+    expect(await n.deliver("   ")).toEqual({ attempted: 0, delivered: 0, errors: [] });
+    expect(await new ProgressNotifier([]).deliver("x")).toEqual({ attempted: 0, delivered: 0, errors: [] });
+    // A failed delivery doesn't wedge the queue.
+    await n.note("after");
+    expect(ok.notes.at(-1)).toBe("after");
+  });
+
+  it("deliver with approval meta uses a transport's noteApproval where it has one", async () => {
+    const approvals: string[] = [];
+    const t: NotifierTransport = { publish: vi.fn(async () => {}), note: vi.fn(async () => {}), noteApproval: vi.fn(async (md: string) => void approvals.push(md)) };
+    const r = await new ProgressNotifier([t]).deliver("approve?", { workflowRunId: "wr-1" });
+    expect(r.delivered).toBe(1);
+    expect(approvals).toEqual(["approve?"]);
+    expect(t.note).not.toHaveBeenCalled();
+  });
+
   it("ignores step/insert before start (no model yet)", async () => {
     const { t, published } = fakeTransport();
     const n = new ProgressNotifier([t]);

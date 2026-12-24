@@ -143,6 +143,7 @@ async function seed(db: StateDb): Promise<void> {
     summary: "Ship it?",
     status: "pending",
     requestedBy: "cliftonc",
+    messageError: "Jira refused the comment (400)",
     createdAt: now,
   });
 

@@ -89,6 +89,11 @@ export interface FakeJira {
   remoteLinks: (key: string) => Record<string, { url: string; title: string }>;
   /** Answer every request with a 401, as Jira does for a revoked token. */
   rejectToken: (on: boolean) => void;
+  /**
+   * Refuse (400 INVALID_INPUT) every comment whose text contains `text`, as
+   * Jira refused a gate's question once (#635); undefined stops refusing.
+   */
+  refuseCommentsContaining: (text: string | undefined) => void;
   close: () => Promise<void>;
 }
 
@@ -103,6 +108,7 @@ export async function startFakeJira(opts: {
   let nextId = 20000;
   let clock = Date.parse("2026-12-01T10:00:00.000Z");
   let rejecting = false;
+  let refusing: string | undefined;
   // The board's workflow: each status offers a move to the next.
   const BOARD = ["To Do", "In Progress", "In Review", "Done"];
   const statuses = new Map(opts.tickets.map((t) => [t.key, t.status ?? "To Do"]));
@@ -164,7 +170,9 @@ export async function startFakeJira(opts: {
     return undefined;
   };
   const refuse = (res: ServerResponse, body: AdfDoc): boolean => {
-    const why = invalidAdf(body as Parameters<typeof invalidAdf>[0]);
+    const why =
+      invalidAdf(body as Parameters<typeof invalidAdf>[0]) ??
+      (refusing && adfToMarkdown(body).includes(refusing) ? `refused by the scenario: contains ${JSON.stringify(refusing)}` : undefined);
     if (!why) return false;
     send(res, 400, { errorMessages: ["INVALID_INPUT"], errors: { comment: "INVALID_INPUT" }, fake: why });
     return true;
@@ -336,6 +344,9 @@ export async function startFakeJira(opts: {
     },
     statusOf: (key) => statuses.get(key) ?? "",
     remoteLinks: (key) => Object.fromEntries(links.get(key) ?? []),
+    refuseCommentsContaining: (text) => {
+      refusing = text;
+    },
     rejectToken: (on) => {
       rejecting = on;
     },

@@ -283,6 +283,8 @@ export const workflowApprovals = sqliteTable(
     // A handoff-doc FILENAME ('architect-plan.md') — never JSON, and queried
     // with `WHERE artifact = ?`. Plain text on purpose.
     artifact: text("artifact"),
+    // Why the gate's message never reached anyone (#635): null once posted.
+    messageError: text("message_error"),
   },
   (t) => [
     index("idx_approvals_workflow").on(t.workflowRunId),

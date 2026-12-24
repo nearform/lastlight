@@ -7,6 +7,7 @@ import {
   type WorkflowRunExecution,
 } from "../api";
 import { GhLink } from "./GhLink";
+import { MessageNotDelivered } from "./ApprovalBanner";
 import { repoUrl, issueUrl } from "../lib/githubLinks";
 import { isNoOpSummary, phaseSummary } from "../lib/phase-outcome";
 import { formatBytes, formatCpuSeconds } from "../lib/resource-format";
@@ -463,6 +464,11 @@ function ApprovalDetail({
         </div>
         {approval.summary && (
           <div className="text-2xs text-muted mt-1">{approval.summary}</div>
+        )}
+        {approval.status === "pending" && approval.messageError && (
+          <div className="mt-2">
+            <MessageNotDelivered error={approval.messageError} />
+          </div>
         )}
       </div>
 

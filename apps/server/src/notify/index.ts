@@ -12,7 +12,7 @@ export type {
   NotifierTransport,
   NotifierState,
 } from "./types.js";
-export { ProgressNotifier } from "./notifier.js";
+export { ProgressNotifier, type NoteDelivery } from "./notifier.js";
 export { renderProgress, STATUS_EMOJI } from "./render.js";
 export { renderProgressBlocks, renderApprovalBlocks } from "./blocks.js";
 export type { ApprovalNoteMeta } from "./types.js";

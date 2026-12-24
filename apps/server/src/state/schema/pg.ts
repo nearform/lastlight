@@ -222,6 +222,7 @@ export const workflowApprovals = pgTable(
     kind: text("kind").notNull().default("approve"),
     // A handoff-doc FILENAME, never JSON — plain text on both legs.
     artifact: text("artifact"),
+    messageError: text("message_error"),
   },
   (t) => [
     index("idx_approvals_workflow").on(t.workflowRunId),
