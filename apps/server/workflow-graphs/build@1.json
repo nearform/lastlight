@@ -7,9 +7,9 @@
       "file": "workflows/build.ts",
       "span": {
         "file": "workflows/build.ts",
-        "line": 457,
+        "line": 463,
         "column": 27,
-        "endLine": 527,
+        "endLine": 533,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "build",
             "span": {
               "file": "workflows/build.ts",
-              "line": 526,
+              "line": 532,
               "column": 8,
-              "endLine": 526,
+              "endLine": 532,
               "endColumn": 25
             }
           },
@@ -2082,13 +2082,48 @@
           },
           {
             "id": "n115",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/build.ts",
+              "line": 452,
+              "column": 16,
+              "endLine": 452,
+              "endColumn": 52
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n116",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:pr:auto-merge",
+            "name": {
+              "type": "literal",
+              "text": "notify:pr:auto-merge",
+              "patterns": [
+                "notify:pr:auto-merge"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "workflows/build.ts",
+              "line": 457,
+              "column": 13,
+              "endLine": 457,
+              "endColumn": 123
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n117",
             "type": "return",
             "label": "return",
             "span": {
               "file": "workflows/build.ts",
-              "line": 526,
+              "line": 532,
               "column": 17,
-              "endLine": 526,
+              "endLine": 532,
               "endColumn": 25
             }
           }
@@ -2927,69 +2962,86 @@
             "label": "merge.ok && (merge.merge === \"withheld\" || merge.merge === \"refused\")"
           },
           {
-            "from": "n21",
-            "to": "n115",
-            "kind": "next"
-          },
-          {
-            "from": "n41",
-            "to": "n115",
-            "kind": "next"
-          },
-          {
-            "from": "n54",
-            "to": "n115",
-            "kind": "next"
-          },
-          {
-            "from": "n57",
-            "to": "n115",
-            "kind": "branch",
-            "label": "!decision.approved"
-          },
-          {
-            "from": "n74",
-            "to": "n115",
-            "kind": "next"
-          },
-          {
-            "from": "n100",
-            "to": "n115",
-            "kind": "branch",
-            "label": "loop.rejected"
-          },
-          {
-            "from": "n106",
-            "to": "n115",
-            "kind": "branch",
-            "label": "!pr.success"
-          },
-          {
-            "from": "n107",
-            "to": "n115",
-            "kind": "branch",
-            "label": "!PR_NUMBER.test(pr.output)"
-          },
-          {
-            "from": "n108",
-            "to": "n115",
-            "kind": "branch",
-            "label": "loop.fixFailed"
-          },
-          {
-            "from": "n114",
-            "to": "n115",
-            "kind": "next"
-          },
-          {
             "from": "n113",
             "to": "n115",
             "kind": "branch",
             "label": "!(merge.ok && (merge.merge === \"withheld\" || merge.merge === \"refused\"))"
           },
           {
+            "from": "n115",
+            "to": "n116",
+            "kind": "branch",
+            "label": "!merge.ok && opts.autonomyMerge.auto"
+          },
+          {
+            "from": "n21",
+            "to": "n117",
+            "kind": "next"
+          },
+          {
+            "from": "n41",
+            "to": "n117",
+            "kind": "next"
+          },
+          {
+            "from": "n54",
+            "to": "n117",
+            "kind": "next"
+          },
+          {
+            "from": "n57",
+            "to": "n117",
+            "kind": "branch",
+            "label": "!decision.approved"
+          },
+          {
+            "from": "n74",
+            "to": "n117",
+            "kind": "next"
+          },
+          {
+            "from": "n100",
+            "to": "n117",
+            "kind": "branch",
+            "label": "loop.rejected"
+          },
+          {
+            "from": "n106",
+            "to": "n117",
+            "kind": "branch",
+            "label": "!pr.success"
+          },
+          {
+            "from": "n107",
+            "to": "n117",
+            "kind": "branch",
+            "label": "!PR_NUMBER.test(pr.output)"
+          },
+          {
+            "from": "n108",
+            "to": "n117",
+            "kind": "branch",
+            "label": "loop.fixFailed"
+          },
+          {
+            "from": "n114",
+            "to": "n117",
+            "kind": "next"
+          },
+          {
+            "from": "n116",
+            "to": "n117",
+            "kind": "next"
+          },
+          {
+            "from": "n115",
+            "to": "n117",
+            "kind": "branch",
+            "label": "!(!merge.ok && opts.autonomyMerge.auto)"
+          },
+          {
             "from": "n111",
-            "to": "n115",
+            "to": "n117",
             "kind": "branch",
             "label": "!prNumber"
           }
@@ -3001,16 +3053,16 @@
             "label": "run()",
             "span": {
               "file": "workflows/build.ts",
-              "line": 526,
+              "line": 532,
               "column": 17,
-              "endLine": 526,
+              "endLine": 532,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/build.ts",
               "line": 311,
               "column": 1,
-              "endLine": 455,
+              "endLine": 461,
               "endColumn": 2
             }
           },
@@ -4017,9 +4069,9 @@
         ]
       },
       "stats": {
-        "nodes": 115,
-        "edges": 161,
-        "steps": 65,
+        "nodes": 117,
+        "edges": 164,
+        "steps": 66,
         "opaque": 0,
         "opaqueNames": 0
       }

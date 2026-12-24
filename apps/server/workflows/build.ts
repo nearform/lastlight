@@ -449,6 +449,12 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
     )) as unknown as BuildAutoMergeResult;
     if (merge.ok && (merge.merge === "withheld" || merge.merge === "refused")) {
       await ctx.notify("pr:auto-merge", AUTO_MERGE_NOTE, { reason: merge.reason });
+    } else if (!merge.ok && opts.autonomyMerge.auto) {
+      // It couldn't even be tried (GitHub unreachable, say): said beside the
+      // checklist, which goes through the run's own posting, not the PR. The
+      // PR itself is fine, so the build still succeeds.
+      const error = merge.error.length > 300 ? `${merge.error.slice(0, 300)}…` : merge.error;
+      await ctx.notify("pr:auto-merge", AUTO_MERGE_NOTE, { reason: `GitHub couldn't be reached to set it up (${error})` });
     }
   }
   return { success: true, summary: "PR opened", terminalPhase: "complete", ...(prNumber ? { prNumber } : {}) };

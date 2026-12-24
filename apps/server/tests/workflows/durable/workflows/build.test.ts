@@ -297,6 +297,21 @@ describe("build port: architect, executor, reviewer, pr", () => {
     mergeAnswer = { ok: true, merge: "not-autonomous", reason: "not an `on_merge: auto` stage" };
   });
 
+  it("auto-merge couldn't be tried (a GitHub error): the note says so, and the build still succeeds", async () => {
+    const auto = { ...OPTS, autonomyMerge: { configured: "auto", effective: "auto", auto: true } };
+    mergeAnswer = { ok: false, error: "Server Error (502)" };
+    const t = make({}, { options: auto });
+    expect((await t.run()).outcome).toMatchObject({ success: true, prNumber: 7 });
+    expect(t.notifyCalls.filter((c) => c.message.includes("Auto-merge not enabled"))).toEqual([
+      { message: render(AUTO_MERGE_NOTE, { reason: "GitHub couldn't be reached to set it up (Server Error (502))" }) },
+    ]);
+    // Not an auto stage: nothing to say, whatever the effect answered.
+    const human = make();
+    await human.run();
+    expect(human.notifyCalls.filter((c) => c.message.includes("Auto-merge"))).toEqual([]);
+    mergeAnswer = { ok: true, merge: "not-autonomous", reason: "not an `on_merge: auto` stage" };
+  });
+
   it("no PR number in the answer: no auto-merge decision at all", async () => {
     const t = make({ pr: "Opened it, see the link above." });
     await t.run();
