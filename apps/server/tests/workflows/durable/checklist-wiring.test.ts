@@ -320,6 +320,37 @@ describe("durable checklist on GitHub", () => {
   }, 30_000);
 });
 
+describe("the engine's failure note (#646)", () => {
+  const failing = (name: string, withChecklist: boolean) =>
+    define(name, withChecklist, async (ctx) => {
+      const turn = await ctx.agent("plan", { prompt: "prompts/answer.md" });
+      return { success: turn.success, summary: turn.success ? "ok" : "the plan turn failed" };
+    });
+
+  it("a failed run without a checklist gets one note on its issue, linking the run", async () => {
+    const gh = fakeGitHub();
+    const def = failing("plain-fails", false);
+    const { boot, admission } = start({ defs: [def], agent: agent("", false), github: gh.github });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-f1", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => (await status("wr-f1")) === "failed" && gh.posts.length >= 1, "the run to fail and the note");
+    expect(gh.posts.map((p) => p.body)).toEqual([expect.stringMatching(/^`plain-fails` couldn't finish\./)]);
+  }, 30_000);
+
+  it("a failed run with a checklist gets no note: the checklist says it", async () => {
+    const gh = fakeGitHub();
+    const def = failing("listed-fails", true);
+    const { boot, admission } = start({ defs: [def], agent: agent("", false), github: gh.github });
+    await boot.start();
+    await boot.enqueue(issueRun("wr-f2", def.name));
+    await admission.admitNext();
+    await waitFor(boot, async () => (await status("wr-f2")) === "failed", "the run to fail");
+    await sleep(200);
+    expect(gh.posts.some((p) => p.body.includes("couldn't finish"))).toBe(false);
+  }, 30_000);
+});
+
 describe("public artifact URLs in a run's messages", () => {
   it("are posted signed when under the run's own artifactBaseUrl, and left unsigned otherwise", async () => {
     const gh = fakeGitHub();

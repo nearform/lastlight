@@ -81,7 +81,11 @@ export interface DurableChecklist {
   deliver(run: WorkflowRun, def: WorkflowDefinition, message: string, approval: boolean): Promise<NoteDelivery>;
   /** The run ended (`succeeded` / `failed`): fail what was running or awaiting a gate, then the completion ping. */
   finish(run: WorkflowRun, def: WorkflowDefinition, outcome: { status: "succeeded" | "failed"; prNumber?: number }): Promise<void>;
-  /** Whether the run shows its progress on a checklist (it has a surface that can show one). */
+  /**
+   * Whether the run shows its progress on a checklist (it has a surface that
+   * can show one). A read: it never caches a surface, so asking after
+   * `finish` released one leaves nothing behind.
+   */
   hasSurface(run: WorkflowRun, def: WorkflowDefinition): boolean;
   /** Drop a run's cached surface (a cancelled run). */
   forget(runId: string): void;
@@ -277,7 +281,17 @@ export function durableChecklist(deps: DurableChecklistDeps): DurableChecklist {
     },
 
     hasSurface(run, def) {
-      return surfaceOf(run, def) !== undefined;
+      if (!def.checklist?.steps.length) return false;
+      if (live.has(run.id)) return true;
+      const transports = transportFor(
+        durableRunSubject(run),
+        deps.transport,
+        { workflowName: run.workflowName, runId: () => run.id, log },
+        "dispatch",
+      );
+      if (!transports.checklistAvailable) return false;
+      const saved = ((run.scratch as { notifier?: NotifierState } | undefined)?.notifier ?? {}) as NotifierState;
+      return transports.checklist(run.id, saved, () => {}).length > 0;
     },
 
     async finish(run, def, outcome) {

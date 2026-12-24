@@ -312,12 +312,14 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     if (!def) return;
     if (status === "cancelled") return checklist.forget(run.id);
     try {
+      // Asked before `finish`, which releases the run's surface.
+      const hasChecklist = status === "failed" && checklist.hasSurface(run, def);
       await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
       // A failed run that nothing else reports (no checklist, no chat line,
       // no note of its own) gets the engine's note (#646).
       if (status === "failed") {
         await postFallbackFailureNote(run, {
-          hasChecklist: checklist.hasSurface(run, def),
+          hasChecklist,
           steps: () => runtime.engine.listSteps(run.durableRunId!),
           post: (message) => checklist.deliver(run, def, message, false),
           publicUrl: deps.publicUrl,
