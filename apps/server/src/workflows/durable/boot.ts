@@ -50,6 +50,7 @@ import { agentLabelPolicy, issueActionEffects } from "./lib/issue-actions.js";
 import { harnessControlLabels } from "./lib/control-labels.js";
 import { securityScanAnchorEffects } from "./lib/security-scan-anchor.js";
 import { dependencyPrEffects } from "./lib/dependency-merge.js";
+import { postFallbackFailureNote } from "./failure-note.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
 import { artifactStore } from "../../sandbox/artifact-store.js";
@@ -312,6 +313,17 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
     if (status === "cancelled") return checklist.forget(run.id);
     try {
       await checklist.finish(run, def, { status, ...(outcome?.prNumber ? { prNumber: outcome.prNumber } : {}) });
+      // A failed run that nothing else reports (no checklist, no chat line,
+      // no note of its own) gets the engine's note (#646).
+      if (status === "failed") {
+        await postFallbackFailureNote(run, {
+          hasChecklist: checklist.hasSurface(run, def),
+          steps: () => runtime.engine.listSteps(run.durableRunId!),
+          post: (message) => checklist.deliver(run, def, message, false),
+          publicUrl: deps.publicUrl,
+          log,
+        }).catch((err: unknown) => log.warn("could not post the failure note", { runId: run.id, err }));
+      }
     } finally {
       // `cleanup.sandbox.reapOnCompletion`: a succeeded run's per-run
       // workspace goes now, not at the next sweep (reap.ts).

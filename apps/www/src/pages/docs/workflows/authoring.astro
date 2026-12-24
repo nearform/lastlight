@@ -185,6 +185,19 @@ export const definition = defineWorkflow({
 		<code>disabled.workflows</code> apply by name, as for a built-in.
 	</p>
 
+	<h3 id="failure-note">When a run fails</h3>
+
+	<p>
+		A workflow with a <code>checklist</code> shows a failure there. For one
+		without, Last Light posts a short note on the issue, pull request or ticket
+		when the run fails ("<code>license-audit</code> couldn't finish", with a link
+		to the run). To post your own message instead, send it as
+		<code>ctx.notify("failure-note", …)</code>: a run that recorded that step gets
+		no second note. A failure message posted under any other name gets the
+		generic note as well. A run started from a Slack message, or one bound to the
+		review check, is already reported, so it gets no note either.
+	</p>
+
 	<h2 id="code-or-sandbox">Code or sandbox?</h2>
 
 	<p>
