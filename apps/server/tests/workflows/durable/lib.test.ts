@@ -112,6 +112,14 @@ describe("reviewLoop", () => {
     expect(s.calls.map((c) => c.step)).not.toContain("reviewer_fix_1");
   });
 
+  it("a REQUEST_CHANGES only mentioned in prose, quoted or fenced is no verdict: the turn is retried (#655)", async () => {
+    for (const vague of ["I considered REQUEST_CHANGES but didn't finish.", "> VERDICT: REQUEST_CHANGES", "```\nVERDICT: REQUEST_CHANGES\n```"]) {
+      const t = harness(loop, { agents: { reviewer: vague, reviewer_retry: "VERDICT: APPROVED" } });
+      expect((await t.run()).outcome?.summary, vague).toBe("APPROVED:0:false:false");
+      expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_retry"]);
+    }
+  });
+
   it("the retry learns why the attempt failed, not what it said", async () => {
     const t = harness(loop, {
       agents: {
@@ -270,10 +278,9 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
     });
     expect((await t.run()).outcome?.summary).toBe("APPROVED:0:true");
     expect(t.calls.map((c) => c.step)).toEqual(["reviewer"]);
-    // Once before the turn (what the file held), once to recover.
-    expect(r.reads).toEqual([vars, vars]);
+    expect(r.reads).toEqual([vars]);
     await t.restart();
-    expect(r.reads).toHaveLength(2);
+    expect(r.reads).toHaveLength(1);
   });
 
   it("a hard failure is never masked by a (stale) file: the loop stops as a failed review (#655)", async () => {
@@ -290,16 +297,14 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
     });
     expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:0:false");
     expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_retry"]);
-    // Only each turn's read before it ran: nothing was recovered.
-    expect(r.reads).toHaveLength(2);
+    expect(r.reads).toEqual([]);
   });
 
   it("a marker in stdout wins: the file is not read", async () => {
     const r = reader("APPROVED");
     const t = harness(loop, { vars, services: { verdictReader: r.verdictReader }, agents: { reviewer: "VERDICT: APPROVED" } });
     await t.run();
-    // Only the read before the turn: the marker needed no recovery.
-    expect(r.reads).toHaveLength(1);
+    expect(r.reads).toEqual([]);
   });
 
   it("the re-review too: a soft re-review with no marker takes the file's verdict", async () => {
@@ -311,8 +316,7 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
     });
     expect((await t.run()).outcome?.summary).toBe("APPROVED:1:true");
     expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1"]);
-    // The review's and the re-review's reads before they ran, and the re-review's recovery.
-    expect(r.reads).toHaveLength(3);
+    expect(r.reads).toHaveLength(1);
   });
 
   it("a hard-failed re-review is not masked either", async () => {
@@ -329,20 +333,19 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
     // The first re-review that fails twice ends the loop (#655): no second fix.
     expect((await t.run()).outcome?.summary).toBe("REQUEST_CHANGES:1:false");
     expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1", "reviewer_recheck_1_retry"]);
-    // Only reads before each review turn ran: nothing was recovered.
-    expect(r.reads).toHaveLength(3);
+    expect(r.reads).toEqual([]);
   });
 
-  it("a verdict file the turn didn't change is an earlier attempt's, not recovered: the turn is retried (#655)", async () => {
-    // The file reads the same before and after the re-review: last cycle's REQUEST_CHANGES.
-    const stale = { read: () => ({ verdict: "REQUEST_CHANGES" as const, viaFallback: false, text: "VERDICT: REQUEST_CHANGES\nold findings" }) };
+  it("a verdict file this turn didn't write is an earlier attempt's or cycle's, not recovered: the turn is retried (#655)", async () => {
+    const r = reader("REQUEST_CHANGES");
     const t = harness(loop, {
       vars,
-      services: { verdictReader: stale },
+      services: { verdictReader: r.verdictReader },
       agents: {
         reviewer: "VERDICT: REQUEST_CHANGES",
         reviewer_fix_1: "fixed",
-        reviewer_recheck_1: { success: false, output: "", stopReason: "unknown" },
+        // Ended without a marker, and wrote no notes: the file is last cycle's.
+        reviewer_recheck_1: { success: false, output: "", stopReason: "unknown", notesWritten: [] },
         reviewer_recheck_1_retry: "VERDICT: APPROVED",
       },
     });
@@ -350,23 +353,21 @@ describe("reviewLoop: the reviewer-verdict.md fallback (the YAML loop's verdictR
     expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1", "reviewer_recheck_1_retry"]);
   });
 
-  it("a verdict file the turn rewrote is recovered", async () => {
-    const texts = ["VERDICT: REQUEST_CHANGES\nold findings", "VERDICT: APPROVED\nall fixed"];
-    let n = 0;
-    // Before the re-review: last cycle's; after: this turn's.
-    const fresh = {
-      read: () => {
-        const text = texts[Math.min(n++, 1)]!;
-        return { verdict: (text.includes("APPROVED") ? "APPROVED" : "REQUEST_CHANGES") as "APPROVED" | "REQUEST_CHANGES", viaFallback: false, text };
-      },
-    };
+  it("a verdict file this turn wrote is recovered, even word for word the same as last cycle's: another fix cycle, not a retry", async () => {
+    // A re-review that writes the very same REQUEST_CHANGES (nothing changed), its reply without the marker.
+    const r = reader("REQUEST_CHANGES");
     const t = harness(loop, {
       vars,
-      services: { verdictReader: fresh },
-      agents: { reviewer: { success: false, output: "", stopReason: "unknown" } },
+      services: { verdictReader: r.verdictReader },
+      agents: {
+        reviewer: "VERDICT: REQUEST_CHANGES",
+        "reviewer_fix_*": "fixed",
+        reviewer_recheck_1: { success: true, output: "Same findings as before; see the verdict file.", notesWritten: ["reviewer-verdict.md"] },
+        reviewer_recheck_2: "VERDICT: APPROVED",
+      },
     });
-    expect((await t.run()).outcome?.summary).toBe("APPROVED:0:true");
-    expect(t.calls.map((c) => c.step)).toEqual(["reviewer"]);
+    expect((await t.run()).outcome?.summary).toBe("APPROVED:2:true");
+    expect(t.calls.map((c) => c.step)).toEqual(["reviewer", "reviewer_fix_1", "reviewer_recheck_1", "reviewer_fix_2", "reviewer_recheck_2"]);
   });
 });
 

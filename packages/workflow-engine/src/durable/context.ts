@@ -858,39 +858,24 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
 
   const direct = async (): Promise<ExecTarget> => ({ exec: services.agent });
 
-  /** The reviewer's verdict file, through `services.verdictReader` (undefined without one, or on a failed read). */
-  const readVerdictFile = (config: ExecutorConfig) => {
-    try {
-      return services.verdictReader?.read({
-        config,
-        repo: String(input.vars.repo ?? ""),
-        issueDir: typeof input.vars.issueDir === "string" ? input.vars.issueDir : "",
-        taskId: taskId ?? "",
-      });
-    } catch {
-      return undefined;
-    }
-  };
-
-  /**
-   * {@link AgentStepOptions.verdictFallback}: the YAML reviewer loop's
-   * `verdictReader` recovery. Only from a file this turn wrote: one whose text
-   * is what it was before the turn (`before`) is an earlier attempt's or
-   * cycle's verdict, not this one's (#655).
-   */
-  const recoverVerdict = (
-    name: string,
-    result: ExecutionResult,
-    config: ExecutorConfig,
-    before: ReturnType<typeof readVerdictFile>,
-  ): ExecutionResult => {
-    if (!services.verdictReader || !isSoftOutcome(result)) return result;
+  /** {@link AgentStepOptions.verdictFallback}: the YAML reviewer loop's `verdictReader` recovery. */
+  const recoverVerdict = (name: string, result: ExecutionResult, config: ExecutorConfig): ExecutionResult => {
+    const reader = services.verdictReader;
+    if (!reader || !isSoftOutcome(result)) return result;
     const output = (result.output || "").trim();
     if (!parseReviewerVerdict(output).viaFallback) return result;
-    const fromFile = readVerdictFile(config);
+    const fromFile = reader.read({
+      config,
+      repo: String(input.vars.repo ?? ""),
+      issueDir: typeof input.vars.issueDir === "string" ? input.vars.issueDir : "",
+      taskId: taskId ?? "",
+    });
     if (!fromFile) return result;
-    if (before?.text !== undefined && fromFile.text === before.text) {
-      log.warn("reviewer-verdict.md is unchanged since before the turn — not this turn's verdict, not recovered", { step: name });
+    // Only a file this turn wrote (identical text or not): one an earlier
+    // attempt or cycle left is not this turn's verdict (#655). Unknown
+    // (`notesWritten` absent): as before, trusted.
+    if (result.notesWritten && !result.notesWritten.includes("reviewer-verdict.md")) {
+      log.warn("reviewer-verdict.md wasn't written by this turn — an earlier verdict, not recovered", { step: name });
       return result;
     }
     log.warn("reviewer stdout missing VERDICT marker — recovered from reviewer-verdict.md", { step: name, verdict: fromFile.verdict });
@@ -930,16 +915,13 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
         if (opts.sandboxImage !== undefined) config.sandboxImage = opts.sandboxImage;
         if (opts.commandPolicy !== undefined) config.commandPolicy = opts.commandPolicy;
         if (opts.mustSucceed?.length) config.mustSucceed = [...opts.mustSucceed];
-        // The verdict file as it stands before the turn, so only one the turn
-        // writes can stand in for a missing marker (#655).
-        const verdictBefore = opts.verdictFallback ? readVerdictFile(config) : undefined;
         const result = await exec.runAgent(prompt, config, {
           taskId,
           timeoutSeconds: opts.timeoutSeconds,
           githubAccess: opts.access ? githubAccess(opts.access) : undefined,
           signal: env.signal,
         });
-        const record = toRecord(opts.verdictFallback ? recoverVerdict(name, result, config, verdictBefore) : result);
+        const record = toRecord(opts.verdictFallback ? recoverVerdict(name, result, config) : result);
         const hook = opts.turnHook ? services.turnHooks?.[opts.turnHook] : undefined;
         if (hook) record.hook = await hook({ runId, input, step: hookStep, result: record, signal: env.signal });
         return record;

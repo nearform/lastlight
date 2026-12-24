@@ -429,12 +429,18 @@ fenced code blocks and `>` quotes (`parseReviewerVerdict`,
 `packages/workflow-engine/src/core/verdict.ts`), so an echoed or superseded
 marker is never the verdict.
 Every review sets `verdictFallback`, so a soft turn with no marker recovers
-its verdict from `reviewer-verdict.md`, but only a file the turn wrote: the
-step reads the file before the turn too, and one whose text is unchanged is
-an earlier attempt's or cycle's verdict, not recovered. A review or re-review
-turn that didn't complete (it failed, even after that fallback, or it ended
-cleanly without a verdict: no marker and nothing the loose parse reads as one,
-`hasReviewerVerdict`) is not read for a verdict: it is run once more
+its verdict from `reviewer-verdict.md`, but only a file the turn wrote. The
+orchestrator snapshots the run's notes dir (`{{issueDir}}`: server mode's staged
+copy, or repo mode's `notesDir`) once the workspace is ready and before the
+agent runs, and reports on the turn's result the files whose change time moved
+(`ExecutionResult.notesWritten`). A file rewritten with identical text counts
+(a re-review that finds the same problems writes the same verdict), and one
+left by an earlier attempt or cycle doesn't. Text can't tell those apart; the
+change time can. A review or re-review turn that didn't complete (it failed,
+even after that fallback, or it ended without a verdict: no `VERDICT:` marker,
+`hasReviewerVerdict`, which, unlike the parse's loose fallback, doesn't count
+a REQUEST_CHANGES merely mentioned in prose, a quote or a code block) is not
+read for a verdict: it is run once more
 (`<review step>_retry`, since a provider error or timeout is often transient),
 its prompt told why the attempt didn't complete (the error, capped, or the
 missing verdict; `retryNote`) but never what it said, so it learns from the

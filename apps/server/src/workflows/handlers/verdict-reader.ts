@@ -23,7 +23,7 @@ const VERDICT_MAX_BYTES = 256 * 1024;
  * Coupled to the filesystem + build-asset store, hence app-side and injected.
  */
 export const fileVerdictReader: VerdictArtifactReader = {
-  read({ config, repo, issueDir, taskId }): (ParsedVerdict & { text?: string }) | undefined {
+  read({ config, repo, issueDir, taskId }): ParsedVerdict | undefined {
     let text: string | undefined;
     if (config.buildAssets === "server" && config.buildAssetsDir && config.buildAssetsKey) {
       try {
@@ -45,8 +45,7 @@ export const fileVerdictReader: VerdictArtifactReader = {
     }
     if (!text) return undefined;
     const parsed = parseReviewerVerdict(text);
-    // The text too, so the step can tell this turn's file from one it found (#655).
-    return parsed.viaFallback ? undefined : { ...parsed, text };
+    return parsed.viaFallback ? undefined : parsed;
   },
 };
 
