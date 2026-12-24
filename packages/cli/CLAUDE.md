@@ -347,7 +347,13 @@ deployment built from it, so update the template with them.
 lastlight jira webhook status          # report drift against config (no writes); exit 3 on drift
 lastlight jira webhook sync [--yes]    # show the plan, ask, then create / update / de-duplicate
                                        # the admin webhook; always sets its secret
+lastlight jira automation              # print the Jira Automation flows a project admin sets up
+                                       # instead of the webhook (#501 phase 6); no writes
 ```
+
+`automation` runs the same way (`jiraAutomationArgv`) but forwards no admin
+credential: the core bin calls only `myself` (the runtime token) to fill the
+bot's account id into the flows (`engine/jira/automation-flows.ts`).
 
 Like `server db`, the work runs inside the agent image (`lastlight-jira`, in core)
 via `docker compose run --rm --no-deps --entrypoint node agent …`, because the

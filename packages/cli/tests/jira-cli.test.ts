@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { jiraCommand, jiraWebhookArgv, JIRA_CLI_PATH } from "../src/jira-cli.js";
+import { jiraAutomationArgv, jiraCommand, jiraWebhookArgv, JIRA_CLI_PATH } from "../src/jira-cli.js";
 import { runStep, runStepExit } from "../src/cli-server.js";
 
 describe("jiraWebhookArgv", () => {
@@ -47,6 +47,14 @@ describe("jiraWebhookArgv", () => {
       expect(argv.at(-1)).toBe(sub);
       expect(argv).toContain(JIRA_CLI_PATH);
     }
+  });
+});
+
+describe("jiraAutomationArgv (#501 phase 6)", () => {
+  it("runs `lastlight-jira automation` in a one-off container, with no admin credential", () => {
+    const argv = jiraAutomationArgv();
+    expect(argv).toEqual(["run", "--rm", "--no-deps", "--entrypoint", "node", "agent", JIRA_CLI_PATH, "automation"]);
+    expect(argv.join(" ")).not.toMatch(/JIRA_ADMIN/);
   });
 });
 
@@ -120,7 +128,19 @@ describe("argument handling", () => {
       (e: { code: number; stderr: string }) => ({ code: e.code, stderr: e.stderr }),
     );
     expect(res.code).toBe(2);
-    expect(res.stderr).toMatch(/Usage: lastlight jira webhook sync \[--yes\] \| status/);
+    expect(res.stderr).toMatch(/Usage: lastlight jira webhook sync \[--yes\] \| status  ·  lastlight jira automation/);
+  });
+
+  it("`automation` runs the core bin's automation command; extra words or --yes are a usage error", async () => {
+    const run = vi.fn(async () => 0);
+    await jiraCommand(["automation"], { home: "/srv/ll" }, run);
+    expect((run.mock.calls[0] as unknown as [string, string, string[]])[2]).toEqual(jiraAutomationArgv());
+    run.mockClear();
+    await jiraCommand(["automation", "now"], { home: "/srv/ll" }, run);
+    await jiraCommand(["automation"], { home: "/srv/ll", yes: true }, run);
+    expect(run).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(2);
+    process.exitCode = 0;
   });
 
   it("`sync --yes` forwards --yes into the container", async () => {

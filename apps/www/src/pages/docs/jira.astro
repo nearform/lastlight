@@ -126,7 +126,7 @@ JIRA_CLOUD_ID=...                             # only with a scoped token`} />
   webhook:
     url: https://lastlight.acme.com/webhooks/jira
     name: lastlight:acme
-  # triggerLabel: lastlight   # the label that asks for an assessment`} />
+  # triggerLabel: lastlight   # the label that asks for triage: no spaces, not wrapped in [brackets]`} />
 
 	<ul>
 		<li>
@@ -219,6 +219,86 @@ unset JIRA_ADMIN_TOKEN`} />
 			<code>status</code> flags other webhooks with the same name.
 		</div>
 	</div>
+
+	<h2 id="automation">No site admin? Use Automation flows</h2>
+
+	<p>
+		The webhook needs a Jira site admin. If yours won't create one (often it's central IT), a
+		<strong>project admin</strong> can set up two <strong>Automation flows</strong> (Automation
+		rules, before Atlassian renamed them) in each mapped project instead. Each flow sends Last
+		Light the event in a web request; everything after that works the same, and everything Last
+		Light does on the ticket still goes through the bot account.
+	</p>
+
+	<p>Last Light prints the two flows for your deployment, with the bot's account id filled in:</p>
+
+	<CodeBlock lang="bash" code={`lastlight jira automation`} />
+
+	<p>
+		Then, in each mapped project, open <strong>Project settings → Automation → Create flow</strong>
+		and create each flow as printed:
+	</p>
+	<ul>
+		<li>
+			<strong>The trigger label:</strong> trigger <strong>Field value changed</strong> on
+			<strong>Labels</strong>, change type <strong>Value added</strong>, for the
+			<strong>Create</strong> and <strong>Edit</strong> operations. That covers a ticket created
+			with the label and the label added later.
+		</li>
+		<li><strong>Comments:</strong> trigger <strong>Work item commented</strong> (all comments).</li>
+		<li>
+			<strong>Conditions</strong>, right after the trigger:
+			<ul>
+				<li>
+					<strong>User who triggered the event → is not →</strong> the bot account, on both flows.
+				</li>
+				<li>
+					On the comment flow, only comments that mention the bot:
+					<code>{'{{comment.body}}'}</code> contains <code>[~accountid:…]</code> with the bot's account
+					id (the printed flow has it). A comment for Last Light, whether a request, an approval or
+					an answer to its question, mentions it: Jira adds the mention when you reply to the bot.
+				</li>
+				<li>
+					On the label flow (optional, saves steps): <code>{'{{fieldChange.fromString}}'}</code> does not
+					match, and <code>{'{{fieldChange.toString}}'}</code> matches, a regular expression for the trigger
+					label as a whole label (the printed flow has it). A plain <em>contains</em> would be fooled by a
+					look-alike label: with <code>old-lastlight</code> already on a ticket, adding
+					<code>lastlight</code> would never reach Last Light.
+				</li>
+			</ul>
+		</li>
+		<li>
+			<strong>Action:</strong> <strong>Send web request</strong> to your
+			<code>/webhooks/jira</code> URL, method POST, body <strong>Custom data</strong> (the printed
+			JSON), with two headers: <code>Content-Type: application/json</code>, and
+			<code>X-Lastlight-Secret</code> set to <code>JIRA_WEBHOOK_SECRET</code>, ticked
+			<strong>Hidden</strong>. A hidden value is lost when a flow is duplicated or exported, so
+			re-enter it then.
+		</li>
+	</ul>
+
+	<p>
+		Don't run the flows and the webhook together: each event would arrive twice. And the secret
+		travels in the header itself (a flow can't sign its request), so keep it out of anything that
+		logs request headers.
+	</p>
+
+	<div class="docs-callout tip">
+		<div class="docs-callout-body">
+			<strong>Automation usage.</strong> Jira counts Automation usage in <strong>steps</strong>, with
+			a monthly allowance that depends on your plan. The conditions above keep the flows from
+			running for the bot's own comments, for comments not meant for Last Light, and for label
+			edits that don't add the trigger label.
+		</div>
+	</div>
+
+	<p>
+		<strong>A flow not working?</strong> Add a <strong>Log action</strong> with the same body just
+		before the web request: the flow's audit log then shows exactly what it sends. (The editor's
+		"validate" runs without an event, so the triggering user and the label change come out empty
+		there.) On Last Light's side, an ignored delivery is logged as <code>Dropped Jira event</code>
+		with the reason, including the label change it saw.
+	</p>
 
 	<h2>Talking to the bot</h2>
 

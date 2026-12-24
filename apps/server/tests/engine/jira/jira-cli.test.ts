@@ -342,9 +342,11 @@ describe("auth failures — which status, which credential", () => {
     expect(text).toMatch(/Jira said: scope does not match/);
   });
 
-  it("always offers the Jira UI fallback", async () => {
+  it("always offers the no-site-admin fallback: Automation flows, not the Jira UI (which needs a site admin too)", async () => {
     reject(401);
-    expect((await cli("webhook", "sync")).text).toMatch(/register the webhook in the Jira UI/);
+    const { text } = await cli("webhook", "sync");
+    expect(text).toMatch(/No site admin\? A project admin can set up Jira Automation flows instead: `lastlight jira automation` prints them\./);
+    expect(text).not.toMatch(/register the webhook in the Jira UI/);
   });
 });
 

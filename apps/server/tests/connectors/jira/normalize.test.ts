@@ -78,6 +78,36 @@ describe("screenJiraDelivery — the trigger label", () => {
     expect(reason(issueUpdated({ from: "a", to: "lastlight", field: "summary" }))).toMatch(/not added/);
   });
 
+  it("reads an Automation flow's labels as displayed, `[a, b]` (#501 phase 6)", () => {
+    // As KAN-14's flow sent them: created with the label.
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[lastlight]" }), ctx).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "[bug]", to: "[bug, lastlight]" }), ctx).ok).toBe(true);
+    expect(reason(issueUpdated({ from: "[lastlight]", to: "[lastlight, bug]" }))).toMatch(/not added/);
+    // A near-miss isn't the label.
+    expect(reason(issueUpdated({ from: "", to: "[lastlight-ish]" }))).toMatch(/not added/);
+  });
+
+  it("reads space-separated labels that start and end with bracketed ones as space-separated", () => {
+    // The admin webhook's form, labels with brackets at both ends: not the displayed [a, b] list.
+    expect(screenJiraDelivery(issueUpdated({ from: "[P1] [x]", to: "[P1] lastlight [x]" }), ctx).ok).toBe(true);
+    expect(reason(issueUpdated({ from: "[P1] lastlight [x]", to: "[P1] lastlight [x] bug" }))).toMatch(/not added/);
+    // And the displayed forms still read as lists.
+    expect(screenJiraDelivery(issueUpdated({ from: "[bug]", to: "[bug, lastlight]" }), ctx).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[lastlight]" }), ctx).ok).toBe(true);
+  });
+
+  it("keeps a comma inside a label in either form: only the displayed form's ', ' separates", () => {
+    const comma = { ...ctx, triggerLabel: "foo,bar" };
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "bug foo,bar" }), comma).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[bug, foo,bar]" }), comma).ok).toBe(true);
+    expect(screenJiraDelivery(issueUpdated({ from: "", to: "[foo, bar]" }), comma).ok).toBe(false);
+  });
+
+  it("says what labels change it saw when it drops one", () => {
+    expect(reason(issueUpdated({ from: "", to: "[other]" }))).toBe('trigger label not added (labels "" → "[other]")');
+    expect(reason(issueUpdated({ from: "a", to: "b", field: "summary" }))).toBe("trigger label not added (no labels change in the changelog)");
+  });
+
   it("doesn't mistake a missing toString for Object.prototype.toString", () => {
     const p = issueUpdated({ from: "", to: "" });
     Reflect.deleteProperty((p.changelog as { items: object[] }).items[0], "toString");

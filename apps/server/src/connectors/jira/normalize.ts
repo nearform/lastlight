@@ -71,7 +71,7 @@ export function screenJiraDelivery(payload: unknown, ctx: JiraScreenContext): Sc
     case "jira:issue_created":
       return { ok: true, candidate: { ...base, type: "ticket.labeled", needsTriggerLabel: true } };
     case "jira:issue_updated":
-      if (!labelAdded(p.changelog, ctx.triggerLabel)) return drop("trigger label not added");
+      if (!labelAdded(p.changelog, ctx.triggerLabel)) return drop(`trigger label not added (${describeLabelChange(p.changelog)})`);
       return { ok: true, candidate: { ...base, type: "ticket.labeled" } };
     default:
       return drop(`unhandled event ${event}`);
@@ -161,6 +161,14 @@ function normaliseMention(text: string, ctx: JiraScreenContext): string | null {
   return typed.test(text) ? text : null;
 }
 
+/** The labels' change as the delivery gave it, for a drop reason: an Automation flow's body is hand-written. */
+function describeLabelChange(changelog: RawDelivery["changelog"]): string {
+  const items = (changelog?.items ?? []).filter((i) => i.field === "labels");
+  if (items.length === 0) return "no labels change in the changelog";
+  const show = (v: unknown) => (typeof v === "string" ? JSON.stringify(v.slice(0, 200)) : String(v));
+  return items.map((i) => `labels ${show(i.fromString)} → ${show(Object.hasOwn(i, "toString") ? i.toString : undefined)}`).join("; ");
+}
+
 /** True when the changelog adds `label` (present after, absent before). Removal does nothing. */
 function labelAdded(changelog: RawDelivery["changelog"], label: string): boolean {
   for (const item of changelog?.items ?? []) {
@@ -174,8 +182,27 @@ function labelAdded(changelog: RawDelivery["changelog"], label: string): boolean
   return false;
 }
 
+/**
+ * A labels changelog value as a list. The admin webhook sends the labels
+ * space-separated (`bug lastlight`); an Automation flow's
+ * `{{fieldChange.toString}}` renders them as displayed, `[bug, lastlight]`
+ * (#501 phase 6), joined by ", ". A label can't contain a space, so each form
+ * splits on what separates its labels, and a comma inside a label (`foo,bar`)
+ * survives either way.
+ *
+ * Labels can contain brackets too, so brackets around the value don't make it
+ * the displayed form on their own: `[P1] lastlight [x]` is three space-separated
+ * labels. It's the displayed form only when no piece between its ", " has a
+ * space in it. (A single label written with brackets, alone, reads as the
+ * displayed form: the two can't be told apart.)
+ */
 function words(v: unknown): string[] {
-  return typeof v === "string" ? v.split(/\s+/).filter(Boolean) : [];
+  if (typeof v !== "string") return [];
+  const s = v.trim();
+  const inner = /^\[(.*)\]$/s.exec(s)?.[1];
+  const displayed = inner?.split(/,\s+/);
+  const pieces = displayed && displayed.every((l) => !/\s/.test(l.trim())) ? displayed : s.split(/\s+/);
+  return pieces.map((l) => l.trim()).filter(Boolean);
 }
 
 function drop(reason: string): Screened {

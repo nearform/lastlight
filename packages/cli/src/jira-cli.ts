@@ -36,7 +36,16 @@ export function jiraWebhookArgv(sub: "sync" | "status", yes = false): string[] {
 }
 
 /**
- * `lastlight jira webhook sync|status`. The bin's exit code is passed through
+ * `docker compose run` args for `lastlight-jira automation` (#501 phase 6): the
+ * Automation flows to set up in place of the admin webhook. It uses only the
+ * runtime credential, so no admin pair is forwarded.
+ */
+export function jiraAutomationArgv(): string[] {
+  return ["run", "--rm", "--no-deps", "--entrypoint", "node", "agent", JIRA_CLI_PATH, "automation"];
+}
+
+/**
+ * `lastlight jira webhook sync|status` and `lastlight jira automation`. The bin's exit code is passed through
  * as-is (0 ok, 1 Jira failure, 2 usage/config, 3 drift) — it's the answer, so
  * a non-zero one isn't a CLI failure.
  */
@@ -46,8 +55,12 @@ export async function jiraCommand(
   run: typeof composeRunExit = composeRunExit,
 ): Promise<void> {
   const [group, sub, ...extra] = args;
+  if (group === "automation" && sub === undefined && !opts.yes) {
+    process.exitCode = await run(resolveServerHome(opts.home), "Printing the Jira Automation flows", jiraAutomationArgv());
+    return;
+  }
   if (group !== "webhook" || (sub !== "sync" && sub !== "status") || extra.length > 0 || (opts.yes && sub !== "sync")) {
-    console.error("Usage: lastlight jira webhook sync [--yes] | status");
+    console.error("Usage: lastlight jira webhook sync [--yes] | status  ·  lastlight jira automation");
     process.exitCode = 2;
     return;
   }

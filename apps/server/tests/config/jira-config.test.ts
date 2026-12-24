@@ -108,6 +108,19 @@ describe("loadConfig — jira", () => {
     expect(loadConfig().jira!.triggerLabel).toBe("lastlight");
   });
 
+  it("fails the boot on a trigger label it could never match: whitespace, or wrapped in brackets", () => {
+    stubCreds();
+    for (const [label, why] of [["ready for ai", /whitespace/], ['"[lastlight]"', /wrapped in brackets/]] as const) {
+      vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith(`jira:\n  enabled: true\n  triggerLabel: ${label}\n`));
+      expect(() => loadConfig(), label).toThrow(why);
+    }
+    // Brackets or a comma inside a label are fine; only a whole-label wrap is ambiguous.
+    for (const label of ["ai-[ready]", "foo,bar", "lastlight"]) {
+      vi.stubEnv("LASTLIGHT_OVERLAY_DIR", overlayWith(`jira:\n  enabled: true\n  triggerLabel: "${label}"\n`));
+      expect(loadConfig().jira!.triggerLabel, label).toBe(label);
+    }
+  });
+
   it("fails the boot when enabled with a credential missing", () => {
     vi.stubEnv("JIRA_SITE_URL", "https://acme.atlassian.net");
     vi.stubEnv("JIRA_EMAIL", "bot@acme.com");
