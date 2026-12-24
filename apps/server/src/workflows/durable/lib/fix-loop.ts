@@ -112,6 +112,13 @@ export interface FixLoopSpec {
   fixPrompt: string;
   /** The diagnose phase's own `skip_if` (dependabot-ci-fix: the PR is not red, only merge-blocked). */
   skipDiagnose?: boolean;
+  /**
+   * The fix rounds' `mustSucceed` (pr-fix: `github_publish`, #634). Unset for
+   * dependabot-ci-fix, whose bot-owned branches `github_publish` refuses by
+   * design: the agent may hit that refusal and then rightly take the bot's
+   * own update route instead.
+   */
+  mustSucceed?: readonly string[];
 }
 
 /** The YAML `skip_if` over `scratch.fixMarkers.diagnosis.class`, with the run's promotion applied. */
@@ -176,6 +183,7 @@ export async function diagnoseThenFix(ctx: WorkflowContext<unknown>, opts: FixOp
       model: opts.fixModel || undefined,
       variant: opts.fixVariant || undefined,
       access: "repo-write",
+      ...(spec.mustSucceed ? { mustSucceed: spec.mustSucceed } : {}),
       // `iterate` records a round's phase entry once it succeeds, so a failed
       // round writes none, as the YAML loop.
       deferPhaseRecord: true,
