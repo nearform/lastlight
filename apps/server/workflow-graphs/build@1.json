@@ -7,9 +7,9 @@
       "file": "workflows/build.ts",
       "span": {
         "file": "workflows/build.ts",
-        "line": 437,
+        "line": 457,
         "column": 27,
-        "endLine": 507,
+        "endLine": 527,
         "endColumn": 3
       },
       "graph": {
@@ -20,9 +20,9 @@
             "label": "build",
             "span": {
               "file": "workflows/build.ts",
-              "line": 506,
+              "line": 526,
               "column": 8,
-              "endLine": 506,
+              "endLine": 526,
               "endColumn": 25
             }
           },
@@ -63,9 +63,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/build.ts",
-              "line": 309,
+              "line": 317,
               "column": 5,
-              "endLine": 317,
+              "endLine": 325,
               "endColumn": 7
             },
             "subgraph": "s2"
@@ -76,9 +76,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 285,
+              "line": 293,
               "column": 7,
-              "endLine": 285,
+              "endLine": 293,
               "endColumn": 22
             },
             "subgraph": "s2"
@@ -111,9 +111,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 289,
+              "line": 297,
               "column": 7,
-              "endLine": 289,
+              "endLine": 297,
               "endColumn": 33
             },
             "subgraph": "s2"
@@ -124,9 +124,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 290,
+              "line": 298,
               "column": 9,
-              "endLine": 290,
+              "endLine": 298,
               "endColumn": 19
             },
             "subgraph": "s2"
@@ -146,9 +146,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/build.ts",
-              "line": 291,
+              "line": 299,
               "column": 13,
-              "endLine": 291,
+              "endLine": 299,
               "endColumn": 118
             },
             "subgraph": "s2"
@@ -168,9 +168,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/build.ts",
-              "line": 294,
+              "line": 302,
               "column": 13,
-              "endLine": 294,
+              "endLine": 302,
               "endColumn": 66
             },
             "subgraph": "s2"
@@ -190,9 +190,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/build.ts",
-              "line": 297,
+              "line": 305,
               "column": 11,
-              "endLine": 297,
+              "endLine": 305,
               "endColumn": 58
             },
             "subgraph": "s2"
@@ -225,9 +225,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 319,
+              "line": 327,
               "column": 7,
-              "endLine": 319,
+              "endLine": 327,
               "endColumn": 17
             },
             "subgraph": "s1"
@@ -238,9 +238,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 7,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 33
             },
             "subgraph": "s6"
@@ -273,9 +273,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 7,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 57
             },
             "subgraph": "s6"
@@ -308,9 +308,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 7,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 43
             },
             "subgraph": "s6"
@@ -343,9 +343,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 7,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 20
             },
             "subgraph": "s6"
@@ -431,9 +431,9 @@
             "callee": "ctx.bash",
             "span": {
               "file": "workflows/build.ts",
-              "line": 326,
+              "line": 334,
               "column": 5,
-              "endLine": 326,
+              "endLine": 334,
               "endColumn": 120
             },
             "subgraph": "s12"
@@ -444,9 +444,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 285,
+              "line": 293,
               "column": 7,
-              "endLine": 285,
+              "endLine": 293,
               "endColumn": 22
             },
             "subgraph": "s12"
@@ -479,9 +479,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 289,
+              "line": 297,
               "column": 7,
-              "endLine": 289,
+              "endLine": 297,
               "endColumn": 33
             },
             "subgraph": "s12"
@@ -492,9 +492,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 290,
+              "line": 298,
               "column": 9,
-              "endLine": 290,
+              "endLine": 298,
               "endColumn": 19
             },
             "subgraph": "s12"
@@ -514,9 +514,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/build.ts",
-              "line": 291,
+              "line": 299,
               "column": 13,
-              "endLine": 291,
+              "endLine": 299,
               "endColumn": 118
             },
             "subgraph": "s12"
@@ -536,9 +536,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/build.ts",
-              "line": 294,
+              "line": 302,
               "column": 13,
-              "endLine": 294,
+              "endLine": 302,
               "endColumn": 66
             },
             "subgraph": "s12"
@@ -558,9 +558,9 @@
             "callee": "ctx.notify",
             "span": {
               "file": "workflows/build.ts",
-              "line": 297,
+              "line": 305,
               "column": 11,
-              "endLine": 297,
+              "endLine": 305,
               "endColumn": 58
             },
             "subgraph": "s12"
@@ -593,9 +593,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 328,
+              "line": 336,
               "column": 7,
-              "endLine": 328,
+              "endLine": 336,
               "endColumn": 11
             },
             "subgraph": "s1"
@@ -606,9 +606,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 7,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 33
             },
             "subgraph": "s16"
@@ -641,9 +641,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 7,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 57
             },
             "subgraph": "s16"
@@ -676,9 +676,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 7,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 43
             },
             "subgraph": "s16"
@@ -711,9 +711,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 7,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 20
             },
             "subgraph": "s16"
@@ -799,9 +799,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/build.ts",
-              "line": 335,
+              "line": 343,
               "column": 27,
-              "endLine": 342,
+              "endLine": 350,
               "endColumn": 5
             },
             "subgraph": "s1"
@@ -812,9 +812,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 343,
+              "line": 351,
               "column": 7,
-              "endLine": 343,
+              "endLine": 351,
               "endColumn": 25
             },
             "subgraph": "s1"
@@ -847,9 +847,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 7,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 33
             },
             "subgraph": "s24"
@@ -882,9 +882,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 7,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 57
             },
             "subgraph": "s24"
@@ -917,9 +917,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 7,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 43
             },
             "subgraph": "s24"
@@ -952,9 +952,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 7,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 20
             },
             "subgraph": "s24"
@@ -1009,9 +1009,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 348,
+              "line": 356,
               "column": 7,
-              "endLine": 348,
+              "endLine": 356,
               "endColumn": 40
             },
             "subgraph": "s1"
@@ -1031,9 +1031,9 @@
             "callee": "ctx.approval",
             "span": {
               "file": "workflows/build.ts",
-              "line": 349,
+              "line": 357,
               "column": 28,
-              "endLine": 355,
+              "endLine": 363,
               "endColumn": 7
             },
             "subgraph": "s1"
@@ -1044,9 +1044,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 357,
+              "line": 365,
               "column": 9,
-              "endLine": 357,
+              "endLine": 365,
               "endColumn": 27
             },
             "subgraph": "s1"
@@ -1132,9 +1132,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/build.ts",
-              "line": 371,
+              "line": 379,
               "column": 7,
-              "endLine": 380,
+              "endLine": 388,
               "endColumn": 9
             },
             "subgraph": "s32"
@@ -1202,9 +1202,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 383,
+              "line": 391,
               "column": 7,
-              "endLine": 383,
+              "endLine": 391,
               "endColumn": 24
             },
             "subgraph": "s1"
@@ -1215,9 +1215,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 7,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 33
             },
             "subgraph": "s36"
@@ -1250,9 +1250,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 7,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 57
             },
             "subgraph": "s36"
@@ -1285,9 +1285,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 7,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 43
             },
             "subgraph": "s36"
@@ -1320,9 +1320,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 7,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 20
             },
             "subgraph": "s36"
@@ -1828,9 +1828,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 405,
+              "line": 413,
               "column": 7,
-              "endLine": 405,
+              "endLine": 413,
               "endColumn": 20
             },
             "subgraph": "s1"
@@ -1872,9 +1872,9 @@
             "callee": "ctx.agent",
             "span": {
               "file": "workflows/build.ts",
-              "line": 415,
+              "line": 423,
               "column": 7,
-              "endLine": 422,
+              "endLine": 430,
               "endColumn": 9
             },
             "subgraph": "s47"
@@ -1942,9 +1942,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 428,
+              "line": 436,
               "column": 7,
-              "endLine": 428,
+              "endLine": 436,
               "endColumn": 18
             },
             "subgraph": "s1"
@@ -1955,9 +1955,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 429,
+              "line": 437,
               "column": 7,
-              "endLine": 429,
+              "endLine": 437,
               "endColumn": 33
             },
             "subgraph": "s1"
@@ -1968,9 +1968,9 @@
             "label": "if",
             "span": {
               "file": "workflows/build.ts",
-              "line": 432,
+              "line": 440,
               "column": 7,
-              "endLine": 432,
+              "endLine": 440,
               "endColumn": 21
             },
             "subgraph": "s1"
@@ -2012,13 +2012,83 @@
           },
           {
             "id": "n111",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/build.ts",
+              "line": 444,
+              "column": 7,
+              "endLine": 444,
+              "endColumn": 15
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n112",
+            "type": "step",
+            "kind": "step",
+            "label": "auto-merge",
+            "name": {
+              "type": "literal",
+              "text": "auto-merge",
+              "patterns": [
+                "auto-merge"
+              ]
+            },
+            "callee": "ctx.effect",
+            "span": {
+              "file": "workflows/build.ts",
+              "line": 445,
+              "column": 26,
+              "endLine": 449,
+              "endColumn": 6
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n113",
+            "type": "branch",
+            "label": "if",
+            "span": {
+              "file": "workflows/build.ts",
+              "line": 450,
+              "column": 9,
+              "endLine": 450,
+              "endColumn": 78
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n114",
+            "type": "step",
+            "kind": "notify",
+            "label": "notify:pr:auto-merge",
+            "name": {
+              "type": "literal",
+              "text": "notify:pr:auto-merge",
+              "patterns": [
+                "notify:pr:auto-merge"
+              ]
+            },
+            "callee": "ctx.notify",
+            "span": {
+              "file": "workflows/build.ts",
+              "line": 451,
+              "column": 13,
+              "endLine": 451,
+              "endColumn": 83
+            },
+            "subgraph": "s1"
+          },
+          {
+            "id": "n115",
             "type": "return",
             "label": "return",
             "span": {
               "file": "workflows/build.ts",
-              "line": 506,
+              "line": 526,
               "column": 17,
-              "endLine": 506,
+              "endLine": 526,
               "endColumn": 25
             }
           }
@@ -2829,56 +2899,6 @@
             "label": "prMatch"
           },
           {
-            "from": "n21",
-            "to": "n111",
-            "kind": "next"
-          },
-          {
-            "from": "n41",
-            "to": "n111",
-            "kind": "next"
-          },
-          {
-            "from": "n54",
-            "to": "n111",
-            "kind": "next"
-          },
-          {
-            "from": "n57",
-            "to": "n111",
-            "kind": "branch",
-            "label": "!decision.approved"
-          },
-          {
-            "from": "n74",
-            "to": "n111",
-            "kind": "next"
-          },
-          {
-            "from": "n100",
-            "to": "n111",
-            "kind": "branch",
-            "label": "loop.rejected"
-          },
-          {
-            "from": "n106",
-            "to": "n111",
-            "kind": "branch",
-            "label": "!pr.success"
-          },
-          {
-            "from": "n107",
-            "to": "n111",
-            "kind": "branch",
-            "label": "!PR_NUMBER.test(pr.output)"
-          },
-          {
-            "from": "n108",
-            "to": "n111",
-            "kind": "branch",
-            "label": "loop.fixFailed"
-          },
-          {
             "from": "n109",
             "to": "n111",
             "kind": "branch",
@@ -2888,6 +2908,90 @@
             "from": "n110",
             "to": "n111",
             "kind": "next"
+          },
+          {
+            "from": "n111",
+            "to": "n112",
+            "kind": "branch",
+            "label": "prNumber"
+          },
+          {
+            "from": "n112",
+            "to": "n113",
+            "kind": "next"
+          },
+          {
+            "from": "n113",
+            "to": "n114",
+            "kind": "branch",
+            "label": "merge.ok && (merge.merge === \"withheld\" || merge.merge === \"refused\")"
+          },
+          {
+            "from": "n21",
+            "to": "n115",
+            "kind": "next"
+          },
+          {
+            "from": "n41",
+            "to": "n115",
+            "kind": "next"
+          },
+          {
+            "from": "n54",
+            "to": "n115",
+            "kind": "next"
+          },
+          {
+            "from": "n57",
+            "to": "n115",
+            "kind": "branch",
+            "label": "!decision.approved"
+          },
+          {
+            "from": "n74",
+            "to": "n115",
+            "kind": "next"
+          },
+          {
+            "from": "n100",
+            "to": "n115",
+            "kind": "branch",
+            "label": "loop.rejected"
+          },
+          {
+            "from": "n106",
+            "to": "n115",
+            "kind": "branch",
+            "label": "!pr.success"
+          },
+          {
+            "from": "n107",
+            "to": "n115",
+            "kind": "branch",
+            "label": "!PR_NUMBER.test(pr.output)"
+          },
+          {
+            "from": "n108",
+            "to": "n115",
+            "kind": "branch",
+            "label": "loop.fixFailed"
+          },
+          {
+            "from": "n114",
+            "to": "n115",
+            "kind": "next"
+          },
+          {
+            "from": "n113",
+            "to": "n115",
+            "kind": "branch",
+            "label": "!(merge.ok && (merge.merge === \"withheld\" || merge.merge === \"refused\"))"
+          },
+          {
+            "from": "n111",
+            "to": "n115",
+            "kind": "branch",
+            "label": "!prNumber"
           }
         ],
         "subgraphs": [
@@ -2897,16 +3001,16 @@
             "label": "run()",
             "span": {
               "file": "workflows/build.ts",
-              "line": 506,
+              "line": 526,
               "column": 17,
-              "endLine": 506,
+              "endLine": 526,
               "endColumn": 25
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 303,
+              "line": 311,
               "column": 1,
-              "endLine": 435,
+              "endLine": 455,
               "endColumn": 2
             }
           },
@@ -2917,16 +3021,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 308,
+              "line": 316,
               "column": 28,
-              "endLine": 318,
+              "endLine": 326,
               "endColumn": 4
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 275,
+              "line": 283,
               "column": 1,
-              "endLine": 301,
+              "endLine": 309,
               "endColumn": 2
             }
           },
@@ -2937,9 +3041,9 @@
             "parent": "s2",
             "span": {
               "file": "workflows/build.ts",
-              "line": 283,
+              "line": 291,
               "column": 9,
-              "endLine": 283,
+              "endLine": 291,
               "endColumn": 47
             },
             "definition": {
@@ -2957,9 +3061,9 @@
             "parent": "s2",
             "span": {
               "file": "workflows/build.ts",
-              "line": 286,
+              "line": 294,
               "column": 11,
-              "endLine": 286,
+              "endLine": 294,
               "endColumn": 51
             },
             "definition": {
@@ -2977,9 +3081,9 @@
             "parent": "s2",
             "span": {
               "file": "workflows/build.ts",
-              "line": 299,
+              "line": 307,
               "column": 9,
-              "endLine": 299,
+              "endLine": 307,
               "endColumn": 69
             },
             "definition": {
@@ -2997,16 +3101,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 320,
+              "line": 328,
               "column": 11,
-              "endLine": 320,
+              "endLine": 328,
               "endColumn": 43
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 257,
+              "line": 265,
               "column": 1,
-              "endLine": 263,
+              "endLine": 271,
               "endColumn": 2
             }
           },
@@ -3017,9 +3121,9 @@
             "parent": "s6",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 41,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 85
             },
             "definition": {
@@ -3037,9 +3141,9 @@
             "parent": "s6",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 65,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 103
             },
             "definition": {
@@ -3057,9 +3161,9 @@
             "parent": "s6",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 51,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 88
             },
             "definition": {
@@ -3077,9 +3181,9 @@
             "parent": "s6",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 28,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 65
             },
             "definition": {
@@ -3097,9 +3201,9 @@
             "parent": "s6",
             "span": {
               "file": "workflows/build.ts",
-              "line": 262,
+              "line": 270,
               "column": 9,
-              "endLine": 262,
+              "endLine": 270,
               "endColumn": 40
             },
             "definition": {
@@ -3117,16 +3221,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 325,
+              "line": 333,
               "column": 22,
-              "endLine": 327,
+              "endLine": 335,
               "endColumn": 4
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 275,
+              "line": 283,
               "column": 1,
-              "endLine": 301,
+              "endLine": 309,
               "endColumn": 2
             }
           },
@@ -3137,9 +3241,9 @@
             "parent": "s12",
             "span": {
               "file": "workflows/build.ts",
-              "line": 283,
+              "line": 291,
               "column": 9,
-              "endLine": 283,
+              "endLine": 291,
               "endColumn": 47
             },
             "definition": {
@@ -3157,9 +3261,9 @@
             "parent": "s12",
             "span": {
               "file": "workflows/build.ts",
-              "line": 286,
+              "line": 294,
               "column": 11,
-              "endLine": 286,
+              "endLine": 294,
               "endColumn": 51
             },
             "definition": {
@@ -3177,9 +3281,9 @@
             "parent": "s12",
             "span": {
               "file": "workflows/build.ts",
-              "line": 299,
+              "line": 307,
               "column": 9,
-              "endLine": 299,
+              "endLine": 307,
               "endColumn": 69
             },
             "definition": {
@@ -3197,16 +3301,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 329,
+              "line": 337,
               "column": 11,
-              "endLine": 329,
+              "endLine": 337,
               "endColumn": 37
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 257,
+              "line": 265,
               "column": 1,
-              "endLine": 263,
+              "endLine": 271,
               "endColumn": 2
             }
           },
@@ -3217,9 +3321,9 @@
             "parent": "s16",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 41,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 85
             },
             "definition": {
@@ -3237,9 +3341,9 @@
             "parent": "s16",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 65,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 103
             },
             "definition": {
@@ -3257,9 +3361,9 @@
             "parent": "s16",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 51,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 88
             },
             "definition": {
@@ -3277,9 +3381,9 @@
             "parent": "s16",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 28,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 65
             },
             "definition": {
@@ -3297,9 +3401,9 @@
             "parent": "s16",
             "span": {
               "file": "workflows/build.ts",
-              "line": 262,
+              "line": 270,
               "column": 9,
-              "endLine": 262,
+              "endLine": 270,
               "endColumn": 40
             },
             "definition": {
@@ -3317,9 +3421,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 334,
+              "line": 342,
               "column": 9,
-              "endLine": 334,
+              "endLine": 342,
               "endColumn": 65
             },
             "definition": {
@@ -3337,9 +3441,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 344,
+              "line": 352,
               "column": 11,
-              "endLine": 344,
+              "endLine": 352,
               "endColumn": 69
             },
             "definition": {
@@ -3357,16 +3461,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 345,
+              "line": 353,
               "column": 11,
-              "endLine": 345,
+              "endLine": 353,
               "endColumn": 36
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 257,
+              "line": 265,
               "column": 1,
-              "endLine": 263,
+              "endLine": 271,
               "endColumn": 2
             }
           },
@@ -3377,9 +3481,9 @@
             "parent": "s24",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 41,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 85
             },
             "definition": {
@@ -3397,9 +3501,9 @@
             "parent": "s24",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 65,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 103
             },
             "definition": {
@@ -3417,9 +3521,9 @@
             "parent": "s24",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 51,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 88
             },
             "definition": {
@@ -3437,9 +3541,9 @@
             "parent": "s24",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 28,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 65
             },
             "definition": {
@@ -3457,9 +3561,9 @@
             "parent": "s24",
             "span": {
               "file": "workflows/build.ts",
-              "line": 262,
+              "line": 270,
               "column": 9,
-              "endLine": 262,
+              "endLine": 270,
               "endColumn": 40
             },
             "definition": {
@@ -3477,9 +3581,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 360,
+              "line": 368,
               "column": 11,
-              "endLine": 360,
+              "endLine": 368,
               "endColumn": 73
             },
             "definition": {
@@ -3497,9 +3601,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 362,
+              "line": 370,
               "column": 11,
-              "endLine": 362,
+              "endLine": 370,
               "endColumn": 89
             },
             "definition": {
@@ -3517,9 +3621,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 366,
+              "line": 374,
               "column": 26,
-              "endLine": 382,
+              "endLine": 390,
               "endColumn": 4
             },
             "definition": {
@@ -3597,16 +3701,16 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 384,
+              "line": 392,
               "column": 11,
-              "endLine": 384,
+              "endLine": 392,
               "endColumn": 36
             },
             "definition": {
               "file": "workflows/build.ts",
-              "line": 257,
+              "line": 265,
               "column": 1,
-              "endLine": 263,
+              "endLine": 271,
               "endColumn": 2
             }
           },
@@ -3617,9 +3721,9 @@
             "parent": "s36",
             "span": {
               "file": "workflows/build.ts",
-              "line": 258,
+              "line": 266,
               "column": 41,
-              "endLine": 258,
+              "endLine": 266,
               "endColumn": 85
             },
             "definition": {
@@ -3637,9 +3741,9 @@
             "parent": "s36",
             "span": {
               "file": "workflows/build.ts",
-              "line": 259,
+              "line": 267,
               "column": 65,
-              "endLine": 259,
+              "endLine": 267,
               "endColumn": 103
             },
             "definition": {
@@ -3657,9 +3761,9 @@
             "parent": "s36",
             "span": {
               "file": "workflows/build.ts",
-              "line": 260,
+              "line": 268,
               "column": 51,
-              "endLine": 260,
+              "endLine": 268,
               "endColumn": 88
             },
             "definition": {
@@ -3677,9 +3781,9 @@
             "parent": "s36",
             "span": {
               "file": "workflows/build.ts",
-              "line": 261,
+              "line": 269,
               "column": 28,
-              "endLine": 261,
+              "endLine": 269,
               "endColumn": 65
             },
             "definition": {
@@ -3697,9 +3801,9 @@
             "parent": "s36",
             "span": {
               "file": "workflows/build.ts",
-              "line": 262,
+              "line": 270,
               "column": 9,
-              "endLine": 262,
+              "endLine": 270,
               "endColumn": 40
             },
             "definition": {
@@ -3717,9 +3821,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 390,
+              "line": 398,
               "column": 22,
-              "endLine": 404,
+              "endLine": 412,
               "endColumn": 5
             },
             "definition": {
@@ -3817,9 +3921,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 410,
+              "line": 418,
               "column": 20,
-              "endLine": 427,
+              "endLine": 435,
               "endColumn": 4
             },
             "definition": {
@@ -3897,9 +4001,9 @@
             "parent": "s1",
             "span": {
               "file": "workflows/build.ts",
-              "line": 433,
+              "line": 441,
               "column": 26,
-              "endLine": 433,
+              "endLine": 441,
               "endColumn": 58
             },
             "definition": {
@@ -3913,9 +4017,9 @@
         ]
       },
       "stats": {
-        "nodes": 111,
-        "edges": 155,
-        "steps": 63,
+        "nodes": 115,
+        "edges": 161,
+        "steps": 65,
         "opaque": 0,
         "opaqueNames": 0
       }

@@ -44,7 +44,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: approval gates (frozen options) > post_architect rejected: the run fails where it stands": [
@@ -121,7 +122,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: approval gates (frozen options) > the gates are the run's FROZEN options: they hold across a restart and resume whatever config says now": [
@@ -221,7 +223,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: architect, executor, reviewer, pr > REQUEST_CHANGES → fix → re-review APPROVED: YAML ledger names, the fix on its own model, the cycle in the prompts": [
@@ -251,7 +254,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: architect, executor, reviewer, pr > a failed fix: on_fix_failed, the PR still opens, and the run fails with no terminal marker": [
@@ -302,25 +306,7 @@
       "notify:notify:pr:failure"
     ]
   ],
-  "build port: architect, executor, reviewer, pr > an executor failure skips reviewer and pr": [
-    [
-      "notify:notify:guardrails:start",
-      "agent:guardrails",
-      "notify:notify:guardrails:success",
-      "notify:notify:guardrails_gate:start",
-      "bash:guardrails_gate",
-      "notify:notify:guardrails_gate:success",
-      "notify:notify:architect:start",
-      "agent:architect",
-      "notify:notify:architect:success",
-      "notify:notify:executor:start",
-      "agent:executor",
-      "notify:notify:executor:failure",
-      "notify:notify:reviewer:skipped",
-      "notify:notify:pr:skipped"
-    ]
-  ],
-  "build port: architect, executor, reviewer, pr > autonomyMerge renders into the PR prompt only when auto (a human's build parks the PR)": [
+  "build port: architect, executor, reviewer, pr > after the PR, the harness decides auto-merge from the review: told the stage's policy and the verdict (#659)": [
     [
       "notify:notify:guardrails:start",
       "agent:guardrails",
@@ -340,7 +326,45 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
+    ],
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:reviewed:1",
+      "notify:notify:reviewer:request-changes:1",
+      "notify:notify:reviewer:fix-start:1",
+      "agent:reviewer_fix_1",
+      "notify:notify:reviewer:fixed:1",
+      "notify:notify:reviewer:cycle-start:2",
+      "agent:reviewer_recheck_1",
+      "notify:notify:reviewer:reviewed:2",
+      "notify:notify:reviewer:request-changes:2",
+      "notify:notify:reviewer:fix-start:2",
+      "agent:reviewer_fix_2",
+      "notify:notify:reviewer:fixed:2",
+      "notify:notify:reviewer:cycle-start:3",
+      "agent:reviewer_recheck_2",
+      "notify:notify:reviewer:max-cycles",
+      "notify:notify:reviewer:max-cycles:note",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ],
     [
       "notify:notify:guardrails:start",
@@ -361,7 +385,118 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
+    ]
+  ],
+  "build port: architect, executor, reviewer, pr > an executor failure skips reviewer and pr": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:failure",
+      "notify:notify:reviewer:skipped",
+      "notify:notify:pr:skipped"
+    ]
+  ],
+  "build port: architect, executor, reviewer, pr > auto-merge withheld or refused: a note beside the checklist saying why; armed or not autonomous: none": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge",
+      "notify:notify:pr:auto-merge"
+    ],
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge",
+      "notify:notify:pr:auto-merge"
+    ],
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
+    ],
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: architect, executor, reviewer, pr > each turn's prompt context (services.promptContext) comes from its own model, else the base config's, over the run vars": [
@@ -384,7 +519,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: architect, executor, reviewer, pr > max cycles: blocked with on_max_cycles (and the note), then the PR with review.approved false": [
@@ -422,7 +558,76 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
+    ]
+  ],
+  "build port: architect, executor, reviewer, pr > no PR number in the answer: no auto-merge decision at all": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:failure"
+    ]
+  ],
+  "build port: architect, executor, reviewer, pr > the PR prompt never asks for auto-merge: the same for an autonomous build as a human's (#659)": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
+    ],
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: architect, executor, reviewer, pr > the happy path: every turn's prompt, model, skills and timeout; approved first time; the PR link and terminal marker": [
@@ -445,7 +650,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: architect, executor, reviewer, pr > the steps that publish must have their last github_publish succeed; the review turns and the pr step don't (#634)": [
@@ -475,7 +681,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: durability > parks on a usage limit with no failure note, resumes, and a replay re-posts nothing": [
@@ -517,6 +724,7 @@
       "agent:pr",
       "notify:notify:pr:success",
       "notify:notify:pr:pr-link",
+      "step:auto-merge",
       "notify:notify:guardrails:start",
       "agent:guardrails",
       "notify:notify:guardrails:success",
@@ -540,6 +748,7 @@
       "agent:pr",
       "notify:notify:pr:success",
       "notify:notify:pr:pr-link",
+      "step:auto-merge",
       "notify:notify:guardrails:start",
       "agent:guardrails",
       "notify:notify:guardrails:success",
@@ -562,7 +771,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: durability > records only step names its committed graph has a node for (decision 10)": [
@@ -585,7 +795,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ],
     [
       "notify:notify:guardrails:start",
@@ -619,7 +830,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ],
     [
       "notify:notify:guardrails:start",
@@ -720,7 +932,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ],
     [
       "notify:notify:guardrails:start",
@@ -756,7 +969,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ],
     [
       "notify:notify:guardrails:start",
@@ -846,7 +1060,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ],
     [
       "notify:notify:guardrails:start",
@@ -908,7 +1123,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: guardrails > a bootstrap task (a `guardrails:` title) bypasses BLOCKED: the bypass note, then the build goes on": [
@@ -933,7 +1149,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: guardrails > a bootstrap task (the bootstrap label) bypasses BLOCKED: the bypass note, then the build goes on": [
@@ -958,7 +1175,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: guardrails > a failed guardrails turn fails the step and skips the rest": [
@@ -993,7 +1211,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ],
   "build port: guardrails_gate > BLOCKED from the suite stops the run before the architect": [
@@ -1045,7 +1264,8 @@
       "notify:notify:pr:start",
       "agent:pr",
       "notify:notify:pr:success",
-      "notify:notify:pr:pr-link"
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
     ]
   ]
 }
