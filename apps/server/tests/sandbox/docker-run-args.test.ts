@@ -149,7 +149,9 @@ describe("DockerSandbox.create — network, DNS and hardening", () => {
     }) as never);
     const argv = await runArgv();
     expect(argv).not.toContain("--storage-opt");
-    expect(flag(argv, "--tmpfs")).toBe(`/tmp:rw,nosuid,nodev,size=${DEFAULT_SANDBOX_TMP_SIZE}`);
+    // `exec` is explicit: docker mounts a --tmpfs noexec unless told otherwise, and test
+    // suites run the stub programs they write under os.tmpdir().
+    expect(flag(argv, "--tmpfs")).toBe(`/tmp:rw,exec,nosuid,nodev,size=${DEFAULT_SANDBOX_TMP_SIZE}`);
     expect(argv.indexOf("--tmpfs")).toBeLessThan(argv.indexOf("img"));
   });
 

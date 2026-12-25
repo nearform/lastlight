@@ -218,6 +218,9 @@ function probeStorageQuota(image: string, size: string): boolean {
  * `/tmp` becomes a sized tmpfs (`SANDBOX_TMP_SIZE`, default 2g; its pages
  * count against the memory cap), and the rest of the writable layer and the
  * workspace (a subpath of the data volume) stay bounded only by the host disk.
+ * The tmpfs names `exec`: docker mounts a --tmpfs noexec by default, and the
+ * writable layer it stands in for runs programs, as test suites expect of
+ * os.tmpdir().
  */
 export function sandboxDiskArgs(image: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const disk = sizeFromEnv("SANDBOX_DISK_SIZE", DEFAULT_SANDBOX_DISK_SIZE, env);
@@ -228,7 +231,7 @@ export function sandboxDiskArgs(image: string, env: NodeJS.ProcessEnv = process.
       fix: "run the docker data root on xfs with pquota (overlay2) to cap each sandbox's writable layer",
     });
   }
-  return ["--tmpfs", `/tmp:rw,nosuid,nodev,size=${sizeFromEnv("SANDBOX_TMP_SIZE", DEFAULT_SANDBOX_TMP_SIZE, env)}`];
+  return ["--tmpfs", `/tmp:rw,exec,nosuid,nodev,size=${sizeFromEnv("SANDBOX_TMP_SIZE", DEFAULT_SANDBOX_TMP_SIZE, env)}`];
 }
 
 let legacyNetworkWarned = false;
