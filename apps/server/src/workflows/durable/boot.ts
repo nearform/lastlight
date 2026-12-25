@@ -50,6 +50,7 @@ import { agentLabelPolicy, issueActionEffects } from "./lib/issue-actions.js";
 import { harnessControlLabels } from "./lib/control-labels.js";
 import { securityScanAnchorEffects } from "./lib/security-scan-anchor.js";
 import { dependencyPrEffects } from "./lib/dependency-merge.js";
+import { buildAutoMergeEffects } from "./lib/build-merge.js";
 import { postFallbackFailureNote } from "./failure-note.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import { reapSucceededRunWorkspace } from "./reap.js";
@@ -234,6 +235,13 @@ export function bootDurable(deps: DurableBootDeps): DurableBoot {
             log,
           }),
           ...dependencyPrEffects({
+            github: deps.transport.github,
+            log,
+            botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,
+            runStartedAt: async (id) => (await db.runs.getRun(id))?.startedAt ?? undefined,
+            isManagedRepo,
+          }),
+          ...buildAutoMergeEffects({
             github: deps.transport.github,
             log,
             botLogin: getRuntimeConfig()?.botLogin ?? `${getBotName()}[bot]`,

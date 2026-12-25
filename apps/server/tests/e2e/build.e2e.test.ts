@@ -242,6 +242,45 @@ describe(`e2e: build-blocked (${twin.engine}: guardrails BLOCKED)`, () => {
   }, 240_000);
 });
 
+describe(`e2e: build-auto-merge (${twin.engine}: an on_merge: auto stage, the review approved, #659)`, () => {
+  let h: Harness;
+  const scripts: ScriptHandle[] = [];
+
+  beforeAll(async () => {
+    h = await startHarness({
+      scenario: "build-auto-merge",
+      files: FILES,
+      github: { issues: [ISSUE], existingLabels: LABELS },
+      config: {
+        ...twin.options.config,
+        autonomy: { repos: ["acme/widgets"], stages: { build: { on_merge: "auto", gates: { post_architect: false, post_reviewer: false } } } },
+      },
+    });
+    scripts.push(...registerBuildScripts(h, { fixCycle: false }));
+  });
+
+  afterAll(async () => {
+    clearScripts();
+    await h?.stop();
+  });
+
+  it("the harness arms auto-merge (squash) on the approved PR; the pr turn never touched it", async () => {
+    await h.deliverWebhook("issues", issueLabeled({ owner: h.owner, repo: h.repo }, ISSUE, "ready-for-agent"));
+    const done = await h.waitForRun(
+      (runs) => runs.find((r) => r.workflowName === "build" && ["failed", "succeeded", "paused"].includes(r.status)),
+      { label: "build to finish", timeoutMs: 180_000 },
+    );
+    expect(scripts.flatMap((s) => s.failures.map((f) => f.message))).toEqual([]);
+    expect(done.status, JSON.stringify(done.context?.error)).toBe("succeeded");
+    for (const s of scripts) s.assertConsumed();
+    const [pr] = h.github.pulls();
+    expect(h.github.autoMergeOf(pr!.number)?.method).toBe("squash");
+    // No "not enabled" comment on an approved PR.
+    expect(h.github.commentsOn(pr!.number).some((c) => c.includes("Auto-merge"))).toBe(false);
+    await h.recordHistory();
+  }, 240_000);
+});
+
 describe(`e2e: build-publish-failed (${twin.engine}: a failed github_publish fails the step, #634)`, () => {
   let h: Harness;
   let script: ScriptHandle;

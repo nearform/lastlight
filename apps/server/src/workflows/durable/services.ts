@@ -54,6 +54,7 @@ import { agentLabelPolicy, issueActionEffects, type IssueActionsDeps } from "./l
 import { harnessControlLabels } from "./lib/control-labels.js";
 import { securityScanAnchorEffects } from "./lib/security-scan-anchor.js";
 import { dependencyPrEffects } from "./lib/dependency-merge.js";
+import { buildAutoMergeEffects } from "./lib/build-merge.js";
 import { issueLabelEffects } from "./lib/issue-label.js";
 import { isManagedRepo } from "../../managed-repos.js";
 import type { GitHubClient } from "../../engine/github/github.js";
@@ -229,6 +230,17 @@ function harnessIssueEffects(deps: { config: ExecutorConfig; store?: ProjectionS
         getPullRequest: (...a) => gh().getPullRequest(...a),
         enablePullRequestAutoMerge: (...a) => gh().enablePullRequestAutoMerge(...a),
         mergePullRequest: (...a) => gh().mergePullRequest(...a),
+      },
+      log,
+      botLogin,
+      runStartedAt,
+      isManagedRepo: managed,
+    }),
+    ...buildAutoMergeEffects({
+      github: {
+        ...lazy,
+        getPullRequest: (...a) => gh().getPullRequest(...a),
+        enablePullRequestAutoMerge: (...a) => gh().enablePullRequestAutoMerge(...a),
       },
       log,
       botLogin,

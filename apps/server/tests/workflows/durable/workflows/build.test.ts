@@ -12,9 +12,11 @@ import { matchSteps, type GraphDocument } from "openworkflow-graph";
 import { renderTemplate, type TemplateContext } from "lastlight-workflow-engine";
 import { workflowTest, type StubCall, type WorkflowTestOptions } from "../support/step-names.js";
 import { graphStepName } from "#src/workflows/durable/graph-names.js";
+import { BUILD_AUTO_MERGE_EFFECT } from "#src/workflows/durable/lib/build-merge.js";
 import {
   ARCHITECT_GATE_MESSAGE,
   ARCHITECT_MESSAGES,
+  AUTO_MERGE_NOTE,
   configLayer,
   definition,
   EXECUTOR_MESSAGES,
@@ -56,15 +58,22 @@ const PR = "PR #7 https://github.com/acme/widget/pull/7";
 const READY = "READY — full test suite passed (exit 0) in 3s";
 
 const OPTS = { phaseTimeoutSeconds: 1800 };
-const make = (agents: NonNullable<WorkflowTestOptions["agents"]> = {}, opts: Partial<WorkflowTestOptions> = {}) =>
-  workflowTest(definition, {
+/** What the `auto-merge` effect was asked, by run, and what it answers (#659). */
+let mergeCalls: unknown[] = [];
+let mergeAnswer: unknown = { ok: true, merge: "not-autonomous", reason: "not an `on_merge: auto` stage" };
+const mergeEffect = { [BUILD_AUTO_MERGE_EFFECT]: (async ({ args }: { args: unknown }) => (mergeCalls.push(args), mergeAnswer)) as never };
+const make = (agents: NonNullable<WorkflowTestOptions["agents"]> = {}, opts: Partial<WorkflowTestOptions> = {}) => {
+  mergeCalls = [];
+  return workflowTest(definition, {
     vars,
     prompts,
     options: OPTS,
     agents: { guardrails: "GATE_PENDING — gate written", architect: "Plan written", executor: "Implemented", reviewer: APPROVED, pr: PR, ...agents },
     bash: { guardrails_gate: READY },
     ...opts,
+    services: { ...opts.services, effects: { ...mergeEffect, ...opts.services?.effects } },
   });
+};
 const render = (template: string, extra: Record<string, unknown> = {}) =>
   renderTemplate(template, { ...vars, ...extra } as unknown as TemplateContext);
 const note = (step: string, status: string, message = "", ledger?: string) => ({
@@ -248,14 +257,65 @@ describe("build port: architect, executor, reviewer, pr", () => {
     expect(call("guardrails").text).toBe(render(prompts["prompts/guardrails.md"]!));
   });
 
-  it("autonomyMerge renders into the PR prompt only when auto (a human's build parks the PR)", async () => {
+  it("the PR prompt never asks for auto-merge: the same for an autonomous build as a human's (#659)", async () => {
     const auto = make({}, { options: { ...OPTS, autonomyMerge: { configured: "auto", effective: "auto", auto: true } } });
     await auto.run();
     const human = make();
     await human.run();
     const pr = (t: ReturnType<typeof make>) => t.calls.find((c) => c.step === "pr")!.text;
-    expect(pr(auto)).not.toEqual(pr(human));
-    expect(pr(human)).toBe(renderTemplate(prompts["prompts/pr.md"]!, { ...vars, review: { approved: true, cycles: 0 }, autonomyMerge: { configured: "none", effective: "none", auto: false } } as unknown as TemplateContext));
+    expect(pr(auto)).toEqual(pr(human));
+    expect(pr(auto)).toContain("do NOT enable auto-merge");
+    expect(pr(auto)).not.toContain("github_enable_auto_merge");
+  });
+
+  it("after the PR, the harness decides auto-merge from the review: told the stage's policy and the verdict (#659)", async () => {
+    const auto = { ...OPTS, autonomyMerge: { configured: "auto", effective: "auto", auto: true } };
+    const approved = make({}, { options: auto });
+    await approved.run();
+    expect(mergeCalls).toEqual([{ prNumber: 7, auto: true, approved: true, cycles: 0 }]);
+    const unapproved = make({ reviewer: CHANGES, "reviewer_recheck_*": CHANGES, "reviewer_fix_*": "fixed" }, { options: auto });
+    await unapproved.run();
+    expect(mergeCalls).toEqual([{ prNumber: 7, auto: true, approved: false, cycles: 2 }]);
+    const human = make();
+    await human.run();
+    expect(mergeCalls).toEqual([{ prNumber: 7, auto: false, approved: true, cycles: 0 }]);
+  });
+
+  it("auto-merge withheld or refused: a note beside the checklist saying why; armed or not autonomous: none", async () => {
+    for (const [answer, noted] of [
+      [{ ok: true, merge: "withheld", reason: "the review still requested changes after 2 fix cycles" }, true],
+      [{ ok: true, merge: "refused", reason: "Auto merge is not allowed for this repository" }, true],
+      [{ ok: true, merge: "armed", reason: "the review approved" }, false],
+      [{ ok: true, merge: "not-autonomous", reason: "not an `on_merge: auto` stage" }, false],
+    ] as const) {
+      mergeAnswer = answer;
+      const t = make();
+      expect((await t.run()).outcome).toMatchObject({ success: true, prNumber: 7 });
+      const notes = t.notifyCalls.filter((c) => c.message.includes("Auto-merge not enabled"));
+      expect(notes).toEqual(noted ? [{ message: render(AUTO_MERGE_NOTE, { reason: answer.reason }) }] : []);
+    }
+    mergeAnswer = { ok: true, merge: "not-autonomous", reason: "not an `on_merge: auto` stage" };
+  });
+
+  it("auto-merge couldn't be tried (a GitHub error): the note says so, and the build still succeeds", async () => {
+    const auto = { ...OPTS, autonomyMerge: { configured: "auto", effective: "auto", auto: true } };
+    mergeAnswer = { ok: false, error: "Server Error (502)" };
+    const t = make({}, { options: auto });
+    expect((await t.run()).outcome).toMatchObject({ success: true, prNumber: 7 });
+    expect(t.notifyCalls.filter((c) => c.message.includes("Auto-merge not enabled"))).toEqual([
+      { message: render(AUTO_MERGE_NOTE, { reason: "GitHub couldn't be reached to set it up (Server Error (502))" }) },
+    ]);
+    // Not an auto stage: nothing to say, whatever the effect answered.
+    const human = make();
+    await human.run();
+    expect(human.notifyCalls.filter((c) => c.message.includes("Auto-merge"))).toEqual([]);
+    mergeAnswer = { ok: true, merge: "not-autonomous", reason: "not an `on_merge: auto` stage" };
+  });
+
+  it("no PR number in the answer: no auto-merge decision at all", async () => {
+    const t = make({ pr: "Opened it, see the link above." });
+    await t.run();
+    expect(mergeCalls).toEqual([]);
   });
 
   it("REQUEST_CHANGES → fix → re-review APPROVED: YAML ledger names, the fix on its own model, the cycle in the prompts", async () => {

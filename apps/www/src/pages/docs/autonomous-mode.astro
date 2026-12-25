@@ -194,6 +194,13 @@ autonomy:
 			<strong><code>on_merge: none</code></strong> leaves the pull request on
 			<code>ready-for-human</code> for a human to merge.
 		</li>
+		<li>
+			<strong><code>on_merge: auto</code></strong> turns on GitHub auto-merge for
+			the pull request, but only when the build's review approved it. CI and branch
+			protection still decide when it merges. If the reviewer still wanted changes,
+			or GitHub refuses auto-merge, Last Light says why on the pull request and
+			leaves it for a human.
+		</li>
 	</ul>
 
 	<p>
@@ -278,7 +285,8 @@ autonomy:
 		<div class="docs-callout-body">
 			<strong>Branch protection becomes the last human decision.</strong> With
 			both gates off and <code>on_merge: auto</code>, nothing stops for a person.
-			Once a pull request passes the checks you require, it merges. Only do this
+			Once a pull request passes the checks you require, it merges (as long as
+			Last Light's own reviewer approved it; otherwise it waits for a person). Only do this
 			on a repo where required status checks, and ideally a required review,
 			would stop a change you don't want. Start with one repo and a low
 			<code>budget</code>.

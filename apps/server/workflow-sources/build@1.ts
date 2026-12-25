@@ -19,9 +19,11 @@
  *   `prompts/re-reviewer.md`, fix `prompts/fix.md`, up to 2 fix cycles, the
  *   `post_reviewer` gate before each fix when on). Its result is the prompt
  *   var `{{review.approved}}` / `{{review.cycles}}`.
- * - `pr` (`prompts/pr.md`): `{{autonomyMerge.auto}}` decides whether it asks
- *   for auto-merge; `set_phase: complete` is the outcome's `terminalPhase`,
- *   and a `#N` in its output the run's PR (the checklist's PR link).
+ * - `pr` (`prompts/pr.md`): opens the PR, nothing more; `set_phase: complete`
+ *   is the outcome's `terminalPhase`, and a `#N` in its output the run's PR
+ *   (the checklist's PR link). Then the app effect `auto-merge`
+ *   (`BUILD_AUTO_MERGE_EFFECT`) arms GitHub auto-merge when `autonomyMerge.auto`
+ *   and the review approved, else says on the PR why not (#659).
  *
  * The approval gates and the autonomy facts are FROZEN OPTIONS (decision 20),
  * resolved at dispatch: `approvalGates` is the run's effective approval map
@@ -61,6 +63,9 @@ import {
   oneBuildPerIssue,
   oneBuildPerTicket,
   slackBuildTarget,
+  BUILD_AUTO_MERGE_EFFECT,
+  buildAutoMergeArgs,
+  type BuildAutoMergeResult,
 } from "lastlight-core/workflows";
 
 const MERGE = z.enum(["none", "auto", "auto-low-impact"]);
@@ -89,7 +94,7 @@ export const options = z.object({
     .default({ post_architect: false, post_reviewer: false }),
   /** The dispatch crossed the build gate as an autonomous stage dispatch. */
   autonomous: z.boolean().default(false),
-  /** `{{autonomyMerge.*}}` for `prompts/pr.md` (`resolveAutonomyMerge`; `none` for a human's build). */
+  /** The stage's merge policy (`resolveAutonomyMerge`; `none` for a human's build): `auto` lets the harness arm auto-merge on an approved review. */
   autonomyMerge: z
     .object({ configured: MERGE.default("none"), effective: MERGE.default("none"), auto: z.boolean().default(false) })
     .default({ configured: "none", effective: "none", auto: false }),
@@ -216,6 +221,9 @@ export const REVIEW_GATE_MESSAGE =
   APPROVAL_HOW;
 
 export const PR_MESSAGES: PhaseMessages = { onStart: "packaging changes for review…" };
+
+/** Beside the checklist when the harness didn't arm auto-merge (#659): `{{reason}}` says why. */
+export const AUTO_MERGE_NOTE = "**Auto-merge not enabled**: {{reason}}. The PR needs a human to land it.";
 
 /** The YAML `guardrails_gate` command, as a script file (`workflows/scripts/build/guardrails-gate.sh`). */
 export const GATE_SCRIPT = "build/guardrails-gate.sh";
@@ -426,7 +434,7 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
         variant: opts.prVariant || undefined,
         access: "repo-write",
         deferPhaseRecord: true,
-        vars: { review, autonomyMerge: { ...opts.autonomyMerge } },
+        vars: { review },
       }),
     // No PR number in its answer: no PR was opened, whatever the turn said
     // (#634). Not `mustSucceed` on the create call: a PR that already exists
@@ -439,6 +447,24 @@ export async function run(ctx: WorkflowContext<BuildOptions>, opts: BuildOptions
   // but, as in the YAML run, the failed turn fails the run: no terminal marker.
   if (loop.fixFailed) return { success: false, summary: `reviewer fix cycle ${loop.cycles} failed` };
   const prNumber = await postPrLink(ctx, "pr", pr.output);
+  // Auto-merge is the harness's decision, from the review's outcome (#659):
+  // armed only in an `on_merge: auto` stage on an approved review.
+  if (prNumber) {
+    const merge = (await ctx.effect(
+      "auto-merge",
+      BUILD_AUTO_MERGE_EFFECT,
+      buildAutoMergeArgs({ prNumber, auto: opts.autonomyMerge.auto, approved: review.approved, cycles: review.cycles }),
+    )) as unknown as BuildAutoMergeResult;
+    if (merge.ok && (merge.merge === "withheld" || merge.merge === "refused")) {
+      await ctx.notify("pr:auto-merge", AUTO_MERGE_NOTE, { reason: merge.reason });
+    } else if (!merge.ok && opts.autonomyMerge.auto) {
+      // It couldn't even be tried (GitHub unreachable, say): said beside the
+      // checklist, which goes through the run's own posting, not the PR. The
+      // PR itself is fine, so the build still succeeds.
+      const error = merge.error.length > 300 ? `${merge.error.slice(0, 300)}…` : merge.error;
+      await ctx.notify("pr:auto-merge", AUTO_MERGE_NOTE, { reason: `GitHub couldn't be reached to set it up (${error})` });
+    }
+  }
   return { success: true, summary: "PR opened", terminalPhase: "complete", ...(prNumber ? { prNumber } : {}) };
 }
 
