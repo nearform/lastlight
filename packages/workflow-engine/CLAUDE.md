@@ -142,7 +142,10 @@ durable/             The `./durable` export: code-defined workflows over a durab
                      `<name>_recheck_<n>`, the labels the YAML reviewer loop
                      used; with `step`, checklist rows via
                      `NotifyMeta.insert`; reviews set `verdictFallback`,
-                     recovered through `services.verdictReader`), `iterate`
+                     recovered through `services.verdictReader`; a review
+                     turn that still failed is retried once, then stops
+                     it with `reviewIncomplete`, never read for a
+                     verdict, #655), `iterate`
                      (bounded rounds with an optional reply gate and
                      `untilBash` exit check, steps `<name>_iter_<i>` as the
                      YAML `generic_loop` named them; typed reply
