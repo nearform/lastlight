@@ -435,8 +435,12 @@ function artifactRel(art: ServerArtifacts): string | undefined {
  */
 function existingArtifactDir(art: ServerArtifacts): string | undefined {
   const rel = artifactRel(art);
-  if (!rel) return undefined;
-  let cur = art.repoDir;
+  return rel ? existingAgentDir(art.repoDir, rel) : undefined;
+}
+
+/** `root/rel`, every component a real directory, or undefined (missing, or a link or file on the way). */
+function existingAgentDir(root: string, rel: string): string | undefined {
+  let cur = root;
   for (const seg of rel.split("/")) {
     cur = join(cur, seg);
     let st;
@@ -460,6 +464,33 @@ function existingArtifactDir(art: ServerArtifacts): string | undefined {
  */
 function snapshotAgentFiles(dir: string): Map<string, number> {
   return new Map([...walkAgentFiles(dir, { maxFiles: ARTIFACT_MAX_FILES })].map(([rel, st]) => [rel, st.ctimeMs]));
+}
+
+/**
+ * The host dir a turn writes the run's handoff notes in: server mode's staged
+ * dir, or repo mode's `notesDir` in the checkout (`hostRepoDir`). Undefined
+ * when the run has neither, or it isn't a real directory.
+ */
+export function turnNotesDir(config: ExecutorConfig, hostRepoDir: string): string | undefined {
+  const art = serverArtifacts(config, hostRepoDir);
+  if (art) return existingArtifactDir(art);
+  const rel = config.notesDir?.replace(/\/+$/, "");
+  return rel && isSafeRelPath(rel) ? existingAgentDir(hostRepoDir, rel) : undefined;
+}
+
+/** {@link snapshotAgentFiles} of a notes dir, or an empty map when there's none yet. */
+export function snapshotNotes(dir: string | undefined): Map<string, number> {
+  try {
+    return dir ? snapshotAgentFiles(dir) : new Map();
+  } catch (err: unknown) {
+    log.warn("Could not read the run's notes", { err });
+    return new Map();
+  }
+}
+
+/** The notes files whose change time moved since `before`: what the turn wrote, identical text or not. */
+export function notesWrittenSince(dir: string | undefined, before: Map<string, number>): string[] {
+  return [...snapshotNotes(dir)].filter(([file, ctime]) => before.get(file) !== ctime).map(([file]) => file);
 }
 
 /** A fresh private directory the harvest copies the agent's docs into before the store sees them. */

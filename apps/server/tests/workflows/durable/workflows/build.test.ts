@@ -387,6 +387,20 @@ describe("build port: architect, executor, reviewer, pr", () => {
     expect(t.notifyCalls.slice(-2)).toEqual([note("pr", "running", PR_MESSAGES.onStart), note("pr", "failed")]);
   });
 
+  it("a review that fails, and fails again retried, fails the run with no PR: nothing was reviewed (#655)", async () => {
+    const t = make({ reviewer: { success: false, error: "provider 529 overloaded" }, reviewer_retry: { success: false, error: "provider 529 overloaded" } });
+    const r = await t.run();
+    expect(r.outcome).toEqual({ success: false, summary: "review didn't complete: provider 529 overloaded" });
+    expect(t.calls.map((c) => c.step)).toEqual(["guardrails", "guardrails_gate", "architect", "executor", "reviewer", "reviewer_retry"]);
+    expect(t.notifyCalls.slice(-2)).toEqual([note("reviewer", "failed", REVIEW_MESSAGES.reviewIncomplete), ...skipped("pr")]);
+  });
+
+  it("a review that fails once and completes retried goes on to the PR as usual", async () => {
+    const t = make({ reviewer: { success: false, error: "timed out" }, reviewer_retry: APPROVED });
+    expect((await t.run()).outcome).toMatchObject({ success: true, prNumber: 7 });
+    expect(t.calls.map((c) => c.step)).toEqual(["guardrails", "guardrails_gate", "architect", "executor", "reviewer", "reviewer_retry", "pr"]);
+  });
+
   it("an executor failure skips reviewer and pr", async () => {
     const t = make({ executor: { success: false, error: "oom" } });
     expect((await t.run()).outcome).toEqual({ success: false, summary: "oom" });

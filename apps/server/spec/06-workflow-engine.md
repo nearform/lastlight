@@ -429,7 +429,29 @@ fenced code blocks and `>` quotes (`parseReviewerVerdict`,
 `packages/workflow-engine/src/core/verdict.ts`), so an echoed or superseded
 marker is never the verdict.
 Every review sets `verdictFallback`, so a soft turn with no marker recovers
-its verdict from `reviewer-verdict.md`. With `step` the loop drives the
+its verdict from `reviewer-verdict.md`, but only a file the turn wrote. The
+orchestrator snapshots the run's notes dir (`{{issueDir}}`: server mode's staged
+copy, or repo mode's `notesDir`) once the workspace is ready and before the
+agent runs, and reports on the turn's result the files whose change time moved
+(`ExecutionResult.notesWritten`). A file rewritten with identical text counts
+(a re-review that finds the same problems writes the same verdict), and one
+left by an earlier attempt or cycle doesn't. Text can't tell those apart; the
+change time can. A review or re-review turn that didn't complete (it failed,
+even after that fallback, or it ended without a verdict: no `VERDICT:` marker,
+`hasReviewerVerdict`, which, unlike the parse's loose fallback, doesn't count
+a REQUEST_CHANGES merely mentioned in prose, a quote or a code block) is not
+read for a verdict: it is run once more
+(`<review step>_retry`, since a provider error or timeout is often transient),
+its prompt told why the attempt didn't complete (the error, capped, or the
+missing verdict; `retryNote`) but never what it said, so it learns from the
+failure and still reviews afresh. If that fails too the loop stops
+with `reviewIncomplete` (#655), its row failed with
+`messages.reviewIncomplete`, no phase-history entry and no fix. (Before, the
+failed turn read as REQUEST_CHANGES: a fix cycle on findings nobody made,
+whose next re-review happened to act as the retry.) A review that finished
+and found problems is REQUEST_CHANGES, fixed as ever. `build` then fails
+the run without opening the PR, since nothing was reviewed (and in an
+`on_merge: auto` stage the PR would ask for auto-merge). With `step` the loop drives the
 checklist, inserting one row per fix and re-review.
 
 **`iterate(ctx, opts)`** (`…/durable/lib/iterate.ts`) — run an agent up to
@@ -1213,7 +1235,7 @@ The stage observer is the second and final call site of `advanceStage`. The firs
 
 Three things make it a no-op rather than an error: a run whose stored `context` names no `_stage` (a human-asked build must never acquire stage labels); a `_stage` naming a stage an operator has since removed; and chat-only mode. A degraded advance is logged as a warning but never fails the run.
 
-The bridge's `onFinish` also fails a checklist's still-running step, makes the Jira checklist's final, notifying edit, and sends the completion ping where the surface takes one (Slack), then — for a run started from a chat message (`context.replyOnFinish`) — the `*<workflow>* completed.` / `failed: …` closing line, since a durable dispatch returns `queued` and the dispatcher never posts it.
+The bridge's `onFinish` also fails a checklist's still-running step, makes the Jira checklist's final, notifying edit, and sends the completion ping where the surface takes one (Slack), then — for a run started from a chat message (`context.replyOnFinish`) — the `*<workflow>* completed.` / `failed: …` closing line, since a durable dispatch returns `queued` and the dispatcher never posts it. A **failed** run that nothing else reports (no checklist surface, no review check on `scratch.reviewCheck`, not chat-started, and no `failure-note` step of its own recorded) gets the engine's note through the run's poster: "`<workflow>` couldn't finish. The details are on the run's page: <link>." (`failure-note.ts`, #646). The convention is the step name: every built-in that posts its own failure message does it as `ctx.notify("failure-note", …)`, recorded as `notify:failure-note`, and an attempt that failed to post doesn't count. A run with nowhere to post (a scheduled report with no issue) stays silent.
 
 ## Retrying a failed run
 

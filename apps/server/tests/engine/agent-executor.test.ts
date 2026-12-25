@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, lstatSync, readFileSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, lstatSync, readFileSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { finalizeFromRunResult, reportedToolError } from "#src/engine/executors/shared.js";
+import type { ExecutorConfig } from "lastlight-workflow-engine";
+import { finalizeFromRunResult, notesWrittenSince, reportedToolError, snapshotNotes, turnNotesDir } from "#src/engine/executors/shared.js";
 import { RunResultAccumulator, stageSkillBundle, excludeFromGit, resetVerifyScript, VERIFY_SCRIPT_NAME, detectAccountError, reclassifySuccess, mapStopReason } from "#src/engine/agent-executor.js";
 
 /**
@@ -625,6 +626,51 @@ describe("stageSkillBundle", () => {
 
       expect(cleared).toBeUndefined();
       expect(existsSync(join(ws, ".lastlight-skills", "triage"))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the notes a turn wrote (#655)", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 15));
+
+  it("counts a file rewritten with identical text, and not one left untouched", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "notes-"));
+    try {
+      const dir = join(tmp, "api", ".lastlight", "issue-7");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "reviewer-verdict.md"), "VERDICT: REQUEST_CHANGES\nsame findings\n");
+      writeFileSync(join(dir, "architect-plan.md"), "plan\n");
+      const notes = turnNotesDir({ notesDir: ".lastlight/issue-7" } as ExecutorConfig, join(tmp, "api"));
+      expect(notes).toBe(dir);
+      const before = snapshotNotes(notes);
+      await settle();
+      // The reviewer writes the very same verdict again.
+      writeFileSync(join(dir, "reviewer-verdict.md"), "VERDICT: REQUEST_CHANGES\nsame findings\n");
+      writeFileSync(join(dir, "status.md"), "new\n");
+      expect(notesWrittenSince(notes, before).sort()).toEqual(["reviewer-verdict.md", "status.md"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("finds server mode's staged dir, and refuses a symlinked or missing one", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "notes-"));
+    try {
+      const server = {
+        buildAssets: "server",
+        buildAssetsDir: join(tmp, "store"),
+        buildAssetsKey: { owner: "acme", repo: "api", issueKey: "issue-7" },
+      } as unknown as ExecutorConfig;
+      expect(turnNotesDir(server, join(tmp, "ws"))).toBeUndefined();
+      mkdirSync(join(tmp, "ws", ".lastlight", "issue-7"), { recursive: true });
+      expect(turnNotesDir(server, join(tmp, "ws"))).toBe(join(tmp, "ws", ".lastlight", "issue-7"));
+      mkdirSync(join(tmp, "elsewhere"), { recursive: true });
+      mkdirSync(join(tmp, "repo2"), { recursive: true });
+      symlinkSync(join(tmp, "elsewhere"), join(tmp, "repo2", ".lastlight"));
+      expect(turnNotesDir({ notesDir: ".lastlight/issue-7" } as ExecutorConfig, join(tmp, "repo2"))).toBeUndefined();
+      expect(notesWrittenSince(undefined, new Map())).toEqual([]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

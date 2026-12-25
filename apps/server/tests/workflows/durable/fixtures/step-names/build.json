@@ -306,6 +306,52 @@
       "notify:notify:pr:failure"
     ]
   ],
+  "build port: architect, executor, reviewer, pr > a review that fails once and completes retried goes on to the PR as usual": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "agent:reviewer_retry",
+      "notify:notify:reviewer:approved:1",
+      "notify:notify:pr:start",
+      "agent:pr",
+      "notify:notify:pr:success",
+      "notify:notify:pr:pr-link",
+      "step:auto-merge"
+    ]
+  ],
+  "build port: architect, executor, reviewer, pr > a review that fails, and fails again retried, fails the run with no PR: nothing was reviewed (#655)": [
+    [
+      "notify:notify:guardrails:start",
+      "agent:guardrails",
+      "notify:notify:guardrails:success",
+      "notify:notify:guardrails_gate:start",
+      "bash:guardrails_gate",
+      "notify:notify:guardrails_gate:success",
+      "notify:notify:architect:start",
+      "agent:architect",
+      "notify:notify:architect:success",
+      "notify:notify:executor:start",
+      "agent:executor",
+      "notify:notify:executor:success",
+      "notify:notify:reviewer:cycle-start:1",
+      "agent:reviewer",
+      "agent:reviewer_retry",
+      "notify:notify:reviewer:review-incomplete:1",
+      "notify:notify:pr:skipped"
+    ]
+  ],
   "build port: architect, executor, reviewer, pr > after the PR, the harness decides auto-merge from the review: told the stage's policy and the verdict (#659)": [
     [
       "notify:notify:guardrails:start",
