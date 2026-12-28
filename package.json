@@ -19,7 +19,7 @@
     "sandbox:build-qa": "pnpm compose --profile build-only build sandbox-base && pnpm compose --profile build-only build sandbox-qa"
   },
   "devDependencies": {
-    "turbo": "^2.11.13"
+    "turbo": "^2.11.17"
   },
   "pnpm": {
     "overrides": {

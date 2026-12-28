@@ -126,14 +126,14 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
-    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@electric-sql/pglite": "^0.6.4",
+    "@opentelemetry/context-async-hooks": "^3.2.0",
     "@opentelemetry/sdk-trace-base": "^2.12.0",
     "@types/pg": "^8.23.1",
     "concurrently": "^10.1.0",
     "drizzle-kit": "^0.31.11",
     "openworkflow-graph": "0.4.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "vitest": "^5.1.2"
   }
 }
