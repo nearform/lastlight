@@ -503,8 +503,8 @@ importers:
         specifier: ^0.6.5
         version: 0.6.5
       diff:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       lastlight-code-facts:
         specifier: workspace:*
         version: link:../code-facts
@@ -2420,6 +2420,7 @@ packages:
   '@mdxeditor/editor@4.6.2':
     resolution: {integrity: sha512-P4O6l+w3y/qs8z7w9aYWytHS3VQEzlOlBEJaNYvmvsBFxsYiFGUpaFtCp+uJ+avBpDakdy1qA+uKptpGfRcAFA==}
     engines: {node: '>=16'}
+    deprecated: 'Security fixes: upgrade to 5.0.5, or at least 4.6.8 on 4.x. See https://github.com/mdx-editor/editor/security/advisories'
     peerDependencies:
       react: '>= 18 || >= 19'
       react-dom: '>= 18 || >= 19'
@@ -4734,6 +4735,9 @@ packages:
 
   diff-match-patch@1.0.5:
     resolution: {integrity: sha512-IayShXAgj/QMXgB0IWmKx+rOPuGMhqm5w6jvFxmVenXKIzRqTAAsbBPT3kWQeGANj3jGgvcvv4yK6SxqYmikgw==}
+
+  diff@10.0.1:
+    resolution: {integrity: sha512-fWUzbsVHDNoW/++dd0s3nrRiidk2uU12VJYV+km5D1KrDmYeBytG2aNcdHQqB/M2dHGBtrKAV2/sFVCvk1392w==}
 
   diff@5.2.2:
     resolution: {integrity: sha512-vtcDfH3TOjP8UekytvnHH1o1P4FcUdt4eQ1Y+Abap1tk/OB2MWQvcwS2ClCd1zuIhc3JKOx6p3kod8Vfys3E+A==}
@@ -11816,6 +11820,8 @@ snapshots:
   devtools-protocol@0.0.1182435: {}
 
   diff-match-patch@1.0.5: {}
+
+  diff@10.0.1: {}
 
   diff@5.2.2: {}
 
