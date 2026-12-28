@@ -158,7 +158,7 @@ importers:
         version: 1.11.0
       '@hono/node-server':
         specifier: ^2.2.0
-        version: 2.2.0(hono@4.13.26)
+        version: 2.2.0(hono@5.0.6)
       '@kubernetes/client-node':
         specifier: 2.0.3
         version: 2.0.3(bare-buffer@3.7.4)
@@ -229,8 +229,8 @@ importers:
         specifier: ^0.45.4
         version: 0.45.4(@cloudflare/workers-types@5.20261217.1)(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)(@neondatabase/serverless@1.2.2)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(pg@8.23.1)
       hono:
-        specifier: ^4.13.26
-        version: 4.13.26
+        specifier: ^5.0.5
+        version: 5.0.6
       lastlight-shared:
         specifier: workspace:*
         version: link:../../packages/shared
@@ -5204,9 +5204,9 @@ packages:
   highlight.js@10.7.3:
     resolution: {integrity: sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==}
 
-  hono@4.13.26:
-    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.6:
+    resolution: {integrity: sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ==}
+    engines: {node: '>=22.12.0'}
 
   hosted-git-info@9.0.3:
     resolution: {integrity: sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg==}
@@ -8710,9 +8710,9 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hono/node-server@2.2.0(hono@4.13.26)':
+  '@hono/node-server@2.2.0(hono@5.0.6)':
     dependencies:
-      hono: 4.13.26
+      hono: 5.0.6
 
   '@img/colour@1.1.0': {}
 
@@ -12170,7 +12170,7 @@ snapshots:
 
   highlight.js@10.7.3: {}
 
-  hono@4.13.26: {}
+  hono@5.0.6: {}
 
   hosted-git-info@9.0.3:
     dependencies:
