@@ -55,7 +55,7 @@
     "agentic-pi": "^0.13.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "agentic-pi": "workspace:*",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",

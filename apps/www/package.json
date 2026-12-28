@@ -19,8 +19,8 @@
     "sync-releases": "node scripts/sync-releases.mjs"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.7",
-    "astro": "^7.5.0"
+    "@astrojs/sitemap": "^3.7.8",
+    "astro": "^7.5.3"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
