@@ -57,10 +57,10 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "agentic-pi": "workspace:*",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.171.0",
+    "wrangler": "^4.177.0",
     "zod": "^4.6.7"
   }
 }
