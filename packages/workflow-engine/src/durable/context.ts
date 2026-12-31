@@ -871,6 +871,13 @@ export function createWorkflowContext<O = Record<string, Json>>(args: CreateCont
       taskId: taskId ?? "",
     });
     if (!fromFile) return result;
+    // Only a file this turn wrote (identical text or not): one an earlier
+    // attempt or cycle left is not this turn's verdict (#655). Unknown
+    // (`notesWritten` absent): as before, trusted.
+    if (result.notesWritten && !result.notesWritten.includes("reviewer-verdict.md")) {
+      log.warn("reviewer-verdict.md wasn't written by this turn — an earlier verdict, not recovered", { step: name });
+      return result;
+    }
     log.warn("reviewer stdout missing VERDICT marker — recovered from reviewer-verdict.md", { step: name, verdict: fromFile.verdict });
     return { ...result, success: true, error: undefined, output: `VERDICT: ${fromFile.verdict}\n${output}` };
   };

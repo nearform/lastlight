@@ -1,0 +1,27 @@
+{
+  "scenario": "security-feedback-failed",
+  "runs": [
+    {
+      "workflow": "security-feedback",
+      "status": "failed",
+      "executions": [
+        {
+          "skill": "security-feedback:feedback",
+          "success": false
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "feedback",
+          "success": false
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/comments/:id/reactions",
+    "POST /repos/acme/widgets/issues/21/comments"
+  ]
+}

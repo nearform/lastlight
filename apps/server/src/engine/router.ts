@@ -53,7 +53,7 @@ export interface HandlerRoute {
  * and whose guard lets it runs, so `handlers` carries one route per workflow,
  * in catalog name order. The router itself performs no side effects.
  */
-export type Routing =
+export type Routing = (
   | {
       action: "handlers";
       routes: HandlerRoute[];
@@ -69,7 +69,17 @@ export type Routing =
    * it when the bot already posted the reply with that key there (#534).
    */
   | { action: "reply"; message: string; once?: string }
-  | { action: "ignore"; reason: string };
+  | { action: "ignore"; reason: string }
+) & {
+  /**
+   * The workflows whose trigger guard threw while routing this event, on any
+   * action (#641). A request one of them would have taken is answered with
+   * {@link GUARD_FAILED_REPLY}; an event matcher's failure is otherwise only
+   * here and in the log, so a test (or a caller) can see that a workflow was
+   * dropped, not just which ones ran.
+   */
+  guardFailures?: string[];
+};
 
 /**
  * The single-handler shorthand: what a caller that forces one handler (the
@@ -247,6 +257,8 @@ interface Scope {
    * workflow runs at most once per event however many of its matchers fit.
    */
   ran: Set<string>;
+  /** Every workflow whose guard threw in this routing, for `Routing.guardFailures` (#641). */
+  failedGuards: string[];
 }
 
 /** What evaluating a set of candidates produced. */
@@ -254,6 +266,10 @@ interface Evaluation {
   routes: HandlerRoute[];
   replies: Array<{ message: string; once?: string }>;
   skips: string[];
+  /** Workflows whose guard threw (each also in `skips`): a request they'd have taken isn't answered by another (#641). */
+  failed?: string[];
+  /** The candidates (workflow AND matcher) whose guard threw: which matcher failed decides a request's fate (#641). */
+  failedCandidates?: Candidate[];
   /** A candidate's workflow already runs for this event (an earlier evaluation took it). */
   taken?: boolean;
 }
@@ -267,8 +283,10 @@ const EMPTY: Evaluation = { routes: [], replies: [], skips: [] };
  * later matchers are not evaluated.
  *
  * A guard that throws skips its own candidate only (`guard <name> failed`,
- * logged at warn): one broken overlay guard must not stop every other workflow
- * reacting to the event.
+ * logged at error, and named in `failed`): one broken overlay guard must not
+ * stop every other workflow reacting to the event. A request the candidate
+ * would have taken is then answered honestly, not by another workflow
+ * ({@link decideRequest}, #641).
  */
 async function evaluate(
   scope: Scope,
@@ -297,7 +315,7 @@ async function evaluate(
           })
         : { run: true as const, context: undefined };
     } catch (err) {
-      log.warn("A trigger guard threw; skipping its workflow for this event", {
+      log.error("A trigger guard threw; skipping its workflow for this event", {
         workflow: c.workflow.name,
         guard: guard?.guardName,
         type: scope.event.type,
@@ -305,6 +323,9 @@ async function evaluate(
         err,
       });
       out.skips.push(`guard ${guard?.guardName ?? "(unnamed)"} failed`);
+      out.failed = [...(out.failed ?? []), c.workflow.name];
+      out.failedCandidates = [...(out.failedCandidates ?? []), c];
+      scope.failedGuards.push(c.workflow.name);
       continue;
     }
     if ("reply" in verdict) {
@@ -329,13 +350,24 @@ async function evaluate(
 const handled = (e: Evaluation) => e.routes.length > 0 || e.replies.length > 0 || e.taken === true;
 
 function merge(a: Evaluation, b: Evaluation): Evaluation {
-  return { routes: [...a.routes, ...b.routes], replies: [...a.replies, ...b.replies], skips: [...a.skips, ...b.skips] };
+  const failed = [...(a.failed ?? []), ...(b.failed ?? [])];
+  return {
+    routes: [...a.routes, ...b.routes],
+    replies: [...a.replies, ...b.replies],
+    skips: [...a.skips, ...b.skips],
+    ...(failed.length ? { failed } : {}),
+  };
 }
 
 /**
  * Classified requests by tier: a `claim` that runs or replies suppresses the
  * normal and fallback matchers; a `fallback` runs only when nothing else ran
- * or replied.
+ * or replied. A tier where a workflow whose matcher NAMES the intent had its
+ * guard throw stops there (#641): the request was that workflow's, so a lower
+ * tier must not answer it as something else (`build` failing over to
+ * `issue-comment` answered "build this" as a question). A wildcard's failure
+ * doesn't stop the tiers: a `*` claim takes requests that are mostly another
+ * workflow's.
  */
 async function evaluateIntent(
   scope: Scope,
@@ -350,6 +382,10 @@ async function evaluateIntent(
     ["named", all.filter((c) => c.matcher.tier === undefined)],
     ["fallback", all.filter((c) => c.matcher.tier === "fallback")],
   ];
+  // The request is a workflow's own when its matcher names the intent; a
+  // wildcard (`*`, security-feedback's claim) takes requests that are mostly
+  // someone else's, so its failure mustn't decide them (#641).
+  const names = (m: IntentMatcher) => (Array.isArray(m.intent) ? m.intent.includes(intent) : m.intent === intent);
   let skipped: string[] = [];
   for (const [via, cands] of tiers) {
     const e = await evaluate(scope, cands, { surface, intent, ...request }, (c) =>
@@ -357,8 +393,29 @@ async function evaluateIntent(
     );
     if (handled(e)) return e;
     skipped = [...skipped, ...e.skips];
+    // By the matcher that failed, not the workflow: one with both a `*` and a
+    // named matcher whose wildcard guard threw is no failure of the request's own.
+    const own = (e.failedCandidates ?? []).filter((c) => names(c.matcher as IntentMatcher)).map((c) => c.workflow.name);
+    if (own.length) return { ...EMPTY, skips: skipped, failed: own };
   }
+  // Nothing answered, and no failed guard was the request's own: the surface's
+  // usual fallback applies (chat, Jira's "not available", an ignore). A
+  // wildcard's failure stays in `Routing.guardFailures` and the log.
   return { ...EMPTY, skips: skipped };
+}
+
+/** What a person is told when the workflow their request was for couldn't be started (#641). */
+export const GUARD_FAILED_REPLY = "I couldn't start that just now. Please try again in a moment.";
+
+/**
+ * {@link decide} for a request (a typed command, a classified intent): when
+ * nothing ran or replied because a workflow's guard threw, the person is told
+ * it failed and that trying again may work, rather than nothing (a command
+ * used to be ignored silently) or another workflow's answer.
+ */
+function decideRequest(e: Evaluation, none: string): Routing {
+  if (!handled(e) && e.failed?.length) return { action: "reply", message: GUARD_FAILED_REPLY };
+  return decide(e, none);
 }
 
 /**
@@ -375,7 +432,9 @@ function decide(e: Evaluation, none: string): Routing {
 
 const noneReacts = (type: string) => `no workflow reacts to ${type}`;
 
-function logRouting(envelope: EventEnvelope, routing: Routing): Routing {
+/** The routing as returned: with the guards that threw on the way (`guardFailures`), and logged. */
+function logRouting(envelope: EventEnvelope, routed: Routing, scope: Scope): Routing {
+  const routing: Routing = scope.failedGuards.length ? { ...routed, guardFailures: [...new Set(scope.failedGuards)] } : routed;
   if (routing.action === "handlers") {
     log.info("Event routed", {
       type: envelope.type,
@@ -414,6 +473,7 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
     defs,
     deps,
     ran: new Set(),
+    failedGuards: [],
     catalog: guardCatalog(defs),
     facts: createEventFacts(envelope, {
       issueIntent: classifyIssueIntent,
@@ -423,12 +483,12 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
 
   switch (envelope.type) {
     case "comment.created":
-      return logRouting(envelope, await routeComment(scope, bot));
+      return logRouting(envelope, await routeComment(scope, bot), scope);
     case "message":
-      return logRouting(envelope, await routeMessage(scope));
+      return logRouting(envelope, await routeMessage(scope), scope);
     case "ticket.labeled":
     case "ticket.comment":
-      return logRouting(envelope, await routeJiraTicket(scope));
+      return logRouting(envelope, await routeJiraTicket(scope), scope);
     case "pr_review.submitted":
     case "pr_review_comment.created":
       return { action: "ignore", reason: "PR review events not yet handled" };
@@ -442,7 +502,7 @@ export async function routeEvent(envelope: EventEnvelope, deps: RouterDeps = {})
     candidates(defs, { kind: "event", type, addedLabel: envelope.addedLabel }),
   );
   const e = await evaluate(scope, cands, {}, () => eventContext(envelope));
-  return logRouting(envelope, decide({ ...e, skips: [...skips, ...e.skips] }, noneReacts(type)));
+  return logRouting(envelope, decide({ ...e, skips: [...skips, ...e.skips] }, noneReacts(type)), scope);
 }
 
 const LABEL_EVENT_TYPES: ReadonlySet<string> = new Set(["issue.labeled", "pr.labeled"]);
@@ -583,7 +643,7 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
       (c) => commandContext(envelope, verb, rest, c.workflow),
     );
     log.info("Command matched", { verb, repo: envelope.repo, by: envelope.sender });
-    return withEvent(decide(e, `no workflow takes @${getBotName()} ${verb} here`));
+    return withEvent(decideRequest(e, `no workflow takes @${getBotName()} ${verb} here`));
   }
 
   // For a mention comment on a dependency-update PR (Dependabot / Renovate),
@@ -621,7 +681,7 @@ async function routeComment(scope: Scope, bot: ReturnType<typeof botMatchers>): 
   const e = await evaluateIntent(scope, intent, surface, { classified: classification }, (c, via) =>
     githubIntentContext(envelope, surface, intent, via, commentBody, c.workflow),
   );
-  return withEvent(decide(e, noneReacts("comment.created")));
+  return withEvent(decideRequest(e, noneReacts("comment.created")));
 }
 
 function escapeVerb(verb: string): string {
@@ -713,9 +773,10 @@ async function routeMessage(scope: Scope): Promise<Routing> {
     slackIntentContext(envelope, intent, { repo: classifiedRepo, issueNumber: classifiedIssue }, slackText, thread, c.workflow),
   );
   // A guard that skipped (no repo named, so the classifier likely over-fired on
-  // an imperative) lets chat answer; a guard that replied has answered.
-  if (!handled(e)) return chat;
-  return decide(e, "");
+  // an imperative) lets chat answer; a guard that replied has answered. One
+  // that threw doesn't hand the request to chat (#641).
+  if (!handled(e) && !e.failed?.length) return chat;
+  return decideRequest(e, "");
 }
 
 /**
@@ -883,7 +944,7 @@ async function routeJiraTicket(scope: Scope): Promise<Routing> {
     // the issue (no issue number), its earlier comments carried in `body`.
     jiraCommentContext(envelope, base, ticket, `${flag}${comment}`),
   );
-  if (handled(e)) return decide(e, "");
+  if (handled(e) || e.failed?.length) return decideRequest(e, "");
   return {
     action: "reply",
     message: `\`${intent}\` isn't available from Jira yet — I can answer questions about this ticket.`,

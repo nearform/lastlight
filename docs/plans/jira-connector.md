@@ -1,6 +1,6 @@
 # Jira Cloud connector + notifier
 
-Status: **in progress** — see Phasing below. Tracking: https://github.com/nearform/lastlight/issues/501. Paths under `src/`, `config/` and `workflows/` are relative to `apps/server/`.
+Status: **done** — every phase is merged, released in v0.58.0 (December 2026). Follow-ups are their own issues: #637 (Jira actors by account id), #638 (moving a ticket when its build fails), #648 and #649 (duplicate detection, then closing), #661 (evals on a Jira subject). Tracking: https://github.com/nearform/lastlight/issues/501. Paths under `src/`, `config/` and `workflows/` are relative to `apps/server/`.
 
 **What's settled.** The design as merged in #516, the proposals accepted in #529 (§10, §10a, §11), and phases 1a–1c, all merged. Since #565 (v0.45.0) every workflow runs on the durable engine (#435), so phase 2 targets it: §6 and the phase 2 split below were revised for it.
 
@@ -426,7 +426,7 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
   The checklist and the gates were first PRs of their own, ahead of the flows. They moved into the flows that use them: nothing on Jira can reach a gate or show a checklist until `explore` or `build` can run, and the questions they raise (threading, which comments answer) are questions about those flows. `explore` comes first because it opens no PR, so it needs nothing from phase 3.
 
   §10's switch to the subject/requester model is not in phase 2: every flow phase 2 turns on has the ticket as both subject and requester. (Nor in any later phase: it is a Slack behaviour change, now off this plan; see §10's "As built".)
-- **3. `build` from Jira, with the ticket lifecycle (§8). One PR.** A build from a ticket opens a PR, and the ticket should follow it, so the two ship together. About 300 lines of product code: the Jira client calls (`getTransitions`, `transition`, `addRemoteLink`, an upsert by `globalId`), the bridge's `onStart` hook, the ticket marker and the `jira-` branch already exist.
+- **3. `build` from Jira, with the ticket lifecycle (§8). One PR.** A build from a ticket opens a PR, and the ticket should follow it, so the two ship together. About 300 lines of product code: the Jira client calls (`getTransitions`, `transition`, `addRemoteLink`, an upsert by `globalId`), the bridge's `onStart` hook, the ticket marker and the `jira-` branch already exist. ✅ **#611 (merged).**
   - **`build` from a ticket:** its `on:` gains `{ intent: "build", in: ["jira"] }`. A ticket has no issue number, so its build takes the dispatcher's generic path, as `explore` from Jira does, not `handleBuild` (which needs one and adds a GitHub issue fetch, a 🚀 / "Starting…" ack and a `build-cycle` record a ticket doesn't need). **No extra acknowledgement:** the checklist comment, which appears as the build starts and emails watchers, is the ack (decided), as for an exploration.
   - **One build per ticket at a time, by a guard (decided).** Nothing existing provides it: the PR run lock covers only PR-scoped workflows, the build gate's in-flight check only autonomy-stage builds, and the dispatcher's generic "already running" check (`db.executions.isRunning`) never matches a durable run. And `build`'s `per-target-recreate` workspace means a second run deletes the first one's checkout. So `build`'s Jira trigger gets the one-per-ticket guard `explore`'s has, generalised to "one active run of this workflow per ticket" and shared by both: a second request gets a reply pointing at the running build's thread. (GitHub issues have the same gap today, two `@bot build` comments on one issue; that is a separate fix, outside phase 3.)
   - **Its approvals:** `approve` / `reject` as typed commands anywhere on the ticket (§6, decided), `getPendingByTrigger` narrowed to `approve` gates, and the approval's activity-log row recorded as made from Jira (`actorType: jira`, with the approver's name; §6). The gate message's "`{{botMention}} approve`" already works on Jira (the connector takes a typed `@<botName>` as a mention).
@@ -434,7 +434,7 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
 
   One PR rather than two (a "route off" PR, then the sync with the route): the route, the approvals and the sync land together, so no Jira build goes out without the sync and nothing needs switching on later.
   - **As built:** `explore`'s guard became a factory (`onePerTicket`) naming each workflow's guard (`oneExplorationPerTicket`, unchanged and still public, and `oneBuildPerTicket`); `JiraSync` (`src/engine/jira/sync.ts`) is fed by the durable boot's `ticketSync` hook (after the checklist starts, so the build's thread exists) and the GitHub connector's `onPullRequestLifecycle` (beside the board hook, above the filters). The `jira-build` e2e scenario runs it end to end against FakeJira's board workflow. ⬜
-- **4. Jira triage.** `ticket.labeled` goes to a triage variant (taking the event in `answer`'s place) whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. On the durable engine the variant is a port, and applying the verdict is an app effect (`ctx.effect`), as `pr-review` posts its review. Until this phase lands, `answer` takes `ticket.labeled`: it assesses the ticket and replies. One PR. ⬜
+- **4. Jira triage.** `ticket.labeled` goes to a triage variant (taking the event in `answer`'s place) whose agent returns a structured verdict. The harness applies that verdict as Jira labels and a comment, so the sandbox still gets no Jira credentials. On the durable engine the variant is a port, and applying the verdict is an app effect (`ctx.effect`), as `pr-review` posts its review. Until this phase lands, `answer` takes `ticket.labeled`: it assesses the ticket and replies. One PR. ✅ **#647 (merged).**
   - **One `issue-triage` for issues and tickets, not a second Jira workflow** (decided), as `issue-comment` handles both since 2b. GitHub triage already has the shape the design asked for: a read-only turn returns a verdict (an `issue-actions` block and the comment text), and the harness applies it (`ISSUE_ACTIONS_EFFECT`). The workflow and the skill check `isJiraRun` at three points, and share everything else (the triage decisions, the sign-off check, the label vocabulary):
     1. what the turn is given: the ticket's context instead of the issue's number and labels;
     2. how the verdict is applied: a Jira effect (labels added and removed, and one comment in the ticket's thread, through the client) instead of `ISSUE_ACTIONS_EFFECT`;
@@ -451,8 +451,8 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
     - **Closing.** GitHub triage closes duplicates and invalid reports; on Jira that's a workflow transition, which differs per project. A duplicate or invalid ticket gets its label and a comment, and a person closes it. An optional configured close status could come later.
     - **Duplicate detection.** The sandbox can't search Jira. The harness could search the project for similar tickets and pass the closest in as context, but what to search, how many, and the extra call per triage need deciding first.
     - **Changing the issue type**, even on request: how it works depends on how the board is set up.
-- **5. Docs (§9).** The spec, the dev guide and the CLI guide were kept current phase by phase; this phase adds the site's `/docs/jira` setup page (and Jira on the configuration, CLI and home pages). ⬜
-- **6. Automation fallback (§2).** For sites where nobody can run `sync`: accept `X-Lastlight-Secret`, define the body an Automation rule sends and teach the connector to read it, and document the rule setup. Verify on the test board. One PR. ⬜
+- **5. Docs (§9).** The spec, the dev guide and the CLI guide were kept current phase by phase; this phase adds the site's `/docs/jira` setup page (and Jira on the configuration, CLI and home pages). ✅ **#644 (merged).**
+- **6. Automation fallback (§2).** For sites where nobody can run `sync`: accept `X-Lastlight-Secret`, define the body an Automation rule sends and teach the connector to read it, and document the rule setup. Verify on the test board. One PR. ✅ **#652 (merged).**
   - **Who it's for:** a team whose Jira site admins won't register a webhook (often central IT), but whose lead is a project admin. Project admins can create Automation rules in their own project; a rule's "Send web request" action posts to `/webhooks/jira`. Automation is only the inbound path: everything Last Light does back to the ticket still goes through the bot account's API token.
   - **Either way in** (decided): the route accepts a valid `X-Hub-Signature` (the admin webhook) or an `X-Lastlight-Secret` header equal to `JIRA_WEBHOOK_SECRET` (compared in constant time); neither is a 401, counted like a bad signature. One secret for both: Automation can't sign a body, so the header carries the secret itself, and a leaked secret forges either form anyway. Each delivery logs which way it came in.
   - **The rule's body mirrors the webhook payload** (decided): the fields the connector reads (`webhookEvent`, `user`, `issue.id` / `key` / `fields.project.key`, `comment.id` / `body` / `author` / `updated`, and a `changelog` with the labels' before and after), filled from smart values. The screening and dedupe then read it unchanged: one parser.
@@ -465,29 +465,31 @@ Two credential failures would otherwise look like Jira simply going quiet. Each 
 
 ## Acceptance criteria
 
-- [ ] A webhook with a missing or bad signature returns 401. A repeated delivery id is a no-op.
-- [ ] Events from non-allowlisted accounts, from the bot's own account, and from unmapped projects are dropped with a log line. An empty allowlist triggers nothing.
-- [ ] Adding the trigger label starts exactly one run keyed `jira:{site}:{KEY}`. Re-labelling while that run is active starts no second run.
-- [ ] An allowlisted "@last-light what does X do?" comment is answered on the ticket.
-- [ ] In 1c, any other ask from a ticket (build, explore, review…) gets one "not available from Jira yet" comment.
-- [ ] A Jira run that is queued at the concurrency cap, or caught by a restart, still replies on its ticket.
-- [ ] A mention on a GitHub issue or PR still gets exactly one reply from the bot, under the same author, now posted by the harness (1c-0a). A failed run posts a short note.
-- [ ] Every subject kind delivers through `transportFor` on fresh dispatch, queued-then-admitted, expiry and restart-resume, with GitHub and Slack behaviour unchanged (1c-0b).
-- [ ] "@last-light build this" opens a PR in the mapped repo:
+All met as of v0.58.0, each covered by the tests of the phase that built it. Two describe states later phases replaced: "any other ask gets 'not available from Jira yet'" (phases 2–4 made those asks available) and, under Manual verification, "label → answer reply" (the label starts triage since phase 4).
+
+- [x] A webhook with a missing or bad signature returns 401. A repeated delivery id is a no-op.
+- [x] Events from non-allowlisted accounts, from the bot's own account, and from unmapped projects are dropped with a log line. An empty allowlist triggers nothing.
+- [x] Adding the trigger label starts exactly one run keyed `jira:{site}:{KEY}`. Re-labelling while that run is active starts no second run.
+- [x] An allowlisted "@last-light what does X do?" comment is answered on the ticket.
+- [x] In 1c, any other ask from a ticket (build, explore, review…) gets one "not available from Jira yet" comment.
+- [x] A Jira run that is queued at the concurrency cap, or caught by a restart, still replies on its ticket.
+- [x] A mention on a GitHub issue or PR still gets exactly one reply from the bot, under the same author, now posted by the harness (1c-0a). A failed run posts a short note.
+- [x] Every subject kind delivers through `transportFor` on fresh dispatch, queued-then-admitted, expiry and restart-resume, with GitHub and Slack behaviour unchanged (1c-0b).
+- [x] "@last-light build this" opens a PR in the mapped repo:
   - its branch is `lastlight/jira-…` and its title includes the key;
   - its body links the ticket;
   - no GitHub issue is created, and the text `Closes #0` appears nowhere.
-- [ ] `approve` / `reject` comments on the ticket resume or fail the gated run. Approving from the dashboard also resumes it. (A Slack-keyed gated run already resumes, since #519 and the durable engine.)
-- [ ] While `explore` is waiting for an answer to its question, a reply in its thread from an allowlisted person, mentioning the bot, is taken as that answer. (Originally "even if it doesn't mention the bot"; changed, see 2b's entry.)
-- [ ] The checklist is **one** Jira comment, edited in place, and it survives a server restart mid-run. Only its final edit (done or failed) emails watchers; there is no separate completion comment.
-- [ ] A build moves the ticket to `started`. Opening the PR adds a remote link and moves the ticket to `prOpened`. Merging moves it to `merged`. A missing transition is logged and skipped.
-- [ ] A hold label on the ticket stops Jira-started work.
-- [ ] Running `lastlight jira webhook sync` twice leaves exactly one webhook. After a project is added to config, it updates the JQL. `status` reports drift.
-- [ ] A Jira outage never fails or stalls a run.
-- [ ] Deliveries rejected for a bad signature are counted, logged at `warn` (rate-limited) and shown in the dashboard. Re-running `sync` fixes a mismatch.
-- [ ] A rejected runtime token is reported once (rate-limited) with what to check, not as a per-run failure.
-- [ ] `jira.enabled: false` (the default) mounts no route and makes no Jira API call.
-- [ ] GitHub-issue and Slack flows behave exactly as before. The existing suites pass.
+- [x] `approve` / `reject` comments on the ticket resume or fail the gated run. Approving from the dashboard also resumes it. (A Slack-keyed gated run already resumes, since #519 and the durable engine.)
+- [x] While `explore` is waiting for an answer to its question, a reply in its thread from an allowlisted person, mentioning the bot, is taken as that answer. (Originally "even if it doesn't mention the bot"; changed, see 2b's entry.)
+- [x] The checklist is **one** Jira comment, edited in place, and it survives a server restart mid-run. Only its final edit (done or failed) emails watchers; there is no separate completion comment.
+- [x] A build moves the ticket to `started`. Opening the PR adds a remote link and moves the ticket to `prOpened`. Merging moves it to `merged`. A missing transition is logged and skipped.
+- [x] A hold label on the ticket stops Jira-started work.
+- [x] Running `lastlight jira webhook sync` twice leaves exactly one webhook. After a project is added to config, it updates the JQL. `status` reports drift.
+- [x] A Jira outage never fails or stalls a run.
+- [x] Deliveries rejected for a bad signature are counted, logged at `warn` (rate-limited) and shown in the dashboard. Re-running `sync` fixes a mismatch.
+- [x] A rejected runtime token is reported once (rate-limited) with what to check, not as a per-run failure.
+- [x] `jira.enabled: false` (the default) mounts no route and makes no Jira API call.
+- [x] GitHub-issue and Slack flows behave exactly as before. The existing suites pass.
 
 ## Tests
 
@@ -527,7 +529,7 @@ Tests check mechanism, not prompt wording.
   - finding the key from the marker and from the branch;
   - the lifecycle callback firing for bot-authored PRs.
 
-**Evals: a follow-up, outside these phases.** What an agent does with the skill instructions is eval territory, not unit-test territory: that a Jira mention is answered from the ticket context, that close / label / de-dupe are declined on a Jira ticket, and that `issue-comment` / `pr-comment` replies come back as the final message since 1c-0a. The eval harness has no case for either the harness-posted comment reply (its adaptation was dropped from 1c-0a) or a Jira subject. Until it does, the test-board run under Manual verification is where that behaviour is checked.
+**Evals: a follow-up, outside these phases** (#661). What an agent does with the skill instructions is eval territory, not unit-test territory: that a Jira mention is answered from the ticket context, that close / label / de-dupe are declined on a Jira ticket, and that `issue-comment` / `pr-comment` replies come back as the final message since 1c-0a. The eval harness has no case for either the harness-posted comment reply (its adaptation was dropped from 1c-0a) or a Jira subject. Until it does, the test-board run under Manual verification is where that behaviour is checked.
 
 ## Manual verification
 
@@ -544,8 +546,8 @@ Tests check mechanism, not prompt wording.
 
 ## Open questions
 
-- Should closing the ticket in Jira cancel an active run? (Proposed: no in v1, just log it.)
-- Should Jira priority or issue type feed triage? (Proposed: pass them into the triage context, nothing more.)
+- Should closing the ticket in Jira cancel an active run? (Proposed: no in v1, just log it.) Still open; today nothing happens, as proposed.
+- ~~Should Jira priority or issue type feed triage?~~ Answered in phase 4: they go into the ticket's context (with its labels and status), nothing more.
 - ~~How should the bot be mentioned: a real Jira user mention (an ADF mention node with the bot's accountId), a plain-text prefix, or both?~~ Answered: both are accepted inbound, and the bot's own messages name it with a real mention of its Jira account (#639).
-- Is one Jira site per instance enough? (Proposed: yes for v1. The `site` is already in the trigger id, so more than one can come later.)
+- Is one Jira site per instance enough? (Proposed: yes for v1. The `site` is already in the trigger id, so more than one can come later.) One site, as proposed.
 - What should a build with no issue or ticket behind it do? A Slack `build owner/repo: …` with no issue number runs today, with only the Slack message as its spec and nothing a PR can reference afterwards. (Proposed, not for phase 2: ask whether to create an issue first.) Related: such builds share the trigger id `owner/repo`, so two at once on the same repo are deduplicated against each other.

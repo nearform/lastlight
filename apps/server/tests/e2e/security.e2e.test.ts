@@ -107,3 +107,38 @@ for (const twin of twins("security-feedback", securityFeedback)) {
     });
   });
 }
+
+for (const twin of twins("security-feedback-failed", securityFeedback)) {
+  describe(`e2e: security-feedback fails (${twin.engine}: the engine's failure note, #646)`, () => {
+    let h: Harness;
+
+    beforeAll(async () => {
+      h = await startHarness({ ...twin.options, github: { issues: [SUMMARY] }, models: { security: "security" } });
+      // The scan turn fails outright, as on a provider error; security-feedback has no checklist and posts no note of its own.
+      registerScript("security", [{ text: "", stopReason: "error", errorMessage: "provider overloaded", usage: { input: 2500, output: 0 } }]);
+    });
+
+    afterAll(async () => {
+      clearScripts();
+      await h?.stop();
+    });
+
+    it("the summary issue gets one short note that the run couldn't finish, pointing at the run", async () => {
+      await h.deliverWebhook(
+        "issue_comment",
+        issueComment({ owner: h.owner, repo: h.repo }, SUMMARY, { body: "@last-light H1 is a test fixture, not a real token" }),
+      );
+      const run = await h.waitForRun(finished("security-feedback") as never, { label: "security-feedback to finish" });
+      expect(run.status).toBe("failed");
+      await h.waitForRun(
+        (runs) => (h.github.commentsOn(SUMMARY.number).some((b) => b.includes("couldn't finish")) ? runs[0] : undefined),
+        { label: "the failure note" },
+      );
+      const notes = h.github.commentsOn(SUMMARY.number).filter((b) => b.includes("couldn't finish"));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain("`security-feedback` couldn't finish.");
+      expect(notes[0]).toContain(`run=${run.id}`);
+      await h.recordHistory();
+    });
+  });
+}

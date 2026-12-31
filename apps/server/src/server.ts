@@ -1801,7 +1801,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   // API endpoint for CLI triggers
   app.post("/api/run", async (c) => {
-    const body = await c.req.json();
+    const body = await c.req.json<{ workflow?: unknown; skill?: unknown; context?: unknown }>();
     // Accept either `skill` (legacy) or `workflow` (preferred). They map 1:1
     // for the four agent skills (issue-triage, pr-review, repo-health,
     // issue-comment) which are now backed by single-phase YAML workflows.
@@ -1859,7 +1859,17 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
 
   // API endpoint for build cycle triggers (issue URL)
   app.post("/api/build", async (c) => {
-    const body = await c.req.json();
+    // The CLI's `lastlight build` body. Not validated beyond the presence
+    // check below, as before Hono 5 typed a parsed body `unknown`.
+    const body = await c.req.json<{
+      owner?: string;
+      repo?: string;
+      issueNumber?: number;
+      issueTitle?: string;
+      issueBody?: string;
+      issueLabels?: string[];
+      sender?: string;
+    }>();
     const { owner, repo, issueNumber, issueTitle, issueBody, issueLabels, sender } = body;
 
     if (!owner || !repo || !issueNumber) {
@@ -1962,7 +1972,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Server
   // recorded identically and the turn shows up in the dashboard Chat tab. The
   // synthetic envelope's reply() just captures the assistant text to return.
   app.post("/api/chat", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const body = (await c.req.json().catch(() => ({}))) as { message?: unknown; user?: unknown; thread?: unknown };
     const message = typeof body.message === "string" ? body.message : "";
     if (!message.trim()) return c.json({ error: "Missing 'message'" }, 400);
     const user = typeof body.user === "string" && body.user ? body.user : "cli";
