@@ -85,6 +85,9 @@ import {
   finalizeFromRunResult,
   harvestArtifactsOut,
   harvestChangedArtifactsOut,
+  notesWrittenSince,
+  snapshotNotes,
+  turnNotesDir,
   resolveSessionsDir,
   serverArtifacts,
   skillBundleKey,
@@ -612,6 +615,13 @@ export async function runAgentIn(
       if (existsSync(candidate)) authFile = candidate;
     }
 
+    // The notes as they stand once staged, before the agent runs: which of
+    // them this turn writes is reported on its result (`notesWritten`, #655).
+    // Only for a run with a notes location; the dir itself may not exist yet.
+    const notesHostRepo = hostRepoDirFor(prov, ctx.prePopulate, config.buildAssetsRelocated === true);
+    const notesKnown = !!config.notesDir || (config.buildAssets === "server" && !!config.buildAssetsDir && !!config.buildAssetsKey);
+    const notesBefore = notesKnown ? snapshotNotes(turnNotesDir(config, notesHostRepo)) : undefined;
+
     let returned;
     let piTurn: PiTurn | undefined;
     try {
@@ -783,6 +793,9 @@ export async function runAgentIn(
       acc.outputCapStop(),
       acc.requiredToolFailure(config.mustSucceed),
     );
+    // Read from the files, not the stream: the agent writes notes with its
+    // file tools and its shell, which the stream doesn't name reliably.
+    if (notesBefore) finalResult.notesWritten = notesWrittenSince(turnNotesDir(config, notesHostRepo), notesBefore);
     // finalizeFromRunResult queues the transcript's result line without
     // waiting for it; a turn isn't over until its transcript is on disk, or a
     // reader (or a cleanup) right after the turn races the last write.

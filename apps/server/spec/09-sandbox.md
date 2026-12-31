@@ -223,7 +223,8 @@ agentic-pi's VM. Container name: `lastlight-sandbox-{taskId}-{uuid}`.
   throwaway `docker create`), `--storage-opt size=20g` caps the writable layer
   (`SANDBOX_DISK_SIZE`). Elsewhere (overlay2 on ext4, the containerd image
   store, which accepts the option and ignores it) `/tmp` is a sized tmpfs
-  instead (`--tmpfs /tmp:rw,nosuid,nodev,size=2g`, `SANDBOX_TMP_SIZE`; its pages
+  instead (`--tmpfs /tmp:rw,exec,nosuid,nodev,size=2g`, `SANDBOX_TMP_SIZE`; `exec`
+  because docker mounts a `--tmpfs` `noexec` unless told otherwise; its pages
   count against the memory cap), and the rest of the writable layer, the
   workspace (a subpath of the data volume) and the cache volumes are bounded
   only by the host disk.

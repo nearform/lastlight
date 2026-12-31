@@ -325,6 +325,15 @@ export interface ExecutionResult {
   turns: number;
   error?: string;
   durationMs: number;
+  /**
+   * The run's handoff notes (`{{issueDir}}`) this turn wrote, by path inside
+   * that dir: each a file whose change time moved during the turn, so one
+   * rewritten with identical text counts and one left by an earlier turn
+   * doesn't. Absent when the executor couldn't tell (no notes dir). How the
+   * reviewer's `reviewer-verdict.md` fallback knows the file is this turn's
+   * (#655).
+   */
+  notesWritten?: string[];
   /** Session id captured from the runtime's stream. */
   sessionId?: string;
   /** Total USD cost reported by the runtime. Zero under OAuth/subscription auth. */

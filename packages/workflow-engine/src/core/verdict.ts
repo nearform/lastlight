@@ -59,3 +59,16 @@ export function parseReviewerVerdict(output: string): ParsedVerdict {
     viaFallback: true,
   };
 }
+
+/**
+ * Whether `output` gives a verdict: the `VERDICT:` marker, as
+ * {@link parseReviewerVerdict} finds it (fenced code and `>` quotes skipped).
+ * Not the loose fallback's bare words: "I considered REQUEST_CHANGES but
+ * didn't finish" is no verdict. Without one, the parse defaults to
+ * REQUEST_CHANGES, which looks like a verdict but isn't: the review loop
+ * treats such a turn as a review that didn't complete (#655). A verdict
+ * recovered from `reviewer-verdict.md` is prepended as a marker, so it counts.
+ */
+export function hasReviewerVerdict(output: string): boolean {
+  return lastMarker(output) !== null;
+}

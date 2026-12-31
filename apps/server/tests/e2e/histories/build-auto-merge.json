@@ -1,0 +1,84 @@
+{
+  "scenario": "build-auto-merge",
+  "runs": [
+    {
+      "workflow": "build",
+      "status": "succeeded",
+      "executions": [
+        {
+          "skill": "build:guardrails",
+          "success": true
+        },
+        {
+          "skill": "build:guardrails_gate",
+          "success": true
+        },
+        {
+          "skill": "build:architect",
+          "success": true
+        },
+        {
+          "skill": "build:executor",
+          "success": true
+        },
+        {
+          "skill": "build:reviewer",
+          "success": true
+        },
+        {
+          "skill": "build:pr",
+          "success": true
+        }
+      ],
+      "skipped": [],
+      "phases": [
+        {
+          "phase": "guardrails",
+          "success": true
+        },
+        {
+          "phase": "guardrails_gate",
+          "success": true
+        },
+        {
+          "phase": "architect",
+          "success": true
+        },
+        {
+          "phase": "executor",
+          "success": true
+        },
+        {
+          "phase": "reviewer",
+          "success": true
+        },
+        {
+          "phase": "pr",
+          "success": true
+        },
+        {
+          "phase": "complete",
+          "success": true
+        }
+      ],
+      "approvals": []
+    }
+  ],
+  "github": [
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/ready-for-agent",
+    "DELETE /repos/acme/widgets/issues/12/labels/ready-for-human",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-blocked",
+    "DELETE /repos/acme/widgets/git/refs/heads%2Flastlight%2F12-add-a-multiply-helper",
+    "POST /repos/acme/widgets/issues/12/comments",
+    "POST /repos/acme/widgets/git/refs",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /graphql",
+    "POST /repos/acme/widgets/pulls",
+    "POST /graphql",
+    "POST /repos/acme/widgets/issues/12/labels",
+    "DELETE /repos/acme/widgets/issues/12/labels/agent-building"
+  ]
+}

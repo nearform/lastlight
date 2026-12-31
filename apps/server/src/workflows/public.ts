@@ -87,6 +87,8 @@ export type { SecurityScanAnchorResult } from "./durable/lib/security-scan-ancho
 export { ISSUE_ACTIONS_EFFECT, PUBLISH_SPEC_EFFECT, parseIssueActions, hasIssueActions, issueActionsArgs } from "./durable/lib/issue-actions.js";
 export type { IssueActions, IssueActionsResult, PublishSpecResult } from "./durable/lib/issue-actions.js";
 export { DEPENDENCY_PR_ACTIONS_EFFECT, dependencyPrArgs, parseDependencyComments, dependencyMergeDecision } from "./durable/lib/dependency-merge.js";
+export { BUILD_AUTO_MERGE_EFFECT, buildAutoMergeArgs, buildAutoMergeDecision } from "./durable/lib/build-merge.js";
+export type { BuildAutoMergeArgs, BuildAutoMergeResult } from "./durable/lib/build-merge.js";
 export type { DependencyPrArgs, DependencyPrResult } from "./durable/lib/dependency-merge.js";
 export type { JiraPostResult, JiraTicketActionsResult } from "./durable/lib/jira.js";
 export { sandboxAvailable } from "./durable/lib/sandbox.js";

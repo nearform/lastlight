@@ -1061,9 +1061,10 @@ autonomy:
       # What becomes of the pull request the build opens:
       #   none             the PR parks at `on_success` and a human merges it —
       #                    the default, and the only value that ships on
-      #   auto             the build agent enables GitHub AUTO-MERGE, so CI and
-      #                    branch protection still gate the merge; the agent
-      #                    never presses the button itself
+      #   auto             the harness enables GitHub AUTO-MERGE on the PR, only
+      #                    when the build's review approved (else it says why
+      #                    on the PR), so CI and branch protection still gate
+      #                    the merge; nothing presses the button itself
       #   auto-low-impact  NOT IMPLEMENTED YET, and it is worth saying plainly:
       #                    there is no impact signal for a FEATURE PR today
       #                    (`dependencies.autoMergeMaxImpact` scores dependency

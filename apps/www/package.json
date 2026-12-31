@@ -19,15 +19,15 @@
     "sync-releases": "node scripts/sync-releases.mjs"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.7",
-    "astro": "^7.5.0"
+    "@astrojs/sitemap": "^3.7.8",
+    "astro": "^7.5.3"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "cheerio": "^1.2.0",
     "node-html-markdown": "^2.0.0",
     "typescript": "^7.0.2",
-    "wrangler": "^4.171.0",
+    "wrangler": "^4.177.0",
     "zod": "^4.6.7"
   }
 }

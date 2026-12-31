@@ -1075,6 +1075,8 @@ export interface FakeBehavior {
    * `SandboxAbortedError`, the command exits `ABORTED_EXIT_CODE`).
    */
   hangUntilAborted?: boolean;
+  /** What the agent does in its workspace during `runAgent` (writes a file, say), given its cwd. */
+  duringRunAgent?: (agentCwd: string) => void | Promise<void>;
 }
 
 /** Resolve when `signal` aborts; never, without one. */
@@ -1171,6 +1173,7 @@ export class FakeSandbox implements Sandbox {
   ): Promise<RunResult | undefined> {
     this.receivedAgentOpts = opts;
     if (this.behavior.throwOnRunAgent) throw asError(this.behavior.throwOnRunAgent);
+    if (this.behavior.duringRunAgent) await this.behavior.duringRunAgent(this.agentCwd);
     for (const record of this.behavior.events ?? []) onEvent(record);
     if (this.behavior.hangUntilAborted) {
       await abortedOf(opts.signal);
