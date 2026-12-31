@@ -97,6 +97,8 @@ const WAIT_TIMEOUT = 10_000; // sane default for waitFor / assertText probes
 // visible. RENDERED is a selector engine that keeps an element only when neither
 // it nor any ancestor (through slots and shadow roots) computes to display:none.
 // Chaining it keeps Playwright's own retrying, timeouts and navigation handling.
+// Like Playwright's own `visible=true`, it tests the element itself, not its
+// descendants, so `.first()` after both means the first VISIBLE match.
 // The function is serialized into the page: no closures.
 const RENDERED = 'lastlight-rendered=self';
 function renderedEngine() {

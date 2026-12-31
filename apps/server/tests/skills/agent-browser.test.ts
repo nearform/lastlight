@@ -19,6 +19,8 @@ const PAGE = `<!doctype html>
   setTimeout(() => { s.display = s.display ? '' : 'none' }, 200)">toggle</button>
 <div id="html-on">html shown</div>
 <div id="html-off" style="display:none">html concealed</div>
+<p class="last-on" style="display:none">x</p><p class="last-on">leaf</p>
+<p class="first-on">leaf</p><p class="first-on" style="display:none">x</p>
 <div id="html-invisible" style="visibility:hidden">x</div>
 <svg width="200" height="200">
   <g id="svg-on"><rect width="9" height="9"/><text y="20">svg shown</text></g>
@@ -98,6 +100,11 @@ describe.skipIf(!hasBrowser)("agent-browser visibility steps", () => {
       { waitFor: "#svg-off-child" },
       { waitFor: "#shadow-off" },
       { waitForHidden: "#svg-on" },
+      // A visible element with no child elements is still visible.
+      { waitForHidden: "#html-on" },
+      // One visible match is enough to fail, wherever it comes in the list.
+      { waitForHidden: ".last-on" },
+      { waitForHidden: ".first-on" },
       { assertText: "html concealed" },
       { assertText: "svg concealed" },
     ];
