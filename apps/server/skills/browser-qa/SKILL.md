@@ -89,10 +89,21 @@ Step keys (a step may combine an action **plus** a trailing `screenshot`):
 | `type`       | `[selector, value]`  | Type key-by-key into an input.                                   |
 | `press`      | key (e.g. `Enter`)   | Press a keyboard key.                                            |
 | `waitFor`    | selector             | Wait until the element is visible (~10s timeout).                |
+| `waitForHidden` | selector          | Wait until **no** match is visible (~10s timeout). Reports `matched`. |
 | `assertText` | string               | Pass if the text is visible anywhere on the page; else step FAIL.|
 | `text`       | selector             | Extract `textContent` into the step result (for you to read).    |
 | `pause`      | milliseconds         | Hold for N ms — a readable beat after a state change (demo videos).|
 | `screenshot` | basename             | Write `<out-dir>/<basename>.png` (full page).                    |
+
+"Visible" means laid out with a non-empty box: content under a `display:none`
+element is hidden (SVG groups included), but opacity and off-screen position are
+not checked.
+
+**Check a toggle in both states**: `waitFor` the target when on, `waitForHidden`
+the same selector when off. `waitForHidden` also passes when the selector matches
+nothing, so read `matched` in its result: `0` means the element is not in the DOM
+at all, which is right for a removed element but also what a mistyped selector
+gives. Prove the selector with a `waitFor` in the on state first.
 
 The whole flow runs in **one Chromium session** — login state, cookies, and
 navigation persist across steps.

@@ -50,6 +50,7 @@
 //           {"type":["#search","hello"]},
 //           {"press":"Enter"},
 //           {"waitFor":"#dashboard"},
+//           {"waitForHidden":"#spinner"},
 //           {"assertText":"Welcome"},
 //           {"pause": 1200},
 //           {"text":"h1"},
@@ -63,13 +64,18 @@
 //       - A step error (selector not found, assertion fail, timeout) is recorded
 //         {ok:false} and the run CONTINUES (best-effort QA) — EXCEPT a `goto`
 //         that throws is FATAL: remaining steps are marked skipped.
+//       - waitFor passes once the selector's first match is visible. Content under
+//         a `display:none` element is never visible, SVG included (see RENDERED).
+//       - waitForHidden passes once NO match of the selector is visible. A selector
+//         that matches nothing also passes, so the step reports `matched` (how many
+//         elements are in the DOM): 0 means removed from the page, or a typo.
 //       - assertText passes if the text is visible anywhere on the page; on miss
 //         the step is {ok:false} but the run continues.
 //       - text extracts a selector's textContent into the step result.
 //       - screenshot writes <out-dir>/<basename>.png (full page).
 //
 //     Final stdout: one JSON object
-//       { ok, baseUrl, steps:[{index,action,ok,ms,text?,screenshot?,error?}],
+//       { ok, baseUrl, steps:[{index,action,ok,ms,text?,matched?,screenshot?,error?}],
 //         consoleErrors:[...], screenshots:[paths] }
 //     Exit 0 even when steps failed (the agent reads the JSON to judge). Exit
 //     non-zero only on a FATAL harness error (bad flow file, launch failure).
@@ -85,6 +91,29 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 const WAIT_TIMEOUT = 10_000; // sane default for waitFor / assertText probes
+
+// Playwright's `visible` state is wrong for SVG: Chromium still lays out an SVG
+// subtree under `display:none`, so it has a bounding box and Playwright calls it
+// visible. RENDERED is a selector engine that keeps an element only when neither
+// it nor any ancestor (through slots and shadow roots) computes to display:none.
+// Chaining it keeps Playwright's own retrying, timeouts and navigation handling.
+// Like Playwright's own `visible=true`, it tests the element itself, not its
+// descendants, so `.first()` after both means the first VISIBLE match.
+// The function is serialized into the page: no closures.
+const RENDERED = 'lastlight-rendered=self';
+function renderedEngine() {
+  const rendered = (root) => {
+    for (let el = root; el; el = el.assignedSlot || el.parentElement || el.getRootNode().host) {
+      if (getComputedStyle(el).display === 'none') return false;
+    }
+    return true;
+  };
+  return {
+    query: (root) => (rendered(root) ? root : null),
+    queryAll: (root) => (rendered(root) ? [root] : []),
+  };
+}
+
 // When recording, hold the page open briefly after the last step before closing
 // the context (which flushes the .webm). A bare goto→waitFor→text flow finishes
 // in ~250 ms — too short for Playwright's video to capture a *painted* frame, so
@@ -229,6 +258,7 @@ function actionOf(step) {
     'type',
     'press',
     'waitFor',
+    'waitForHidden',
     'assertText',
     'text',
     'pause',
@@ -284,15 +314,24 @@ async function execStep(page, step, baseUrl, outDir, screenshots, demo) {
   } else if ('press' in step) {
     await page.keyboard.press(step.press);
   } else if ('waitFor' in step) {
-    await page.locator(step.waitFor).first().waitFor({
+    await page.locator(step.waitFor).first().locator(RENDERED).waitFor({
       state: 'visible',
       timeout: WAIT_TIMEOUT,
     });
+  } else if ('waitForHidden' in step) {
+    const all = page.locator(step.waitForHidden);
+    await all.locator(RENDERED).locator('visible=true').first().waitFor({
+      state: 'hidden',
+      timeout: WAIT_TIMEOUT,
+    });
+    result.matched = await all.count();
   } else if ('assertText' in step) {
     // Pass if visible anywhere on the page; miss => step fails, run continues.
     try {
       await page
         .getByText(step.assertText, { exact: false })
+        .locator(RENDERED)
+        .locator('visible=true')
         .first()
         .waitFor({ state: 'visible', timeout: WAIT_TIMEOUT });
     } catch {
@@ -362,7 +401,7 @@ async function run(flowPath, baseUrlArg, outDirArg, recordDirArg, opts = {}) {
   }
 
   const viewport = flow.viewport || { width: 1280, height: 800 };
-  const { chromium } = await loadPlaywright();
+  const { chromium, selectors } = await loadPlaywright();
   let browser;
   const steps = [];
   const screenshots = [];
@@ -370,6 +409,7 @@ async function run(flowPath, baseUrlArg, outDirArg, recordDirArg, opts = {}) {
   let videoPath = null;
 
   try {
+    await selectors.register('lastlight-rendered', renderedEngine, { contentScript: true });
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
   } catch (err) {
     emit({
